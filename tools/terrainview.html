@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terrain viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #343231; color: #faf9f6; font: 14px/1.35 Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif; overflow: hidden; }
+  canvas#view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #info { position: absolute; left: 8px; top: 8px; background: #343231; border: 3px solid #faf9f6; padding: 6px 10px; max-width: 540px; }
+  #info a { color: #faf9f6; }
+  #info a.on { color: #32cd32; font-weight: bold; }
+  #info p { margin: 3px 0; }
+  #thumbs { position: absolute; inset: 0; display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; padding: 90px 24px 24px; overflow: auto; }
+  #thumbs figure { margin: 0; }
+  #thumbs figcaption { margin-top: 4px; }
+  #thumbs canvas { display: block; border: 3px solid #faf9f6; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="info"></div>
+<script type="module">
+// Shows one map's ground, roads, and scenery, to judge them by eye.
+//   ?map=meadow&mode=whole                 the whole map, props and all, fit to the window
+//   ?map=meadow&mode=close&x=1700&y=1700   a window at true size, centered on a world point
+//   ?map=meadow&mode=thumb                 the thumbnail, at a few sizes
+// Also: &zoom=1.5 (close), &seed=2, &props=0, &glow=0, &time=3.5 (a still frame at that time;
+// without it, it moves), &info=0 (no box), &bench=1 (times terrain.draw for a 1920 x 1080 window).
+import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
+import { prepareMap } from '../src/sim/nav.js';
+import { createTerrain } from '../src/gfx/terrain.js';
+
+const q = new URLSearchParams(location.search);
+const num = (name, fallback) => (q.has(name) && Number.isFinite(Number(q.get(name))) ? Number(q.get(name)) : fallback);
+const mapId = MAPS[q.get('map')] ? q.get('map') : MAP_ORDER[0];
+const mode = ['whole', 'close', 'thumb'].includes(q.get('mode')) ? q.get('mode') : 'whole';
+const map = MAPS[mapId];
+const seed = num('seed', 1);
+const showProps = q.get('props') !== '0';
+const showGlow = q.get('glow') !== '0';
+const still = q.has('time');
+const zoom = num('zoom', 1);
+const cx = num('x', map.width / 2), cy = num('y', map.height / 2);
+
+const nav = prepareMap(map);
+const t0 = performance.now();
+const terrain = createTerrain(map, nav, { seed });
+const tLayout = performance.now() - t0;
+window.terrain = terrain;
+
+const info = document.getElementById('info');
+const notes = [];
+function showInfo() {
+  if (q.get('info') === '0') { info.remove(); return; }
+  const link = (href, text, on) => `<a href="${href}" class="${on ? 'on' : ''}">${text}</a>`;
+  const keep = (extra) => `?map=${extra.map || mapId}&mode=${extra.mode || mode}${extra.mode === 'close' || (!extra.mode && mode === 'close') ? `&x=${cx}&y=${cy}` : ''}`;
+  info.innerHTML = `
+    <p><b>${map.name}</b>, ${terrain.theme.name}. ${map.width} x ${map.height}, ${terrain.props.length} props, ${terrain.tileCount} tiles.</p>
+    <p>Map: ${MAP_ORDER.map((id) => link(keep({ map: id }), id, id === mapId)).join(' · ')}</p>
+    <p>Show: ${['whole', 'close', 'thumb'].map((m) => link(keep({ mode: m }), m, m === mode)).join(' · ')}</p>
+    ${notes.map((n) => `<p>${n}</p>`).join('')}`;
+}
+
+function drawProps(ctx, rect, time) {
+  for (const p of terrain.props) {
+    if (p.x + p.w / 2 < rect.x || p.x - p.w / 2 > rect.x + rect.w || p.y - p.h + 12 > rect.y + rect.h || p.y + 12 < rect.y) continue;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    p.draw(ctx, time);
+    ctx.restore();
+  }
+}
+
+const canvas = document.getElementById('view');
+function frame(time) {
+  const box = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(box.width * dpr);
+  canvas.height = Math.round(box.height * dpr);
+  const ctx = canvas.getContext('2d');
+  let s, ox, oy;
+  if (mode === 'whole') {
+    const pad = num('pad', 140);
+    s = Math.min(box.width / (map.width + pad * 2), box.height / (map.height + pad * 2));
+    ox = box.width / 2 - (map.width / 2) * s;
+    oy = box.height / 2 - (map.height / 2) * s;
+  } else {
+    s = zoom;
+    ox = box.width / 2 - cx * s;
+    oy = box.height / 2 - cy * s;
+  }
+  ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * ox, dpr * oy);
+  const rect = { x: -ox / s, y: -oy / s, w: box.width / s, h: box.height / s };
+  terrain.draw(ctx, rect);
+  if (showGlow) terrain.drawGlow(ctx, rect, time);
+  if (showProps) drawProps(ctx, rect, time);
+}
+
+// Times terrain.draw for a 1920 x 1080 window at zoom 1, after warm(). Two numbers: the time to
+// make the calls (what a frame's script pays), and the time with the drawing forced to finish.
+function bench() {
+  const tw = performance.now();
+  terrain.warm();
+  const warmMs = performance.now() - tw;
+  const c = document.createElement('canvas');
+  c.width = 1920;
+  c.height = 1080;
+  const ctx = c.getContext('2d');
+  const spots = [];
+  for (let i = 0; i < 12; i++) spots.push({ x: (i * 977) % Math.max(1, map.width - 1920), y: (i * 613) % Math.max(1, map.height - 1080) });
+  const run = (n, flush) => {
+    const t = performance.now();
+    for (let i = 0; i < n; i++) {
+      const p = spots[i % spots.length];
+      ctx.setTransform(1, 0, 0, 1, -p.x - 0.5, -p.y - 0.25);
+      terrain.draw(ctx, { x: p.x + 0.5, y: p.y + 0.25, w: 1920, h: 1080 });
+      if (flush) ctx.getImageData(0, 0, 1, 1);
+    }
+    return (performance.now() - t) / n;
+  };
+  run(20, true);
+  const calls = run(400, false);
+  ctx.getImageData(0, 0, 1, 1);
+  const flushed = run(100, true);
+  // A camera that pokes past the edge of the world.
+  const tEdge = performance.now();
+  for (let i = 0; i < 200; i++) { ctx.setTransform(1, 0, 0, 1, 900, 500); terrain.draw(ctx, { x: -900, y: -500, w: 1920, h: 1080 }); }
+  const edge = (performance.now() - tEdge) / 200;
+  window.bench = { warmMs, calls, flushed, edge, tiles: terrain.tileCount };
+  notes.push(`warm(): ${warmMs.toFixed(0)} ms for ${terrain.tileCount} tiles. draw() for 1920 x 1080: ${calls.toFixed(3)} ms a call, ${flushed.toFixed(3)} ms with the drawing flushed, ${edge.toFixed(3)} ms at the corner of the world.`);
+}
+
+if (mode === 'thumb') {
+  canvas.remove();
+  const wrap = document.createElement('div');
+  wrap.id = 'thumbs';
+  document.body.appendChild(wrap);
+  const aspect = map.height / map.width;
+  for (const w of [num('w', 480), 240, 120]) {
+    const t = performance.now();
+    const c = terrain.thumbnail(w, Math.round(w * aspect));
+    const ms = performance.now() - t;
+    const fig = document.createElement('figure');
+    fig.appendChild(c);
+    const cap = document.createElement('figcaption');
+    cap.textContent = `${c.width} x ${c.height}, made in ${ms.toFixed(1)} ms`;
+    fig.appendChild(cap);
+    wrap.appendChild(fig);
+  }
+  // A square box, to see how a map that is not square sits in it.
+  const sq = terrain.thumbnail(200, 200);
+  const fig = document.createElement('figure');
+  fig.appendChild(sq);
+  const cap = document.createElement('figcaption');
+  cap.textContent = `200 x 200 box, map at ${sq.view.x.toFixed(0)}, ${sq.view.y.toFixed(0)}, scale ${sq.view.scale.toFixed(4)}`;
+  fig.appendChild(cap);
+  wrap.appendChild(fig);
+  notes.push(`Layout: ${tLayout.toFixed(0)} ms.`);
+  showInfo();
+} else {
+  if (q.get('bench') === '1') bench();
+  const t = performance.now();
+  frame(num('time', 0));
+  notes.push(`Layout: ${tLayout.toFixed(0)} ms. First frame (painting the tiles it needs): ${(performance.now() - t).toFixed(0)} ms. Tiles made: ${terrain.tilesMade}.`);
+  showInfo();
+  if (!still) {
+    const start = performance.now();
+    const loop = () => { frame((performance.now() - start) / 1000); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  }
+  addEventListener('resize', () => frame(num('time', 0)));
+}
+</script>
+</body>
+</html>

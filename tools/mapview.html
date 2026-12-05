@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Map viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #343231; color: #faf9f6; font: 15px/1.35 Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif; }
+  body { display: flex; }
+  #stage { flex: 1; position: relative; min-width: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #side { width: 330px; padding: 12px 14px; box-sizing: border-box; overflow-y: auto; border-left: 3px solid #faf9f6; }
+  h1 { font-size: 22px; margin: 0 0 2px; }
+  p { margin: 4px 0 8px; }
+  a { color: #faf9f6; }
+  a.on { color: #32cd32; font-weight: bold; }
+  .row { margin: 6px 0; }
+  .swatch { display: inline-block; width: 14px; height: 14px; border: 2px solid #faf9f6; vertical-align: -2px; margin-right: 6px; }
+  .route { margin: 7px 0; }
+  .small { font-size: 13px; opacity: 0.85; }
+  .bad { color: #ff8a80; }
+  .good { color: #32cd32; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="map"></canvas></div>
+<div id="side"></div>
+<script type="module">
+// Draws one map as a plain diagram, to check its roads, zones, and routes by eye.
+//   tools/mapview.html?map=meadow           every seat's first route
+//   tools/mapview.html?map=meadow&slot=0    all of seat 0's routes
+import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
+import { prepareMap, validateMap, ROAD_HALF_WIDTH } from '../src/sim/nav.js';
+
+// The same seat colors as the game uses (PLAYER_COLORS in config.js), kept here so this page
+// works on its own.
+const SEAT = ['#2f7fe0', '#e0453a', '#f2b632', '#9b5de5', '#1fb5a8', '#ff7ab8'];
+const ROUTE = ['#ff3b3b', '#2ee86b', '#3b8bff', '#ffb020', '#d04bff', '#25e0e0', '#ff5fc8', '#c8f03c'];
+const GROUND = { meadow: '#6fae4f', desert: '#e3c27f', snow: '#dfe9f2', volcano: '#4a3b3a' };
+const ROAD = { meadow: '#c9a46b', desert: '#b98a52', snow: '#9fb3c4', volcano: '#8a6f5e' };
+const FEATURE = {
+  water: { meadow: '#4aa3df', desert: '#3fb8c9', snow: '#a9dcf5', volcano: '#ff6a1f' },
+  trees: '#2f6b2f', rocks: '#8c8c8c', landmark: '#b05cff',
+};
+const WALK = 62; // a conscript's speed, units a second
+
+const params = new URLSearchParams(location.search);
+const mapId = MAPS[params.get('map')] ? params.get('map') : MAP_ORDER[0];
+const map = MAPS[mapId];
+const slotParam = params.get('slot');
+const slot = slotParam !== null && map.slots[Number(slotParam)] ? Number(slotParam) : null;
+const problems = validateMap(map);
+const nav = prepareMap(map);
+
+// The routes to show, each with its color.
+const shown = slot === null
+  ? nav.routes.map((list, i) => ({ route: list[0], color: SEAT[i] })).filter((s) => s.route)
+  : nav.routes[slot].map((route, i) => ({ route, color: ROUTE[i % ROUTE.length] }));
+
+function side() {
+  const el = document.getElementById('side');
+  const link = (href, text, on) => `<a href="${href}" class="${on ? 'on' : ''}">${text}</a>`;
+  const maps = MAP_ORDER.map((id) => link(`?map=${id}`, id, id === mapId)).join(' · ');
+  const seats = [link(`?map=${mapId}`, 'all', slot === null), ...map.slots.map((s, i) => link(`?map=${mapId}&slot=${i}`, String(i), slot === i))].join(' · ');
+  const routes = shown.map(({ route, color }) => {
+    const foe = map.slots[route.target];
+    return `<div class="route"><span class="swatch" style="background:${color}"></span><b>${route.name}</b><br>`
+      + `<span class="small">${route.id}: seat ${route.slot} to seat ${route.target} (team ${foe.team}), ${route.length.toFixed(0)} long, ${(route.length / WALK).toFixed(0)} s on foot</span></div>`;
+  }).join('');
+  const spots = map.zones.reduce((n, z) => n + z.spots.length, 0);
+  el.innerHTML = `
+    <h1>${map.name}</h1>
+    <p>${map.blurb || ''}</p>
+    <p class="small">${map.id} · ${map.mode} · ${map.theme} · ${map.width} x ${map.height} · ${map.zones.length} zones · ${spots} spots · ${(map.features || []).length} features</p>
+    <div class="row">Map: ${maps}</div>
+    <div class="row">Seat: ${seats}</div>
+    <p class="${problems.length ? 'bad' : 'good'}">${problems.length ? problems.map((p) => `• ${p}`).join('<br>') : 'validateMap finds nothing wrong.'}</p>
+    <h1 style="font-size:17px">${slot === null ? 'Each seat\'s first route' : `Seat ${slot}'s routes`}</h1>
+    ${routes}`;
+}
+
+function draw() {
+  const canvas = document.getElementById('map');
+  const box = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(box.width * dpr);
+  canvas.height = Math.round(box.height * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#343231';
+  ctx.fillRect(0, 0, box.width, box.height);
+
+  const pad = 16;
+  const s = Math.min((box.width - pad * 2) / map.width, (box.height - pad * 2) / map.height);
+  const ox = (box.width - map.width * s) / 2, oy = (box.height - map.height * s) / 2;
+  const X = (x) => ox + x * s, Y = (y) => oy + y * s;
+  const label = (text, x, y, { size = 13, color = '#faf9f6', bold = false, align = 'center' } = {}) => {
+    ctx.font = `${bold ? 'bold ' : ''}${size}px Georgia, serif`;
+    ctx.textAlign = align;
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(30, 26, 24, 0.85)';
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+  };
+  const line = (points) => {
+    ctx.beginPath();
+    points.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
+  };
+
+  // Ground.
+  ctx.fillStyle = GROUND[map.theme] || '#777';
+  ctx.fillRect(X(0), Y(0), map.width * s, map.height * s);
+
+  // Features: tinted blobs.
+  for (const f of map.features || []) {
+    const tint = f.type === 'water' ? FEATURE.water[map.theme] : FEATURE[f.type] || '#fff';
+    ctx.beginPath();
+    ctx.ellipse(X(f.x), Y(f.y), f.rx * s, (f.ry || f.rx) * s, 0, 0, Math.PI * 2);
+    ctx.fillStyle = tint + 'b0';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = tint;
+    ctx.stroke();
+    label(f.name ? `${f.type}: ${f.name}` : f.type, X(f.x), Y(f.y), { size: 11 });
+  }
+
+  // Zones: circles. Home zones in their seat's color, outside zones in their first owner's.
+  for (const z of map.zones) {
+    const owner = z.home ?? z.owner;
+    const color = owner !== undefined && owner !== null ? SEAT[owner] : '#faf9f6';
+    ctx.beginPath();
+    ctx.arc(X(z.x), Y(z.y), z.r * s, 0, Math.PI * 2);
+    ctx.fillStyle = color + '26';
+    ctx.fill();
+    ctx.setLineDash(z.home !== undefined && z.home !== null ? [] : [8, 6]);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Roads at their true width, then a thin line down the middle.
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const e of nav.edges) {
+    line(e.points);
+    ctx.lineWidth = ROAD_HALF_WIDTH * 2 * s;
+    ctx.strokeStyle = ROAD[map.theme] || '#b08850';
+    ctx.stroke();
+  }
+  for (const e of nav.edges) {
+    line(e.points);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(60, 40, 20, 0.5)';
+    ctx.stroke();
+  }
+
+  // Routes, each nudged sideways a little so that routes on the same road all show.
+  shown.forEach(({ route, color }, i) => {
+    const nudge = (i - (shown.length - 1) / 2) * Math.max(3, ROAD_HALF_WIDTH * s * 0.35);
+    const pts = route.points.map((p, k) => {
+      const a = route.points[Math.max(0, k - 1)], b = route.points[Math.min(route.points.length - 1, k + 1)];
+      const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      return { x: X(p.x) + (-(b.y - a.y) / len) * nudge, y: Y(p.y) + ((b.x - a.x) / len) * nudge };
+    });
+    ctx.beginPath();
+    pts.forEach((p, k) => (k ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+    // Chevrons every so often, pointing the way the route goes.
+    const every = 240;
+    for (let d = every / 2 + i * 30; d < route.length; d += every) {
+      let k = 1;
+      while (k < route.cum.length - 1 && route.cum[k] < d) k++;
+      const a = pts[k - 1], b = pts[k];
+      const ang = Math.atan2(b.y - a.y, b.x - a.x);
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(ang);
+      ctx.beginPath();
+      ctx.moveTo(-7, -6); ctx.lineTo(1, 0); ctx.lineTo(-7, 6);
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+    }
+  });
+
+  // Road names, half way along each road.
+  for (const e of nav.edges) {
+    if (!e.name) continue;
+    const mid = e.points[Math.floor(e.points.length / 2)];
+    label(e.name, X(mid.x), Y(mid.y) - 12, { size: 12, color: '#fff6c8' });
+  }
+
+  // Build spots: dots the size of a building.
+  for (const z of map.zones) {
+    for (const p of z.spots) {
+      ctx.beginPath();
+      ctx.arc(X(p.x), Y(p.y), Math.max(3, 40 * s), 0, Math.PI * 2);
+      ctx.fillStyle = '#faf9f6';
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#2b2420';
+      ctx.stroke();
+    }
+  }
+
+  // Zone names, and whose they are.
+  for (const z of map.zones) {
+    const tag = z.home !== undefined && z.home !== null ? `home of seat ${z.home}` : z.owner !== undefined && z.owner !== null ? `seat ${z.owner} starts with it` : 'nobody\'s yet';
+    label(`${z.name} (${z.spots.length})`, X(z.x), Y(z.y - z.r) + 10, { size: 12, bold: true });
+    label(tag, X(z.x), Y(z.y - z.r) + 25, { size: 11 });
+  }
+
+  // Junctions, with their names.
+  for (const [id, n] of nav.nodes) {
+    ctx.beginPath();
+    ctx.arc(X(n.x), Y(n.y), 4, 0, Math.PI * 2);
+    ctx.fillStyle = '#2b2420';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#faf9f6';
+    ctx.stroke();
+    label(n.name ? `${n.name} (${id})` : id, X(n.x), Y(n.y) + 14, { size: 11, color: '#d8f5ff' });
+  }
+
+  // Keeps: squares in their seat's color.
+  map.slots.forEach((k, i) => {
+    const half = 80 * s;
+    ctx.fillStyle = SEAT[i];
+    ctx.fillRect(X(k.keep.x) - half, Y(k.keep.y) - half, half * 2, half * 2);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#faf9f6';
+    ctx.strokeRect(X(k.keep.x) - half, Y(k.keep.y) - half, half * 2, half * 2);
+    label(String(i), X(k.keep.x), Y(k.keep.y), { size: 18, bold: true });
+    label(`team ${k.team}, ${k.kind}`, X(k.keep.x), Y(k.keep.y) + half + 10, { size: 12, bold: true });
+  });
+}
+
+side();
+draw();
+addEventListener('resize', draw);
+</script>
+</body>
+</html>

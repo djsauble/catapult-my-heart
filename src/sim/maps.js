@@ -1,0 +1,332 @@
+// The four maps. Each one comes from a quarter of a child's pencil sketch: boxes for keeps,
+// hat brims for home zones, blobs for build zones, and wobbly lines for roads.
+//
+// The shape of a map is documented at the top of nav.js. A few things it does not say:
+//
+//   slot.kind     the seat's DEFAULT: 'human' or 'bot'. The lobby may change it.
+//   zone.owner    who starts with an outside zone. Home zones belong to their keep.
+//   slots         in seat order. Seat 0 is always a human at the bottom of the map, and
+//                 humans come before bots. No two zones overlap.
+//   features      scenery hints for the terrain painter: [{ type, x, y, rx, ry, name? }], an
+//                 ellipse-ish blob. type is 'water', 'trees', 'rocks', or 'landmark'. Water is a
+//                 pond, an oasis, a frozen pond, or lava, as the theme says. A landmark is one
+//                 funny thing, and its name says what. The rules ignore features.
+//
+// Every map is laid out once and copied into its mirror images, so no seat is better off
+// than the one across from it. Meadow and volcano are mirrored top to bottom and left to
+// right. Desert is turned half way round, so its winding road makes an S. Snow is turned
+// a third of the way round, twice, for three corners that are all alike.
+//
+// A feature's edge stays at least 150 from the edge of every road, from every build spot,
+// and from the edge of every keep, and it stays out of every zone. test/maps.test.mjs checks.
+
+const round = (p) => ({ x: Math.round(p.x), y: Math.round(p.y) });
+
+// Mirror images. Each takes x, y and gives back where that point lands.
+const mirror = (W, H, flipX, flipY) => (x, y) => ({ x: flipX ? W - x : x, y: flipY ? H - y : y });
+const turn = (cx, cy, degrees) => {
+  const a = (degrees * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  return (x, y) => ({ x: cx + (x - cx) * c - (y - cy) * s, y: cy + (x - cx) * s + (y - cy) * c });
+};
+
+// Points round a center at the given angles, in degrees. 0 is to the right, and 90 is down
+// (y goes down), so 270 is straight up. An angle may come with its own distance: [angle, r].
+const around = (cx, cy, r, angles) => angles.map((a) => {
+  const [d, far] = Array.isArray(a) ? a : [a, r];
+  return { x: cx + far * Math.cos((d * Math.PI) / 180), y: cy + far * Math.sin((d * Math.PI) / 180) };
+});
+
+// Points along an arc of a circle, from one angle to another, not counting the ends. Roads
+// bent through these come out round. A point close to each end keeps the bend smooth there.
+function arcVia(cx, cy, r, from, to, step = 12) {
+  const span = to - from, n = Math.max(1, Math.round(Math.abs(span) / step));
+  const angles = [from + Math.sign(span) * 3];
+  for (let i = 1; i < n; i++) angles.push(from + (span * i) / n);
+  angles.push(to - Math.sign(span) * 3);
+  return around(cx, cy, r, angles);
+}
+
+// A small kit for laying a map out. Every point goes through a mirror (t) on its way in.
+function kit(meta) {
+  const map = { ...meta, slots: [], nodes: {}, edges: [], zones: [], features: [] };
+  const pt = (t, p) => round(t(p.x, p.y));
+  return {
+    map,
+    slot(t, team, kind, node, keep) {
+      map.slots.push({ team, kind, node, keep: pt(t, keep) });
+    },
+    node(t, id, p, name) {
+      const q = pt(t, p), old = map.nodes[id];
+      if (old) {
+        // A node on a mirror line comes round more than once. It must land in the same place.
+        if (Math.hypot(old.x - q.x, old.y - q.y) > 1.5) throw new Error(`${meta.id}: node ${id} is placed twice`);
+        return;
+      }
+      map.nodes[id] = name ? { ...q, name } : q;
+    },
+    road(t, a, b, via = [], name) {
+      const edge = { a, b };
+      if (via.length) edge.via = via.map((p) => pt(t, p));
+      if (name) edge.name = name;
+      map.edges.push(edge);
+    },
+    zone(t, z) {
+      const c = pt(t, z);
+      map.zones.push({ ...z, x: c.x, y: c.y, spots: z.spots.map((p) => pt(t, p)) });
+    },
+  };
+}
+
+const same = (x, y) => ({ x, y });
+
+// ------------------------------------------------------------------------------------------
+// 1. Buttercup Crossing. Two bots along the top, two humans along the bottom. Each keep has a
+// lane straight up to the keep across from it, two roads cross in the middle (the X in the
+// sketch), and a long loop runs round each side. Laid out for the bottom-left corner, then
+// mirrored into the other three.
+function meadow() {
+  const W = 3400, H = 3400;
+  const k = kit({
+    id: 'meadow', name: 'Buttercup Crossing', mode: '2v2', theme: 'meadow',
+    blurb: 'Two roads cross in the middle. The geese were here first.',
+    width: W, height: H,
+  });
+  // Seats 0 and 1 are the humans at the bottom. Seat 2 faces seat 0, and seat 3 faces seat 1.
+  const corners = [mirror(W, H, false, false), mirror(W, H, true, false), mirror(W, H, false, true), mirror(W, H, true, true)];
+  const home = ['Clover Yard', 'Thistle Yard', 'Bramble Yard', 'Nettle Yard'];
+  const forward = ['the Turnip Patch', 'the Pumpkin Patch', 'the Hay Bales', 'the Molehills'];
+  const forks = ['Muddy Fork', 'Puddle Fork', 'Wobbly Fork', 'Soggy Fork'];
+  const arms = ['Pigsty Path', 'Hedgehog Hill', 'Windmill Way', 'Beehive Bend'];
+  const lanes = { L: 'Cowpat Lane', R: 'Daisy Lane' };
+  const loops = { L: 'the Scenic Route', R: 'the Even More Scenic Route' };
+  const c = same(1700, 1700);
+  k.node(same, 'c', c, 'Goose Corner');
+  corners.forEach((t, q) => {
+    const side = q & 1 ? 'R' : 'L';
+    k.slot(t, q < 2 ? 0 : 1, q < 2 ? 'human' : 'bot', `g${q}`, { x: 800, y: 3100 });
+    // Out of the gate, the road splits: the loop goes off to the side, and the trunk goes on
+    // to the fork in the forward zone, where the lane goes straight on and the arm cuts across.
+    k.node(t, `g${q}`, { x: 820, y: 2930 });
+    k.node(t, `j${q}`, { x: 860, y: 2620 });
+    k.node(t, `f${q}`, { x: 1100, y: 2250 }, forks[q]);
+    k.node(t, `m${side}`, { x: 1250, y: 1700 });
+    k.node(t, `o${side}`, { x: 240, y: 1700 });
+    k.road(t, `g${q}`, `j${q}`);
+    k.road(t, `j${q}`, `f${q}`, [{ x: 975, y: 2440 }]);
+    k.road(t, `f${q}`, `m${side}`, [{ x: 1180, y: 1990 }, { x: 1250, y: 1840 }], lanes[side]);
+    k.road(t, `f${q}`, 'c', [{ x: 1400, y: 1975 }], arms[q]);
+    k.road(t, `j${q}`, `o${side}`, [{ x: 640, y: 2610 }, { x: 400, y: 2460 }, { x: 260, y: 2150 }, { x: 240, y: 1900 }], loops[side]);
+    k.zone(t, {
+      id: `home${q}`, name: home[q], x: 820, y: 2960, r: 320, home: q,
+      spots: around(820, 2930, 220, [150, 195, 235, 320, 5, 45]),
+    });
+    k.zone(t, {
+      id: `fore${q}`, name: forward[q], x: 1100, y: 2250, r: 250, owner: q,
+      spots: around(1100, 2250, 180, [165, 225, 10, 65]),
+    });
+  });
+  k.zone(same, { id: 'middle', name: 'Goose Corner', x: 1700, y: 1700, r: 260, spots: around(1700, 1700, 180, [0, 90, 180, 270]) });
+  k.map.features.push(
+    { type: 'landmark', name: 'duck pond', x: 1700, y: 2870, rx: 280, ry: 190 },
+    { type: 'landmark', name: 'windmill', x: 1700, y: 560, rx: 190, ry: 190 },
+    { type: 'water', x: 740, y: 1690, rx: 220, ry: 280 },
+    { type: 'trees', x: 2660, y: 1680, rx: 240, ry: 290 },
+    { type: 'trees', x: 250, y: 250, rx: 200, ry: 190 },
+    { type: 'trees', x: 240, y: 3090, rx: 190, ry: 190 },
+    { type: 'rocks', x: 3150, y: 250, rx: 190, ry: 160 },
+    { type: 'trees', x: 3160, y: 3090, rx: 200, ry: 190 },
+    { type: 'rocks', x: 1700, y: 1140, rx: 170, ry: 140 },
+    { type: 'trees', x: 1700, y: 2250, rx: 180, ry: 150 },
+    { type: 'rocks', x: 1270, y: 200, rx: 130, ry: 110 },
+    { type: 'trees', x: 2130, y: 3200, rx: 130, ry: 110 },
+    { type: 'trees', x: 650, y: 2180, rx: 130, ry: 130 },
+    { type: 'water', x: 2750, y: 2180, rx: 130, ry: 110 },
+  );
+  return k.map;
+}
+
+// ------------------------------------------------------------------------------------------
+// 2. The Long Way Round. A bot on top and a human below. One long road noodles through the
+// middle, past the only build zone out there. Two flank roads are quicker, and have nothing
+// on them but sand. Laid out for the human's half, then turned half way round for the bot's.
+function desert() {
+  const W = 2800, H = 3600;
+  const k = kit({
+    id: 'desert', name: 'The Long Way Round', mode: '1v1', theme: 'desert',
+    blurb: 'One road that wiggles, two that do not, and a great deal of sand.',
+    width: W, height: H,
+  });
+  const halves = [same, turn(W / 2, H / 2, 180)];
+  const c = same(1400, 1800);
+  k.node(same, 'c', c, 'Halfway Rock');
+  halves.forEach((t, q) => {
+    k.slot(t, q, q === 0 ? 'human' : 'bot', `g${q}`, { x: 1400, y: 3250 });
+    k.node(t, `g${q}`, { x: 1400, y: 3080 });
+    // The noodle: up, right, round a bend, all the way left, round another, and on through
+    // the middle. The bot's half is the same, turned round, so the whole thing makes an S.
+    k.road(t, `g${q}`, 'c', [
+      { x: 1410, y: 2880 }, { x: 1490, y: 2710 }, { x: 1660, y: 2640 }, { x: 1830, y: 2590 },
+      { x: 1890, y: 2500 }, { x: 1810, y: 2400 }, { x: 1550, y: 2360 }, { x: 1200, y: 2310 },
+      { x: 1000, y: 2240 }, { x: 930, y: 2110 }, { x: 1010, y: 1960 }, { x: 1200, y: 1850 },
+    ], 'the Noodle');
+    // A flank: out to the side, up, and in at the other gate. It is the same shape at both
+    // ends, so each gate sees its two flanks leave at the same angle. Turned round, it is
+    // the other flank.
+    k.road(t, `g${q}`, `g${1 - q}`, [
+      { x: 1150, y: 2950 }, { x: 790, y: 2680 }, { x: 650, y: 2200 }, { x: 650, y: 1400 }, { x: 790, y: 920 },
+      { x: 1150, y: 650 },
+    ], q === 0 ? 'Tumbleweed Trail' : 'Rattlesnake Ridge');
+    k.zone(t, {
+      id: `home${q}`, name: q === 0 ? 'Sunny Side' : 'Shady Side', x: 1400, y: 3100, r: 340, home: q,
+      spots: around(1400, 3080, 250, [[150, 230], 180, [236, 300], [304, 300], 0, [30, 230]]),
+    });
+  });
+  k.zone(same, { id: 'middle', name: 'the Middle of the Noodle', x: 1400, y: 1800, r: 260, spots: [same(1250, 1650), same(1550, 1650), same(1250, 1950), same(1550, 1950)] });
+  k.map.features.push(
+    { type: 'landmark', name: 'very large skeleton of a fish', x: 430, y: 3170, rx: 290, ry: 190 },
+    { type: 'landmark', name: 'sunken ship', x: 2370, y: 430, rx: 290, ry: 190 },
+    { type: 'water', x: 2380, y: 3170, rx: 250, ry: 190 },
+    { type: 'rocks', x: 420, y: 430, rx: 280, ry: 240 },
+    { type: 'rocks', x: 2520, y: 1030, rx: 190, ry: 210 },
+    { type: 'trees', x: 280, y: 2570, rx: 180, ry: 210 },
+    { type: 'trees', x: 2520, y: 2570, rx: 170, ry: 190 },
+    { type: 'rocks', x: 280, y: 1030, rx: 180, ry: 200 },
+    { type: 'water', x: 230, y: 1760, rx: 160, ry: 300 },
+    { type: 'trees', x: 2570, y: 1760, rx: 160, ry: 300 },
+    { type: 'rocks', x: 930, y: 200, rx: 140, ry: 110 },
+    { type: 'trees', x: 1870, y: 3400, rx: 140, ry: 110 },
+    { type: 'rocks', x: 975, y: 1575, rx: 110, ry: 100 },
+    { type: 'rocks', x: 1825, y: 2025, rx: 110, ry: 100 },
+  );
+  return k.map;
+}
+
+// ------------------------------------------------------------------------------------------
+// 3. Three Cold Corners. Three humans, each on their own. Roads run round the outside from
+// keep to keep, and three inner roads swirl into a zone in the middle. Laid out for the
+// bottom keep, then turned a third of the way round for each of the other two.
+function snow() {
+  const W = 3600, H = 3400;
+  const k = kit({
+    id: 'snow', name: 'Three Cold Corners', mode: '1v1v1', theme: 'snow',
+    blurb: 'Three keeps, one snowman, and nobody brought mittens.',
+    width: W, height: H,
+  });
+  const O = { x: 1800, y: 1500 };
+  const R = 1500; // from the middle to each keep
+  const turns = [0, 120, 240].map((d) => turn(O.x, O.y, d));
+  const spokes = ['the Slippy Slope', 'Icicle Alley', 'Sledging Hill'];
+  const outers = ['Penguin Parade', 'the Long Cold Way', 'Mitten Mile'];
+  const homes = ['Snowdrift Yard', 'Icicle Yard', 'Mitten Yard'];
+  k.node(same, 'c', O, 'Snowball Junction');
+  turns.forEach((t, q) => {
+    const keep = { x: O.x, y: O.y + R };
+    const gate = { x: O.x, y: O.y + R - 170 };
+    k.slot(t, q, 'human', `g${q}`, keep);
+    k.node(t, `g${q}`, gate);
+    // The inner road leaves the gate straight, then swirls into the middle. All three swirl
+    // the same way, like a pinwheel.
+    k.road(t, `g${q}`, 'c', [{ x: O.x, y: O.y + 1000 }, { x: O.x - 60, y: O.y + 650 }, { x: O.x - 150, y: O.y + 330 }], spokes[q]);
+    // The outer road to the next keep round. The three of them make one big ring through the gates.
+    k.road(t, `g${q}`, `g${(q + 1) % 3}`, arcVia(O.x, O.y, R - 170, 90, 210), outers[q]);
+    k.zone(t, {
+      id: `home${q}`, name: homes[q], x: gate.x, y: gate.y, r: 340, home: q,
+      spots: around(gate.x, gate.y, 300, [[150, 230], 210, 245, 295, 330, [30, 230]]),
+    });
+  });
+  k.zone(same, { id: 'middle', name: 'Snowball Junction', x: O.x, y: O.y, r: 260, spots: around(O.x, O.y, 170, [185, 305, 65]) });
+  k.map.features.push(
+    { type: 'landmark', name: 'giant snowman', x: 1075, y: 1675, rx: 180, ry: 200 },
+    { type: 'landmark', name: 'igloo', x: 2000, y: 780, rx: 190, ry: 160 },
+    { type: 'water', x: 3120, y: 2950, rx: 300, ry: 210 },
+    { type: 'water', x: 2330, y: 2030, rx: 240, ry: 190 },
+    { type: 'trees', x: 450, y: 2930, rx: 290, ry: 260 },
+    { type: 'trees', x: 300, y: 300, rx: 240, ry: 230 },
+    { type: 'trees', x: 3300, y: 300, rx: 240, ry: 230 },
+    { type: 'rocks', x: 1050, y: 3130, rx: 220, ry: 170 },
+    { type: 'trees', x: 2530, y: 3130, rx: 220, ry: 170 },
+    { type: 'trees', x: 1400, y: 700, rx: 200, ry: 180 },
+    { type: 'rocks', x: 2700, y: 1550, rx: 190, ry: 200 },
+    { type: 'trees', x: 1300, y: 2250, rx: 200, ry: 190 },
+    { type: 'trees', x: 3330, y: 2380, rx: 200, ry: 200 },
+    { type: 'rocks', x: 250, y: 2330, rx: 200, ry: 190 },
+  );
+  return k.map;
+}
+
+// ------------------------------------------------------------------------------------------
+// 4. Mount Kaboom. Three bots along the top, three humans along the bottom. Every road runs
+// into a roundabout in a big zone in the middle, and out again to the keeps across. Laid
+// out for the left and middle keeps of the bottom row, then mirrored.
+//
+// The roundabout is small on purpose. Going round the far side of it shares so much road
+// with the near side that the routes finder does not offer it, so each seat gets one route
+// to each enemy, named for the road into that enemy's keep. A bigger ring would offer
+// look-alike routes with no name of their own.
+function volcano() {
+  const W = 4400, H = 3400;
+  const k = kit({
+    id: 'volcano', name: 'Mount Kaboom', mode: '3v3', theme: 'volcano',
+    blurb: 'Six keeps, one roundabout, and a mountain that will not stop grumbling.',
+    width: W, height: H,
+  });
+  const C = { x: 2200, y: 1700 }, RING = 300;
+  // Seats: 0, 1, and 2 along the bottom from the left; 3, 4, and 5 along the top. 3 faces 0.
+  const sides = [[mirror(W, H, false, false), 0], [mirror(W, H, true, false), 2], [mirror(W, H, false, true), 3], [mirror(W, H, true, true), 5]];
+  const middles = [[mirror(W, H, false, false), 1], [mirror(W, H, false, true), 4]];
+  const homes = ['Toasty Yard', 'Smoky Yard', 'Crispy Yard', 'Sizzle Yard', 'Sooty Yard', 'Ember Yard'];
+  const spokes = ['Cinder Lane', 'the Hot Foot', 'Soot Street', 'Pumice Path', 'the Warm Way', 'Ember Alley'];
+  // Keeps go into the list in seat order.
+  const seats = [];
+  for (const [t, s] of sides) seats[s] = { t, x: 800 };
+  for (const [t, s] of middles) seats[s] = { t, x: 2200 };
+  seats.forEach(({ t, x }, s) => k.slot(t, s < 3 ? 0 : 1, s < 3 ? 'human' : 'bot', `g${s}`, { x, y: 3080 }));
+  // The ring, in eight bits. Its nodes sit where roads join it, and at its far left and right.
+  for (const [t, s] of sides) {
+    const side = s === 0 || s === 3 ? 'L' : 'R';
+    const end = s < 3 ? 'b' : 't';
+    k.node(t, `r${s}`, around(C.x, C.y, RING, [150])[0]);
+    k.node(t, `r${side}`, around(C.x, C.y, RING, [180])[0]);
+    k.node(t, `r${end}`, around(C.x, C.y, RING, [90])[0]);
+    k.road(t, `r${s}`, `r${end}`, arcVia(C.x, C.y, RING, 150, 90));
+    k.road(t, `r${s}`, `r${side}`, arcVia(C.x, C.y, RING, 150, 180, 10));
+    k.node(t, `g${s}`, { x: 880, y: 2920 });
+    k.road(t, `g${s}`, `r${s}`, [{ x: 1150, y: 2560 }, { x: 1550, y: 2150 }], spokes[s]);
+    k.zone(t, {
+      id: `home${s}`, name: homes[s], x: 860, y: 2940, r: 330, home: s,
+      spots: around(880, 2920, 250, [160, [195, 260], [235, 290], [270, 290], 350, [25, 230]]),
+    });
+  }
+  for (const [t, s] of middles) {
+    const end = s < 3 ? 'b' : 't';
+    k.node(t, `g${s}`, { x: 2200, y: 2910 });
+    k.road(t, `g${s}`, `r${end}`, [{ x: 2180, y: 2500 }], spokes[s]);
+    k.zone(t, {
+      id: `home${s}`, name: homes[s], x: 2200, y: 2930, r: 330, home: s,
+      spots: around(2200, 2910, 260, [[150, 230], 195, [235, 290], [305, 290], 345, [30, 230]]),
+    });
+  }
+  k.zone(same, { id: 'middle', name: 'the Hot Spot', x: C.x, y: C.y, r: RING + 160, spots: around(C.x, C.y, 175, [45, 135, 225, 315]) });
+  k.map.features.push(
+    { type: 'landmark', name: 'volcano', x: 725, y: 1700, rx: 300, ry: 280 },
+    { type: 'landmark', name: 'giant toasted marshmallow', x: 2850, y: 3075, rx: 180, ry: 160 },
+    { type: 'water', x: 3675, y: 1700, rx: 280, ry: 220 },
+    { type: 'water', x: 1550, y: 330, rx: 260, ry: 180 },
+    { type: 'water', x: 1375, y: 1700, rx: 160, ry: 220 },
+    { type: 'rocks', x: 375, y: 1075, rx: 280, ry: 240 },
+    { type: 'trees', x: 375, y: 2325, rx: 270, ry: 240 },
+    { type: 'trees', x: 4025, y: 1075, rx: 270, ry: 240 },
+    { type: 'rocks', x: 4025, y: 2325, rx: 280, ry: 240 },
+    { type: 'rocks', x: 1550, y: 3075, rx: 250, ry: 200 },
+    { type: 'trees', x: 2850, y: 330, rx: 250, ry: 190 },
+    { type: 'rocks', x: 3025, y: 1700, rx: 200, ry: 220 },
+    { type: 'rocks', x: 275, y: 275, rx: 200, ry: 190 },
+    { type: 'trees', x: 4125, y: 3125, rx: 200, ry: 190 },
+    { type: 'trees', x: 1700, y: 2580, rx: 180, ry: 160 },
+    { type: 'rocks', x: 2700, y: 840, rx: 170, ry: 150 },
+  );
+  return k.map;
+}
+
+export const MAPS = { meadow: meadow(), desert: desert(), snow: snow(), volcano: volcano() };
+export const MAP_ORDER = ['meadow', 'desert', 'snow', 'volcano'];

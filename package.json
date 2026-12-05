@@ -1,0 +1,13 @@
+{
+  "name": "catapult-my-heart",
+  "version": "0.1.0",
+  "description": "A split-screen strategy game for the couch. Six factions, three war parties each, and one terrible pop band.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test",
+    "balance": "node tools/balance.mjs",
+    "shot": "node tools/shot.mjs"
+  }
+}

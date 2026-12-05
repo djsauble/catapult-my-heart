@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Catapult My Heart</title>
+</head>
+<body>
+  <canvas id="view" width="400" height="300"></canvas>
+  <p id="status">The game is being built.</p>
+  <script>
+    const ctx = document.getElementById('view').getContext('2d');
+    ctx.fillStyle = '#32cd32';
+    ctx.fillRect(20, 20, 200, 120);
+    addEventListener('keydown', (e) => { document.getElementById('status').textContent = 'key ' + e.code; });
+    addEventListener('mousedown', (e) => { document.getElementById('status').textContent += ' click ' + e.clientX + ',' + e.clientY; });
+  </script>
+</body>
+</html>

@@ -1,0 +1,503 @@
+// Words that are not rules: what the screen says when you may not do a thing, what the little
+// people shout, what pops up when something happens, and every word on the menus. Rules and
+// their names live in src/sim/config.js. Short sentences. Oxford commas. Nobody dies in here:
+// they go home for a snack.
+//
+// What is in here:
+//   refusal(reason, info)   REFUSALS   the line for a command the rules said no to
+//   bark(kind, faction, n)  BARKS, FACTION_BARKS   what units shout, in speech bubbles
+//   toast(kind, info)       TOASTS     short news for one player
+//   floater(kind, n)        FLOATERS   words that float up over the map
+//   TITLE, TEASE, PREMISE   the name of the game, and why anyone is fighting
+//   TIPS, tip(n)            short lessons for the title page
+//   MODE_WORDS              '2v2' and friends, in words
+//   CONTROLS                the rows of the controls table, in a child's words
+//   LOBBY                   the title page's own words
+//   PAUSE                   the pause card's words
+//   ENDINGS, AWARDS         the last screen: who won, how, and silly prizes
+//   CREDITS                 the songs, with a dry line each
+//   listOf(names)           'Blue, Red, and Gold'
+
+import { FACTIONS, PARTIES } from './sim/config.js';
+import { TRACKS, TRACK_ORDER } from './audio/songs.js';
+
+const pickFrom = (list, n) => list[Math.floor((((n % 1) + 1) % 1) * list.length) % list.length];
+
+// 'Blue', 'Blue and Red', 'Blue, Red, and Gold'. Oxford comma, always.
+export function listOf(names) {
+  const list = names.filter(Boolean);
+  if (list.length <= 1) return list[0] || '';
+  if (list.length === 2) return `${list[0]} and ${list[1]}`;
+  return `${list.slice(0, -1).join(', ')}, and ${list[list.length - 1]}`;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Refusals
+// ------------------------------------------------------------------------------------------------
+
+// What to say when a command is refused. Each takes { faction, party, key } and gives one line.
+// faction is a faction id, party is 0, 1, or 2, and key is the unit or building asked for.
+export const REFUSALS = {
+  phase: () => 'Not now. Everyone is picking a card.',
+  dead: () => 'You are out of this one. Cheer loudly.',
+  locked: ({ faction, key } = {}) => `${nameOf(faction, key) || 'That'} is still locked. Look for it on a card.`,
+  gold: ({ faction } = {}) => `Not enough ${moneyOf(faction)}.`,
+  spot: () => 'That spot is not yours.',
+  pop: () => 'No room for more. Some cards make room.',
+  full: ({ party } = {}) => `Party ${partyName(party)} is full. Send it out.`,
+  empty: ({ party } = {}) => (party === null || party === undefined ? 'Nobody to send. Recruit somebody first.' : `Party ${partyName(party)} has nobody in it.`),
+  cooldown: () => 'Not ready yet.',
+  range: () => 'Too far from your stuff to shout.',
+  bad: () => 'That did not work.',
+};
+
+// The line for a refusal. reason is one of the keys above.
+export function refusal(reason, info = {}) {
+  const say = REFUSALS[reason] || REFUSALS.bad;
+  return say(info);
+}
+
+const moneyOf = (faction) => (FACTIONS[faction] ? FACTIONS[faction].currency.name : 'money');
+const partyName = (party) => (PARTIES[party] ? PARTIES[party].name : '?');
+function nameOf(faction, key) {
+  const f = FACTIONS[faction];
+  if (!f || !key) return '';
+  const thing = f.units[key] || f.buildings[key];
+  return thing ? thing.name : '';
+}
+
+// ------------------------------------------------------------------------------------------------
+// Barks
+// ------------------------------------------------------------------------------------------------
+
+// What units shout, in speech bubbles. Any faction may say these.
+//   march    setting off down a road
+//   fight    swinging at someone
+//   hurt     being swung at
+//   poof     going home for a snack
+//   capture  taking a zone
+//   win      the game is won
+//   couch    sleeping on a friend's couch (their keep fell)
+//   idle     standing about
+export const BARKS = {
+  march: ['Off we go.', 'Left, right, left.', 'Did anyone bring snacks?', 'Are we there yet?', 'I call the front.', 'Mind the geese.', 'Nobody step on the map.'],
+  fight: ['Have at you.', 'Oi.', 'Rude.', 'Take that, politely.', 'My hat.', 'No biting.', 'Sorry. Not sorry.'],
+  hurt: ['Ow.', 'I felt that.', 'Mother warned me.', 'Not the face.', 'Oof.'],
+  poof: ['Snack time.', 'I am going home.', 'Tell them I was brave.', 'Poof.', 'Back after tea.'],
+  capture: ['Ours now.', 'Finders keepers.', 'Nice spot.', 'We live here now.', 'Lovely view.'],
+  win: ['We get the concert.', 'Front row seats.', 'Play the hit.', 'Hooray, and so on.', 'Encore. Actually, no.'],
+  couch: ['Nice couch.', 'We brought our own pillows.', 'Thanks for having us.', 'Where is the remote?'],
+  idle: ['Lovely weather.', 'Is it lunch?', 'I spy a cloud.', 'Hum de hum.', 'Anyone got a deck of cards?'],
+};
+
+// Lines for one faction, said as well as the ones above. A kind that is missing here falls back to BARKS.
+export const FACTION_BARKS = {
+  elves: {
+    march: ['Gracefully, now.', 'Mind the hair.', 'Single file. Elegantly.', 'We walk softly. We arrive smugly.'],
+    fight: ['How uncouth.', 'Have you considered leaving?', 'A thousand pardons. Thwack.', 'On guard, darling.'],
+    hurt: ['My cloak.', 'That will leave a mark. On the cloak.', 'How common.'],
+    poof: ['I shall return, after tea.', 'Off to the glade.', 'Farewell, briefly.'],
+    capture: ['This will do nicely.', 'We shall plant a tree here.', 'Lovely acoustics.'],
+    win: ['Naturally.', 'Front row, by the Moonwell.', 'We knew all along.'],
+    couch: ['Your couch is adequate.', 'Have you a softer cushion?', 'We will dust.'],
+    idle: ['The leaves are lovely today.', 'Is my hair right?', 'Hmm, hmm, hmm.'],
+  },
+  dwarves: {
+    march: ['Short legs, long road.', 'Beards forward.', 'Are we there? We are not.', 'Mind the beard.'],
+    fight: ['For the Hall.', 'Axe first, questions later.', 'Hold still, please. I am aiming.', 'Clang.'],
+    hurt: ['Only a flesh beard.', 'Grumble.', 'I have had worse. At breakfast.'],
+    poof: ['Back to the mine.', 'Save me a pie.', 'I am off for a sit.'],
+    capture: ['There is gold under here. Probably.', 'Dig here.', 'Mine. As in, a mine.'],
+    win: ['Pies all round.', 'Someone fetch the big mug.', 'Told you so. Several times.'],
+    couch: ['Your couch is too tall.', 'We brought our own stools.', 'Is there a cellar?'],
+    idle: ['Polishing the axe.', 'Counting nuggets.', 'Hmph.'],
+  },
+  men: {
+    march: ['Pots on heads.', 'For the Castle, probably.', 'Left, right. Other left.', 'Who has the map?'],
+    fight: ['Pitchforks up.', 'In the name of the King, I suppose.', 'Take that. And that.', 'Have at thee.'],
+    hurt: ['My pot.', 'Ow, my everything.', 'I need a better hat.'],
+    poof: ['Off to the inn.', 'Tell my mum.', 'Shift is over.'],
+    capture: ['Plant the flag.', 'Ours now. It says so on the flag.', 'Somebody write this down.'],
+    win: ['Huzzah, and so on.', 'Long live us.', 'Somebody fetch the band.'],
+    couch: ['Lovely couch. Is it new?', 'We will be no trouble.', 'Where do the pots go?'],
+    idle: ['Lovely day for it.', 'Is it lunch yet?', 'Pot needs a polish.'],
+  },
+  orcs: {
+    march: ['Smash now?', 'Loud is good.', 'Walk walk walk walk.', 'Which way is smashing?'],
+    fight: ['Bonk.', 'More bonk.', 'Bonk them gently.', 'Me first.'],
+    hurt: ['Ow. Again.', 'Ow. Rude.', 'That one was mine.'],
+    poof: ['Snack.', 'Me go home now.', 'Back soon. Louder.'],
+    capture: ['Our dirt now.', 'Smells good here.', 'Mine. Ours. Mine.'],
+    win: ['Biggest bonk wins.', 'Concert now?', 'We are the loudest.'],
+    couch: ['Couch is squishy.', 'We broke it a bit.', 'Sorry about couch.'],
+    idle: ['Hungry.', 'Bored. Smash?', 'Picking teeth.'],
+  },
+  woodland: {
+    march: ['Scurry.', 'Tails up.', 'Follow the nose.', 'Is it far? It feels far.'],
+    fight: ['Squeak.', 'Nibble them.', 'Prickles out.', 'Have an acorn. Hard.'],
+    hurt: ['Eep.', 'My tail.', 'Not the whiskers.'],
+    poof: ['Back to the burrow.', 'Nap time.', 'Save me a nut.'],
+    capture: ['New nest.', 'Bury the acorns here.', 'Smells like home.'],
+    win: ['Nuts for everyone.', 'Big bear hug.', 'Squeak of victory.'],
+    couch: ['Can we nest in it?', 'So many crumbs.', 'Cosy.'],
+    idle: ['Sniff, sniff.', 'Was that a hawk?', 'Grooming.'],
+  },
+  elementals: {
+    march: ['Rumble.', 'Fizz.', 'Crackle along.', 'Onward. Glowingly.'],
+    fight: ['Crackle.', 'Mind the sparks.', 'Feel the heat.', 'Zap.'],
+    hurt: ['Chipped.', 'Fizzle.', 'Cracked a bit.'],
+    poof: ['Back to the volcano.', 'Gone to ground.', 'Fizzling out.'],
+    capture: ['Warm here now.', 'Plant a rock.', 'Charged up.'],
+    win: ['Glowing with pride.', 'Hot stuff.', 'Rock on.'],
+    couch: ['Sorry about the scorch mark.', 'Is it fireproof?', 'Comfy rock.'],
+    idle: ['Hum.', 'Glow.', 'Smoulder.'],
+  },
+};
+
+// One line for a unit to shout. kind is a key of BARKS. n is any number from 0 to 1 that picks the line.
+export function bark(kind, faction, n = 0) {
+  const own = (FACTION_BARKS[faction] && FACTION_BARKS[faction][kind]) || [];
+  const list = [...own, ...(BARKS[kind] || [])];
+  return list.length ? pickFrom(list, n) : '';
+}
+
+// ------------------------------------------------------------------------------------------------
+// Toasts and floaters
+// ------------------------------------------------------------------------------------------------
+
+// Short messages for a player when something happens. Each gives one line.
+export const TOASTS = {
+  roundStart: ({ round, rounds } = {}) => (round === rounds ? 'Last round. Make it count.' : `Round ${round}. Off you go.`),
+  roundEnd: () => 'Time. Pick a card.',
+  // Some zones are called 'the Hay Bales', and a sentence still starts with a capital.
+  captured: ({ zone } = {}) => `${(zone || 'A zone').replace(/^\w/, (c) => c.toUpperCase())} is yours.`,
+  lostZone: ({ zone } = {}) => `You lost ${zone || 'a zone'}.`,
+  keep: () => 'Your keep is under attack.',
+  building: () => 'One of your buildings is in trouble.',
+  zone: () => 'Somebody is on your lawn.',
+  razed: ({ name } = {}) => `Your ${name || 'building'} fell down.`,
+  bounty: ({ amount, faction } = {}) => `Plus ${amount} ${moneyOf(faction)}.`,
+  exiled: () => 'Your keep fell. You are sleeping on a friend\'s couch.',
+  host: ({ name } = {}) => `${name || 'A friend'} is sleeping on your couch.`,
+  eliminated: () => 'You are out. Everyone went home for a snack.',
+  unlocked: ({ name } = {}) => `${name || 'Something new'} is unlocked.`,
+  ready: ({ name } = {}) => `${name || 'Your action'} is ready.`,
+  welcomeBack: () => 'Welcome back. Your army missed you.',
+};
+
+// The line for a toast. kind is a key of TOASTS.
+export function toast(kind, info = {}) {
+  return TOASTS[kind] ? TOASTS[kind](info) : '';
+}
+
+// Words that float up over the map.
+export const FLOATERS = {
+  death: ['Poof.', 'Snack time.', 'Home.', 'Bye.'],
+  dodge: ['Missed.', 'Nope.', 'Ha.', 'Swish.'],
+  captured: ['Ours.', 'Mine.'],
+  razed: ['Timber.', 'Oops.', 'Crumble.'],
+  built: ['Done.', 'Ta-da.'],
+};
+
+// One floating word. n is any number from 0 to 1.
+export function floater(kind, n = 0) {
+  return FLOATERS[kind] ? pickFrom(FLOATERS[kind], n) : '';
+}
+
+// ------------------------------------------------------------------------------------------------
+// The title page
+// ------------------------------------------------------------------------------------------------
+
+export const TITLE = 'Catapult My Heart';
+
+// One line, under the title.
+export const TEASE = 'Six factions want the concert. Only one gets it. The band is terrible.';
+
+// Why anyone is fighting at all.
+export const PREMISE = 'The Catapults are the worst band in the land. Everybody loves them anyway. '
+  + 'They play one show a year, and they play it for whoever wins the war.';
+
+// The four kinds of map, in words. Keys are map.mode.
+export const MODE_WORDS = {
+  '1v1': '1 against 1',
+  '2v2': '2 against 2',
+  '3v3': '3 against 3',
+  '1v1v1': 'Everyone for themselves',
+};
+
+// Short lessons for the title page. One shows at a time, and it changes each visit.
+export const TIPS = [
+  'Buying a unit puts it in a war party\'s reserve. Nobody leaves home until that party marches.',
+  'Press B, Y, or X once to pick a road for that party. Press it again to march.',
+  'Each war party can take a different road. Three roads make three headaches for the enemy.',
+  'A barracks sends out a free soldier every 9 seconds. It never asks for a raise.',
+  'Point a barracks at one of your war parties, and its troops wait in that party\'s reserve.',
+  'You can only build in a zone you own. Stand in a zone with no enemies about, and it is yours.',
+  'To take a zone from someone, knock down what they built in it first.',
+  'Mines dig more money. Build one early, and thank yourself later.',
+  'A uses your faction\'s big trick. It comes back after a while, so do not save it for a rainy day.',
+  'After each round, pick a card. Unlocks bring new units. Boosts make old ones better.',
+  'Rams and catapults are slow. Walls do not like them one bit.',
+  'Riders are hard on archers and siege. Pikes are hard on riders. Everything is hard on something.',
+  'RT on the map sends all your parties there. Pick a party first to send only that one.',
+  'LT puts away whatever is in your hand. It is the never-mind button.',
+  'L3 takes your window home. R3 takes it to the latest trouble.',
+  'If your keep falls but a friend\'s still stands, you sleep on their couch and keep playing.',
+  'Beaten units are fine. They went home for a snack.',
+  'The bottom of your window always says what your buttons do right now.',
+  'Towers shoot anyone who comes near. Build them where the roads come in.',
+  'Help your teammate. Two parties on one road is a parade.',
+  'After ten rounds, the side whose keeps have the most health left wins.',
+  'Money in your pocket does nothing. Spend it. The band is watching.',
+  'Your cards are in the lower left. LB and RB step through them.',
+  'The little map is top right. Point at it and press RT to jump there.',
+  'Up to four people can play at once. Bring snacks for all of them.',
+  'Peeking at the other half of the screen is allowed. Everyone does it.',
+];
+
+// A tip for a whole number n. The same n gives the same tip.
+export function tip(n = 0) {
+  const i = ((Math.floor(n) % TIPS.length) + TIPS.length) % TIPS.length;
+  return TIPS[i];
+}
+
+// What every button does in a fight, in a child's words. One row each. pad and kbm say which
+// buttons, for a gamepad and for the keyboard and mouse (they match the header of src/input.js).
+// menu: true rows only matter on the title page, so the pause card leaves them out.
+export const CONTROLS = [
+  { id: 'move', buttons: ['move'], pad: 'Left stick', kbm: 'W A S D', does: 'Slide your window around the map.' },
+  { id: 'aim', buttons: ['aim'], pad: 'Right stick', kbm: 'Mouse', does: 'Move your cursor.' },
+  { id: 'rt', buttons: ['rt'], pad: 'RT', kbm: 'Click, or Enter', does: 'Pick a card, build on a spot, or send everyone to the cursor.' },
+  { id: 'lt', buttons: ['lt'], pad: 'LT', kbm: 'Right click, or Backspace', does: 'Put it back. Never mind.' },
+  { id: 'cards', buttons: ['lb', 'rb'], pad: 'LB and RB', kbm: 'Q and E', does: 'Step through your cards.' },
+  { id: 'parties', buttons: ['b', 'y', 'x'], pad: 'B, Y, and X', kbm: '1, 2, and 3', does: 'Your three war parties. Press once to pick a road. Press again to march.' },
+  { id: 'recruit', buttons: ['b', 'y', 'x'], pad: 'B, Y, or X with a unit card', kbm: '1, 2, or 3 with a unit card', does: 'Add one of that unit to that party.' },
+  { id: 'action', buttons: ['a'], pad: 'A', kbm: 'Space', does: 'Your faction\'s big trick, at the cursor.' },
+  { id: 'zoom', buttons: ['up', 'down'], pad: 'D-pad up and down', kbm: 'Up and Down, or the wheel', does: 'Zoom in and out.' },
+  { id: 'home', buttons: ['l3'], pad: 'L3 (press the left stick)', kbm: 'H', does: 'Jump to your keep.' },
+  { id: 'trouble', buttons: ['r3'], pad: 'R3 (press the right stick)', kbm: 'G', does: 'Jump to the latest trouble.' },
+  { id: 'pause', buttons: ['start'], pad: 'Start', kbm: 'Esc', does: 'Pause.' },
+  { id: 'controls', buttons: ['back'], pad: 'Back', kbm: 'Tab', does: 'Controls and settings, on the title page.', menu: true },
+];
+
+// The title page's own words. [X] marks a key or a button: the menus draw it as a little box.
+export const LOBBY = {
+  // Step 1: where
+  whereHint: 'Left and right to look. [A], [Space], or [Enter] to choose. Or click one.',
+  choose: 'Press [A] to choose',
+  controlsLink: 'Controls and settings',
+  controlsKeys: '[Back] or [Tab]',
+  tipLabel: 'Tip.',
+  nowPlaying: 'Now playing',
+  by: (artist) => `by ${artist || 'The Catapults'}`,
+  bandAsleep: 'Press any button and the band will start. Sorry in advance.',
+  instrumental: '(a bit with no words, thankfully)',
+  noBand: 'The band is not here today. Nobody minds.',
+  musicOff: 'The music is off. The band is playing to an empty room.',
+
+  // Step 2: who
+  teams: ['Team one', 'Team two', 'Team three'],
+  alone: 'On their own',
+  bot: 'Bot',
+  free: 'Press [A] or [Space] to play here.',
+  ready: 'Ready',
+  notReady: 'Not ready',
+  leave: 'Leave',
+  prev: 'Previous faction',
+  next: 'Next faction',
+  money: 'Money:',
+  always: 'Always:',
+  action: 'A button:',
+  specials: 'Specials:',
+  seatHint: {
+    pad: 'Left and right: faction. Up and down: seat. [A]: ready. [B]: leave.',
+    kbm: 'Left and right: faction. Up and down: seat. [Space]: ready. [Backspace]: leave.',
+  },
+  readyHint: { pad: 'Ready. [B] if you change your mind.', kbm: 'Ready. [Backspace] if you change your mind.' },
+  backToMaps: 'Back to the maps',
+  whoHint: '[A] or [Space] to sit down. [B] or [Backspace] to go back.',
+  difficulty: 'Bots',
+  difficultyKeys: '[LB] [RB] or [Q] [E]',
+  difficultyQuips: { easy: 'They brought a picnic.', normal: 'They brought a plan.', hard: 'They brought a second plan.' },
+  watch: 'Watch the bots',
+  watchHint: 'Nobody is sitting down. [Start], [Enter], or a click lets the bots play by themselves.',
+  waiting: (n) => (n === 1 ? 'Waiting for 1 player to press ready.' : `Waiting for ${n} players to press ready.`),
+  counting: (n) => `Starting in ${n}`,
+  countQuip: 'Tune your catapults.',
+  stopped: 'Stopped. Somebody is not ready.',
+  // Little notes that show for a moment
+  full: 'Every seat is taken. You can cheer.',
+  tooMany: 'Four players is the most. The rest of you can heckle.',
+  taken: (who) => `That seat is taken by ${who}.`,
+  noOther: 'There is no free seat that way.',
+  wandered: (who) => `${who} wandered off. Their seat is free again.`,
+
+  // Step 3: controls and settings
+  controls: 'Controls and settings',
+  whatItDoes: 'What it does',
+  gamepad: 'Gamepad',
+  keyboard: 'Keyboard and mouse',
+  settings: 'Settings',
+  music: 'Music',
+  sound: 'Sound',
+  on: 'On',
+  off: 'Off',
+  back: 'Back',
+  credits: 'The songs',
+  creditsBy: 'All songs by The Catapults. Every wrong note is on purpose. Most of them.',
+  controlsHint: 'Up and down to move. [A] or [Space] to switch. [Back], [Tab], or [B] to go back.',
+  menuButtons: 'In the menus, [A] or [Space] says yes, and [B] or [Backspace] goes back.',
+};
+
+// Where a seat's keep is on the map, in words: 'Bottom left', 'Top', and so on.
+export function placeWords(x, y, width, height) {
+  const col = x < width * 0.36 ? 'left' : x > width * 0.64 ? 'right' : '';
+  const row = y < height * 0.4 ? 'Top' : y > height * 0.6 ? 'Bottom' : 'Middle';
+  if (col) return `${row} ${col}`;
+  return row === 'Middle' ? row : `${row} middle`;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Pause
+// ------------------------------------------------------------------------------------------------
+
+export const PAUSE = {
+  title: 'Paused',
+  who: (device) => `${device} pressed pause.`,
+  lost: (device) => `${device} wandered off. Plug it back in, then press Start.`,
+  quip: 'The war will wait. It is very patient.',
+  resume: 'Carry on',
+  resumeKeys: { pad: '[Start]', kbm: '[Esc]' },
+  quit: 'Give up',
+  quitKeys: { pad: '[B]', kbm: '[Backspace]' },
+  really: 'Really give up?',
+  reallyKeys: { pad: '[A] for yes, [B] for no.', kbm: '[Space] for yes, [Backspace] for no.' },
+  yes: 'Yes, give up',
+  no: 'No, keep playing',
+  controls: 'Controls',
+  settings: 'Settings',
+  moveHint: { pad: 'Up and down to move. [A] to press.', kbm: 'Up and down to move. [Space] to press. Or click.' },
+};
+
+// ------------------------------------------------------------------------------------------------
+// The ending
+// ------------------------------------------------------------------------------------------------
+
+// The big line at the top, and the smaller lines under it. The overlay decides which applies:
+//   you      every human is on the winning side (one human)
+//   youAll   every human is on the winning side (more than one)
+//   named    some humans won and some did not: names is 'Blue and Red'
+//   bots     no human is on the winning side
+//   draw     nobody won
+//   watched  nobody was playing: names is the winning side
+export const ENDINGS = {
+  you: 'You win.',
+  youAll: 'You win. All of you.',
+  named: (names, count = 2) => `${names} ${count === 1 ? 'wins' : 'win'}.`,
+  bots: 'The bots win. They will be unbearable.',
+  draw: 'A draw. Nobody gets the concert.',
+  watched: (names, count = 2) => `${names} ${count === 1 ? 'wins' : 'win'}. You watched every minute.`,
+  how: {
+    conquest: 'Every other keep fell down.',
+    time: (rounds) => `${rounds} rounds went by. The keeps with the most health left won.`,
+    even: (rounds) => `${rounds} rounds went by, and the keeps came out exactly even.`,
+    allFell: 'Every keep fell at once. That is quite hard to do.',
+  },
+  // rounds is left out when the line before already said how many.
+  took: (minutes, rounds = null) => {
+    const m = minutes === 1 ? '1 minute' : `${minutes} minutes`;
+    if (!rounds) return `That was ${m} of fighting.`;
+    return `It took ${m} of fighting, over ${rounds === 1 ? '1 round' : `${rounds} rounds`}.`;
+  },
+  band: {
+    win: 'The Catapults will now play for you. There is no way to stop them.',
+    lose: 'The Catapults are playing for the bots. The bots are dancing badly.',
+    mixed: 'The Catapults are tuning up for the winners. Everyone else may hum along.',
+    draw: 'The band went home. They took the snacks.',
+    watched: 'The band played for the bots. The bots requested the hit, twice.',
+  },
+  won: 'Won',
+  stats: [
+    { id: 'trained', label: 'Trained', get: (p) => p.stats.trained },
+    { id: 'kills', label: 'Sent home for a snack', get: (p) => p.stats.kills },
+    { id: 'built', label: 'Built', get: (p) => p.stats.built },
+    { id: 'razed', label: 'Knocked down', get: (p) => p.stats.razed },
+    { id: 'zones', label: 'Zones taken', get: (p) => p.stats.zones },
+    { id: 'earned', label: 'Money earned', get: (p) => Math.floor(p.stats.earned) },
+  ],
+  player: 'Player',
+  faction: 'Faction',
+  awards: 'Prizes',
+  again: 'Play again',
+  againKeys: '[A], [RT], or [Enter]',
+  title: 'Back to the title page',
+  titleKeys: '[B] or [Backspace]',
+};
+
+// Silly prizes, worked out from the players' stats. Never mean: every prize is a compliment, if
+// you squint. Each has:
+//   name, line      what it is called, and what it says about the winner
+//   score(p, game)  a number for each player
+//   want            'most' or 'fewest': who gets it
+//   when(value)     optional: the winning number must pass this (no prize for the most of nothing)
+// The overlay gives a prize only when one player is clearly best, and tries to give every human one.
+const standing = (p, game) => game.buildings.filter((b) => b.owner === p.id && !b.dead && b.kind !== 'keep').length;
+export const AWARDS = [
+  { id: 'snacks', name: 'The Snack Delivery Service', line: 'Sent the most enemies home for a snack.',
+    score: (p) => p.stats.kills, want: 'most', when: (v) => v > 0 },
+  { id: 'wrecker', name: 'The Wrecking Ball', line: 'Knocked down the most buildings. Said sorry to none of them.',
+    score: (p) => p.stats.razed, want: 'most', when: (v) => v > 0 },
+  { id: 'builder', name: 'Builder of Things', line: 'Built the most. Some of it is still standing.',
+    score: (p) => p.stats.built, want: 'most', when: (v) => v > 0 },
+  { id: 'piggy', name: 'The Piggy Bank', line: 'Finished with the most money never spent. Saving up for a pony.',
+    score: (p) => Math.floor(p.gold), want: 'most', when: (v) => v >= 50 },
+  { id: 'estate', name: 'The Estate Agent', line: 'Took the most zones. Every one has a lovely view.',
+    score: (p) => p.stats.zones, want: 'most', when: (v) => v > 0 },
+  { id: 'busy', name: 'Busy Hands', line: 'Trained the most units. Every one of them needed a hat.',
+    score: (p) => p.stats.trained, want: 'most', when: (v) => v > 0 },
+  { id: 'host', name: 'The Generous Host', line: 'Sent the most of their own side home for a snack. The snack bill is enormous.',
+    score: (p) => p.stats.lost, want: 'most', when: (v) => v > 0 },
+  { id: 'masher', name: 'The Button Masher', line: 'Used their big trick the most. The A button is worn smooth.',
+    score: (p) => p.stats.actions, want: 'most', when: (v) => v > 1 },
+  { id: 'saver', name: 'Saving It for Later', line: 'Never used their big trick once. Saving it for a special occasion.',
+    score: (p) => p.stats.actions, want: 'fewest', when: (v) => v === 0 },
+  { id: 'spender', name: 'The Big Spender', line: 'Spent the most money. The shopkeepers send their thanks.',
+    score: (p) => Math.floor(p.stats.spent), want: 'most', when: (v) => v > 0 },
+  { id: 'few', name: 'Quality, Not Quantity', line: 'Trained the fewest units. Each one is very special.',
+    score: (p) => p.stats.trained, want: 'fewest' },
+  { id: 'garden', name: 'Open-Plan Living', line: 'Has the fewest buildings left standing. Plenty of room for a garden.',
+    score: standing, want: 'fewest' },
+  { id: 'guest', name: 'Best Houseguest', line: 'Slept on a friend\'s couch and never once complained.',
+    score: (p) => (p.exiled ? 1 : 0), want: 'most', when: (v) => v > 0 },
+  { id: 'calm', name: 'The Pacifist, Nearly', line: 'Sent the fewest enemies home. They seemed nice.',
+    score: (p) => p.stats.kills, want: 'fewest' },
+];
+
+// For a person who won none of the prizes above. Everybody goes home with something.
+export const TURNED_UP = { id: 'turnedup', name: 'Turned Up', line: 'Sat down, picked a side, and pressed the buttons. That is most of it.' };
+
+// ------------------------------------------------------------------------------------------------
+// The songs
+// ------------------------------------------------------------------------------------------------
+
+// Where each song plays, in words.
+const PLAYS_ON = {
+  title: 'On the title page.',
+  meadow: 'On Buttercup Crossing.',
+  desert: 'On The Long Way Round.',
+  snow: 'On Three Cold Corners.',
+  volcano: 'On Mount Kaboom.',
+  shop: 'While everyone picks a card.',
+  win: 'When you win.',
+  lose: 'When you do not.',
+};
+
+// The songs, in the order the band would rather you heard them. Titles and lines come straight
+// from the songs themselves (src/audio/songs.js), so the names match what plays.
+export const CREDITS = TRACK_ORDER.filter((id) => TRACKS[id]).map((id) => ({
+  id,
+  title: TRACKS[id].title,
+  artist: TRACKS[id].artist || 'The Catapults',
+  where: PLAYS_ON[id] || '',
+  line: TRACKS[id].blurb || 'Nobody remembers writing this one.',
+}));

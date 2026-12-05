@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The menus: Catapult My Heart</title>
+  <link rel="stylesheet" href="../styles.css">
+  <style>
+    /* Only for this page: where onStart's config gets printed. */
+    #out { position: fixed; right: 0.6rem; top: 0.6rem; z-index: 50; max-width: 30rem; max-height: 60vh; overflow: auto; margin: 0;
+      padding: 0.5rem 0.7rem; font: 0.75rem/1.3 ui-monospace, Menlo, monospace; white-space: pre-wrap;
+      background: #faf9f6; color: #343231; border: 0.2rem solid #343231; outline: 0.2rem solid #32cd32; }
+    #out:empty { display: none; }
+  </style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="ui"></div>
+<pre id="out"></pre>
+<script type="module">
+// The title page, the pause card, and the ending, with no real main loop behind them.
+//
+//   ?screen=where | who | controls | pause | ending      which screen to start on (where)
+//   &map=volcano       the map for who, pause, and ending (meadow, or the last one chosen)
+//   &humans=N          sit N devices down at once: the keyboard, then fake gamepads. For the ending,
+//                      the first N seats are people.
+//   &pads=N            plug in N fake gamepads (humans - 1 by default)
+//   &ready=1           and press ready for them
+//   &device=pad0       who pressed pause (kbm)
+//   &outcome=draw      make the ending a draw, whatever happened
+//   &trouble=1         show the trouble box, with a made-up error
+//   &seed=7            the seed for bots' factions and the ending's game
+//   &mute=1            no music, no sound
+//
+// window.lv has the live pieces: lobby, overlays, input, audio, configs (every config onStart
+// gave), and fake gamepads: lv.tap(pad, 'a'), lv.hold(pad, 'left', true), lv.stick(pad, x, y),
+// lv.unplug(pad), lv.plug(pad).
+import { Input } from '../src/input.js';
+import { GameAudio } from '../src/audio/audio.js';
+import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
+import { FACTION_ORDER } from '../src/sim/config.js';
+import { makeRng } from '../src/sim/rng.js';
+import { createLobby } from '../src/ui/lobby.js';
+import { createOverlays } from '../src/ui/overlays.js';
+
+const q = new URLSearchParams(location.search);
+const screen = q.get('screen') || 'where';
+const mapId = MAPS[q.get('map')] ? q.get('map') : 'meadow';
+const humans = Math.max(0, Math.min(6, Number(q.get('humans') ?? (screen === 'ending' ? 1 : 0)) || 0));
+const seed = Number(q.get('seed') || 7);
+const mute = q.get('mute') === '1';
+const out = document.getElementById('out');
+// What the screens call back with goes to the console. Only onStart's config is printed on the page,
+// so the box does not cover the screens until there is a config to read.
+const log = (line) => console.log(line);
+const print = (line) => { out.textContent = `${line}\n${out.textContent}`.slice(0, 6000); };
+
+// ---- Fake gamepads, in the standard layout
+const PAD = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, back: 8, start: 9, l3: 10, r3: 11, up: 12, down: 13, left: 14, right: 15 };
+const pads = [];
+const padCount = Number(q.get('pads') ?? (screen === 'ending' ? 0 : Math.max(0, humans - 1)));
+const makePad = (i) => ({ connected: true, index: i, id: `fake ${i}`, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) });
+for (let i = 0; i < padCount; i++) pads.push(makePad(i));
+if (padCount > 0) navigator.getGamepads = () => pads;
+const frame = () => new Promise((ok) => requestAnimationFrame(() => ok()));
+const fakes = {
+  hold(i, name, down = true) { const b = pads[i] && pads[i].buttons[PAD[name]]; if (b) { b.pressed = down; b.value = down ? 1 : 0; } },
+  async tap(i, name) { fakes.hold(i, name, true); await frame(); await frame(); fakes.hold(i, name, false); await frame(); await frame(); },
+  stick(i, x, y) { if (pads[i]) { pads[i].axes[0] = x; pads[i].axes[1] = y; } },
+  unplug(i) { if (pads[i]) pads[i] = null; },
+  plug(i) { if (!pads[i]) pads[i] = makePad(i); if (!navigator.getGamepads || navigator.getGamepads() !== pads) navigator.getGamepads = () => pads; },
+};
+
+// ---- Sound
+const audio = new GameAudio();
+const settings = { music: !mute, sfx: !mute, last: { map: mapId, difficulty: 'normal', factions: {} } };
+audio.setOptions({ music: settings.music, sfx: settings.sfx });
+const input = new Input();
+input.onGesture = () => audio.resume();
+
+// ---- The stand-in for the game behind the menus: the map, big.
+const canvas = document.getElementById('view');
+const ctx = canvas.getContext('2d');
+let shown = mapId, terrainMod = null;
+const bigs = new Map();
+import('../src/gfx/terrain.js').then((m) => { terrainMod = m; paintBackground(); }, (err) => console.warn('No terrain for the background.', err));
+function paintBackground() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.round(innerWidth * dpr), h = Math.round(innerHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  ctx.fillStyle = '#5c7f3f';
+  ctx.fillRect(0, 0, w, h);
+  if (!terrainMod) return;
+  const key = `${shown}|${w}x${h}`;
+  let img = bigs.get(key);
+  if (!img) {
+    // Cover the window: the map is drawn a bit bigger than the window and cropped.
+    const m = MAPS[shown];
+    const s = Math.max(w / m.width, h / m.height);
+    try { img = terrainMod.createTerrain(m).thumbnail(Math.round(m.width * s), Math.round(m.height * s)); } catch (err) { console.warn(err); return; }
+    bigs.set(key, img);
+  }
+  ctx.drawImage(img, (w - img.width) / 2, (h - img.height) / 2);
+}
+addEventListener('resize', paintBackground);
+paintBackground();
+
+// ---- The screens
+const root = document.getElementById('ui');
+const configs = [];
+const lobby = createLobby(root, {
+  audio, settings, seed,
+  onSettings(s) { audio.setOptions({ music: s.music, sfx: s.sfx }); log(`onSettings ${JSON.stringify(s)}`); },
+  onMap(id) { shown = id; paintBackground(); log(`onMap ${id}`); },
+  onStart(config) { configs.push(config); print(`onStart gave:\n${JSON.stringify(config, null, 1)}`); },
+});
+const overlays = createOverlays(root, {
+  audio, settings,
+  onSettings(s) { audio.setOptions({ music: s.music, sfx: s.sfx }); log(`onSettings ${JSON.stringify(s)}`); },
+  onResume() { log('onResume'); overlays.hide(); audio.setMusic('title'); lobby.show('where'); },
+  onQuit() { log('onQuit'); overlays.hide(); audio.setMusic('title'); lobby.show('where'); },
+  onAgain() { log('onAgain'); overlays.hide(); audio.setMusic('title'); lobby.show('who'); },
+});
+window.lv = { lobby, overlays, input, audio, settings, configs, pads, ...fakes, game: null };
+
+// A real game for the ending: a short one, played out by bots if src/sim/bots.js is there, or by
+// a few random commands if not.
+async function playAGame() {
+  const { createGame } = await import('../src/sim/game.js');
+  let createBots = null;
+  try { ({ createBots } = await import('../src/sim/bots.js')); } catch (err) { console.warn('No bots yet. Random commands it is.', err.message); }
+  const map = MAPS[mapId];
+  const rng = makeRng(seed);
+  const order = rng.shuffle([...FACTION_ORDER]);
+  const players = map.slots.map((s, i) => ({ slot: i, faction: order[i % order.length], kind: i < humans ? 'human' : 'bot' }));
+  const game = createGame({ map, seed, difficulty: 'normal', players, options: { rounds: Number(q.get('rounds') || 4), roundTime: 90, pickTime: 2 } });
+  let bots = null;
+  if (createBots) {
+    try {
+      bots = createBots(game);
+      for (const p of game.players) if (p.kind === 'human') bots.adopt(p.id);
+    } catch (err) { console.warn('The bots tripped. Random commands it is.', err); bots = null; }
+  }
+  const dt = 1 / 30;
+  let t = 0, next = 0;
+  for (let steps = 0; game.phase !== 'over' && steps < 30 * 60 * 30; steps++) {
+    game.step(dt);
+    t += dt;
+    if (bots) bots.step(dt);
+    else if (t >= next) { next = t + 0.8; randomCommands(game, rng); }
+    game.takeEvents();
+    if (steps % 3000 === 0) await frame();
+  }
+  if (q.get('outcome') === 'draw') { game.outcome = { kind: 'draw', team: null }; game.winner = null; game.phase = 'over'; }
+  window.lv.playedBy = bots ? 'bots' : 'random commands';
+  return game;
+}
+function randomCommands(game, rng) {
+  if (game.phase === 'intermission') { for (const p of game.players) if (p.offers && !p.picked) game.command(p.id, { type: 'pick', index: rng.int(3) }); return; }
+  if (game.phase !== 'fight') return;
+  for (const p of game.players) {
+    if (!p.alive) continue;
+    const units = Object.keys(p.unlocked).filter((k) => !['barracks', 'tower', 'mine', 'special'].includes(k));
+    game.command(p.id, { type: 'recruit', unit: rng.pick(units), party: rng.int(3) });
+    if (rng.chance(0.3)) {
+      const kind = rng.pick(['barracks', 'tower', 'mine']);
+      const spots = game.spots.filter((s) => game.canBuild(p.id, s.index));
+      if (spots.length) game.command(p.id, { type: 'build', kind, spot: rng.pick(spots).index });
+    }
+    if (rng.chance(0.25)) {
+      const routes = game.routesFor(p.id);
+      if (routes.length) game.command(p.id, { type: 'march', party: rng.int(3), route: rng.pick(routes).id });
+    }
+  }
+}
+
+// ---- Start on the screen asked for
+async function begin() {
+  if (screen === 'pause') {
+    shown = mapId; paintBackground();
+    audio.setMusic(mapId);
+    overlays.showPause({ device: q.get('device') || 'kbm' });
+  } else if (screen === 'ending') {
+    shown = mapId; paintBackground();
+    log('Playing a short game for the ending...');
+    const game = await playAGame();
+    window.lv.game = game;
+    log(`Game over at ${Math.round(game.time)} s, round ${game.round}: ${JSON.stringify(game.outcome)}`);
+    overlays.showEnding({ game, humans: game.players.filter((p) => p.kind === 'human').map((p) => p.id) });
+  } else {
+    audio.setMusic('title');
+    if (screen === 'who' || screen === 'controls') settings.last.map = mapId;
+    lobby.show(screen === 'controls' ? 'where' : screen);
+    if (screen === 'who' || humans > 0) {
+      if (lobby.step !== 'who') lobby.show('who');
+      const devices = ['kbm', ...pads.map((_, i) => `pad${i}`)].slice(0, humans);
+      for (const d of devices) lobby.join(d);
+      if (q.get('ready') === '1') for (const d of devices) lobby.ready(d);
+    }
+    if (screen === 'controls') lobby.show('controls');
+  }
+  if (q.get('trouble') === '1') {
+    for (let i = 0; i < 3; i++) overlays.trouble(new TypeError('Cannot read properties of undefined (reading \'hp\')'));
+  }
+}
+
+let last = performance.now();
+function loop(t) {
+  const dt = Math.min(0.1, Math.max(0, (t - last) / 1000));
+  last = t;
+  const states = input.devices().map((id) => input.poll(id));
+  input.endFrame();
+  try {
+    if (overlays.active) overlays.update(states, dt);
+    else if (lobby.visible) lobby.update(states, dt);
+  } catch (err) {
+    console.error(err);
+    overlays.trouble(err);
+  }
+  requestAnimationFrame(loop);
+}
+begin().then(() => requestAnimationFrame(loop), (err) => { console.error(err); overlays.trouble(err); requestAnimationFrame(loop); });
+</script>
+</body>
+</html>

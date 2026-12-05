@@ -1075,7 +1075,7 @@ function blob(ctx, cx, cy, rx, ry, fill, o = {}) {
 
 const barracksArt = {
   w: 120, h: 130,
-  draw(ctx, p) { rising(ctx, p, 100, 112, (c) => meadHall(c, p)); },
+  draw(ctx, p) { rising(ctx, p, 100, 112, (c) => meadHall(c, p), barracksArt); },
   live(ctx, p) {
     if ((p.built ?? 1) < 1) return;
     smoke(ctx, 23, -118, p.time, 0.35, '#d8d2ca');

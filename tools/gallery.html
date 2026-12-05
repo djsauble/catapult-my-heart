@@ -16,6 +16,13 @@
   canvas { display: block; margin: 0 8px; }
   #problems { background: #faf9f6; color: #a01818; border: 3px solid #a01818; margin: 10px 12px; padding: 6px 10px; font-size: 13px; white-space: pre-wrap; }
   #problems:empty { display: none; }
+  .report { background: #faf9f6; color: #2b2420; border: 3px solid #343231; margin: 10px 12px; padding: 6px 10px; font-size: 13px; white-space: pre-wrap; }
+  .report.bad { border-color: #a01818; }
+  .report.good { border-color: #32cd32; }
+  .shelf { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 12px; }
+  .shelf figure { margin: 0; background: #faf9f6; border: 2px solid #343231; padding: 4px; }
+  .shelf figcaption { font-size: 12px; max-width: 360px; }
+  .shelf canvas { margin: 0; }
 </style>
 </head>
 <body>
@@ -25,18 +32,39 @@
 <script type="module">
 // The page every artist uses to check their work.
 //   ?faction=men     every unit at 3x (idle, walk, attack, two colors, both ways), 1x, buildings, icons
-//   ?faction=all     one compact row per faction, to compare them side by side
+//   ?faction=all     every faction, to compare them side by side
 //   ?t=0.4           freezes the clock at 0.4 s, for screenshots. Without it, things move.
 //   ?bg=grass|sand|snow|rock   the ground color.   ?box=1   draws each thing's box and ground line.
 //   ?color=2         the first player color for ?faction=all (0 blue, 1 red, 2 gold, ...)
 //   ?only=archer     just that unit or building.   ?scale=6   the size of the big unit rows (3 by default)
-import { drawUnit, drawBuilding, drawIcon, drawCurrency, drawCrest, unitBox, buildingBox, artProblems, FACTION_ART } from '../src/gfx/sprites.js';
+//   ?check=1         the box check: every cached picture of ?faction (or all six with ?faction=all),
+//                    drawn with room to spare, and a list of any ink that pokes out of its box.
+//                    Spills are printed with console.error, so tools/shot.mjs exits 1 when there are any.
+//                    window.boxCheckDone is a promise of { spills, notes, checked, ms }.
+
+const problems = document.getElementById('problems');
+function trouble(text) {
+  problems.textContent = problems.textContent ? `${problems.textContent}\n${text}` : text;
+}
+
+// The art is loaded with a dynamic import, so a broken faction file says what is wrong here
+// instead of leaving a blank page.
+let S = null, D = null;
+try {
+  S = await import('../src/gfx/sprites.js');
+  D = await import('../src/gfx/draw.js');
+} catch (err) {
+  const text = `The art did not load: ${err && err.message ? err.message : err}. To find the file, run node --test test/art.test.mjs.`;
+  console.error('[art]', text);
+  trouble(text);
+}
 
 const q = new URLSearchParams(location.search);
 const FACTIONS = ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals'];
 const faction = q.get('faction') || 'men';
 const frozen = q.has('t') ? Number(q.get('t')) || 0 : null;
 const showBox = q.get('box') === '1';
+const checking = q.get('check') === '1';
 const firstColor = Number(q.get('color') || 0);
 const only = q.get('only');
 const bigScale = Number(q.get('scale')) || 3;
@@ -59,10 +87,14 @@ const nameOf = (f, k) => (NAMES[f] && NAMES[f][k]) || k;
 const COMMON = ['conscript', 'archer', 'cavalry', 'ram', 'catapult'];
 // Units in panel order: the five common ones, then the specials, then anything extra (goblins).
 function unitKeys(f) {
-  const keys = Object.keys((FACTION_ART[f] && FACTION_ART[f].units) || {});
+  const keys = Object.keys((S && S.FACTION_ART[f] && S.FACTION_ART[f].units) || {});
   return [...COMMON.filter((k) => keys.includes(k)), ...keys.filter((k) => !COMMON.includes(k))];
 }
 const BUILDINGS = ['keep', 'barracks', 'tower', 'mine', 'special'];
+// Room over the box for live() parts, which are not cut to the box: steam and sparks on units,
+// and flags and chimney smoke on buildings. The box check (?check=1) says how far they reach.
+const HEADROOM = 16;
+const ROOF_ROOM = 36;
 
 // ---------------------------------------------------------------------------------------------------
 // The header
@@ -74,6 +106,7 @@ top.innerHTML = `<strong>Gallery</strong>
   <span>${[...FACTIONS, 'all'].map((f) => link({ faction: f }, f, f === faction)).join(' ')}</span>
   <span>ground: ${Object.keys(GROUNDS).map((g) => link({ bg: g }, g, g === bg)).join(' ')}</span>
   <span>${link({ box: showBox ? '0' : '1' }, showBox ? 'hide boxes' : 'show boxes', false)}</span>
+  <span>${link({ check: checking ? '0' : '1' }, checking ? 'back to the pictures' : 'box check', checking)}</span>
   <span>${frozen === null ? 'live' : `frozen at t = ${frozen}`}</span>`;
 
 // ---------------------------------------------------------------------------------------------------
@@ -83,11 +116,12 @@ top.innerHTML = `<strong>Gallery</strong>
 const page = document.getElementById('page');
 const painters = [];
 const dpr = window.devicePixelRatio || 1;
+const maxWidth = () => Math.max(200, innerWidth - 20);
 
-function heading(text, level = 2) {
+function heading(text, level = 2, parent = page) {
   const h = document.createElement(level === 2 ? 'h2' : 'h3');
   h.textContent = text;
-  page.appendChild(h);
+  parent.appendChild(h);
 }
 
 // A canvas w x h CSS px. paint(ctx, now) draws it.
@@ -124,6 +158,20 @@ function boxOutline(ctx, x, y, box, s) {
   ctx.restore();
 }
 
+// Lays out things of these widths left to right, starting a new line when the next one will not
+// fit. Gives back each one's x (its middle) and line, and how many lines there are.
+function flow(widths, maxW, gapBefore = () => 0) {
+  let x = 10, line = 0;
+  const spots = widths.map((w, i) => {
+    const gap = gapBefore(i);
+    if (i > 0 && x + gap + w > maxW - 10) { x = 10; line++; } else x += gap;
+    const spot = { x: x + w / 2, line };
+    x += w;
+    return spot;
+  });
+  return { spots, lines: line + 1 };
+}
+
 // What a unit is doing in the "live" slot: a little idle, a little walk, two swings.
 function liveCycle(now) {
   const c = now % 5;
@@ -139,9 +187,10 @@ const clock = (now, period) => ((now / period) % 1 + 1) % 1;
 // ---------------------------------------------------------------------------------------------------
 
 function onePage(f) {
+  const { drawUnit, drawBuilding, drawIcon, drawCurrency, drawCrest, unitBox, buildingBox } = S;
   const units = unitKeys(f).filter((k) => !only || k === only);
-  const S = bigScale;
-  if (units.length) heading(`${f}: units at ${S}x. Top row blue, facing right. Bottom row red, facing left.`);
+  const S1 = bigScale;
+  if (units.length) heading(`${f}: units at ${S1}x. Top row blue, facing right. Bottom row red, facing left.`);
   const samples = [
     ['live', null], ['idle', null],
     ['walk', 0], ['walk', 0.25], ['walk', 0.5], ['walk', 0.75],
@@ -150,22 +199,23 @@ function onePage(f) {
   for (const key of units) {
     const box = unitBox(f, key);
     heading(`${nameOf(f, key)} (${key}), box ${box.w} x ${box.h}`, 3);
-    const slot = Math.ceil(box.w * S * 0.6);
+    const slot = Math.ceil(box.w * S1 * 0.6);
     const perRow = Math.max(1, Math.floor((innerWidth - 30) / slot));
     const lines = Math.ceil(samples.length / perRow);
-    const rowH = box.h * S + 16;
-    sheet(Math.min(innerWidth - 20, perRow * slot + slot * 0.4), rowH * lines * 2, (ctx, now) => {
+    const rowH = box.h * S1 + 16;
+    sheet(Math.min(maxWidth(), perRow * slot + slot * 0.4), rowH * lines * 2, (ctx, now) => {
       for (let pass = 0; pass < 2; pass++) {
         const color = pass === 0 ? 0 : 1, facing = pass === 0 ? 1 : -1;
         samples.forEach(([anim, t], i) => {
           const col = i % perRow, ln = Math.floor(i / perRow);
-          const x = slot * 0.7 + col * slot, y = (pass * lines + ln) * rowH + (box.h - 12) * S;
-          let a = anim, tt = t, text = anim === 'live' ? 'live' : t === null ? 'idle' : `${anim} ${t}`;
+          const x = slot * 0.7 + col * slot, y = (pass * lines + ln) * rowH + (box.h - 12) * S1;
+          let a = anim, tt = t;
+          const text = anim === 'live' ? 'live' : t === null ? 'idle' : `${anim} ${t}`;
           if (anim === 'live') [a, tt] = liveCycle(now);
           if (anim === 'idle') tt = clock(now, 1.6);
-          boxOutline(ctx, x, y, box, S);
-          drawUnit(ctx, f, key, color, a, tt, x, y, { facing, scale: S, time: now });
-          label(ctx, text, x, y + 12 * S - 13);
+          boxOutline(ctx, x, y, box, S1);
+          drawUnit(ctx, f, key, color, a, tt, x, y, { facing, scale: S1, time: now });
+          label(ctx, text, x, y + 12 * S1 - 13);
         });
       }
     });
@@ -174,13 +224,15 @@ function onePage(f) {
   if (only && !units.length && !BUILDINGS.includes(only)) heading(`Nothing called ${only} here.`);
   if (units.length) heading('True size (1x): idle in blue, walking in red, fighting in gold, purple, teal, and pink. This is how big they are in the game.');
   const row = units.reduce((sum, k) => sum + Math.max(44, unitBox(f, k).w * 0.8), 0) + 40;
-  if (units.length) sheet(Math.min(innerWidth - 20, row), 380, (ctx, now) => {
+  const tallest = Math.max(0, ...units.map((k) => unitBox(f, k).h - 12)) + HEADROOM;
+  const lineH = tallest + 26;
+  if (units.length) sheet(Math.min(maxWidth(), row), lineH * 4 + 10, (ctx, now) => {
     const lines = [['idle', 0, 1], ['walk', 1, -1], ['attack', 2, 1], ['attack', 3, -1]];
     lines.forEach(([anim, color, facing], ln) => {
       let x = 30;
       units.forEach((key, i) => {
         const w = Math.max(44, unitBox(f, key).w * 0.8);
-        const y = 78 + ln * 92;
+        const y = 6 + tallest + ln * lineH;
         const col = anim === 'attack' ? 2 + ((i + ln) % 4) : color;
         const tt = anim === 'idle' ? clock(now, 1.6) : anim === 'walk' ? clock(now + i * 0.13, 0.55) : clock(now + i * 0.21, 0.9);
         boxOutline(ctx, x + w / 2, y, unitBox(f, key), 1);
@@ -197,9 +249,11 @@ function onePage(f) {
     heading(`${nameOf(f, kind)} (${kind}), box ${box.w} x ${box.h}`, 3);
     const states = [{ built: 0.35 }, { built: 0.7 }, {}, { hurt: 0.7 }, { active: 1 }];
     const slot = box.w * S2 + 16;
-    sheet(Math.min(innerWidth - 20, slot * states.length + 10), box.h * S2 + 26, (ctx, now) => {
+    const { spots, lines } = flow(states.map(() => slot), maxWidth());
+    const lineH = (box.h + ROOF_ROOM) * S2 + 22;
+    sheet(Math.min(maxWidth(), slot * states.length + 20), lineH * lines, (ctx, now) => {
       states.forEach((st, i) => {
-        const x = slot / 2 + i * slot, y = (box.h - 12) * S2 + 4;
+        const x = spots[i].x, y = spots[i].line * lineH + (box.h - 12 + ROOF_ROOM) * S2 + 4;
         boxOutline(ctx, x, y, box, S2);
         drawBuilding(ctx, f, kind, i % 2 ? 1 : 0, x, y, { ...st, time: now, scale: S2 });
         label(ctx, st.built ? `built ${st.built}` : st.hurt ? `hurt ${st.hurt}` : st.active ? 'active 1' : 'finished', x, y + 12 * S2 - 4);
@@ -210,7 +264,7 @@ function onePage(f) {
   if (only) return;
   heading('Icons at 56 px, on a card. Blue, then red.');
   const keys = [...BUILDINGS, ...units];
-  sheet(Math.min(innerWidth - 20, keys.length * 70 + 20), 180, (ctx) => {
+  sheet(Math.min(maxWidth(), keys.length * 70 + 20), 180, (ctx) => {
     for (let pass = 0; pass < 2; pass++) {
       keys.forEach((key, i) => {
         const x = 44 + i * 70, y = 40 + pass * 84;
@@ -239,33 +293,38 @@ function onePage(f) {
 // ---------------------------------------------------------------------------------------------------
 
 function allPage() {
+  const { drawUnit, drawBuilding, unitBox, buildingBox } = S;
   heading('Every faction. Units at 1x, then at 2x, then the buildings at 0.6x.');
   for (const f of FACTIONS) {
     const units = unitKeys(f);
     heading(f, 3);
-    const w1 = units.reduce((s, k) => s + Math.max(40, unitBox(f, k).w * 0.7), 0);
-    const w2 = units.reduce((s, k) => s + Math.max(70, unitBox(f, k).w * 1.4), 0);
-    sheet(Math.min(innerWidth - 20, w1 + w2 + 40), 150, (ctx, now) => {
-      let x = 10;
-      const y = 130;
-      units.forEach((key, i) => {
-        const w = Math.max(40, unitBox(f, key).w * 0.7);
-        drawUnit(ctx, f, key, firstColor, 'idle', clock(now + i * 0.3, 1.6), x + w / 2, y, { time: now });
-        x += w;
-      });
-      x += 20;
-      units.forEach((key, i) => {
-        const w = Math.max(70, unitBox(f, key).w * 1.4);
-        drawUnit(ctx, f, key, firstColor, 'idle', clock(now + i * 0.3, 1.6), x + w / 2, y, { scale: 2, time: now });
-        x += w;
+    // Every line is as tall as the tallest box at 2x, plus room for live() steam and sparks, so
+    // nobody's ears, crown, or storm cloud gets cut off.
+    const tallest = Math.max(0, ...units.map((k) => unitBox(f, k).h - 12)) + HEADROOM;
+    const lineH = tallest * 2 + 12 * 2 + 6;
+    const items = [
+      ...units.map((key, i) => ({ key, i, scale: 1, w: Math.max(40, unitBox(f, key).w * 0.7) })),
+      ...units.map((key, i) => ({ key, i, scale: 2, w: Math.max(70, unitBox(f, key).w * 1.4) })),
+    ];
+    const { spots, lines } = flow(items.map((it) => it.w), maxWidth(), (i) => (i === units.length ? 20 : 0));
+    const width = Math.min(maxWidth(), items.reduce((s, it) => s + it.w, 40));
+    sheet(width, lineH * lines, (ctx, now) => {
+      items.forEach((it, n) => {
+        const y = spots[n].line * lineH + tallest * 2 + 4;
+        boxOutline(ctx, spots[n].x, y, unitBox(f, it.key), it.scale);
+        drawUnit(ctx, f, it.key, firstColor, 'idle', clock(now + it.i * 0.3, 1.6), spots[n].x, y, { scale: it.scale, time: now });
       });
     });
-    const w3 = BUILDINGS.reduce((s, k) => s + buildingBox(f, k).w * 0.6 + 8, 0);
-    sheet(Math.min(innerWidth - 20, w3 + 20), 170, (ctx, now) => {
+    const B = 0.6;
+    const tallestB = Math.max(...BUILDINGS.map((k) => buildingBox(f, k).h - 12)) + ROOF_ROOM;
+    const w3 = BUILDINGS.reduce((s, k) => s + buildingBox(f, k).w * B + 8, 0);
+    sheet(Math.min(maxWidth(), w3 + 20), (tallestB + 12) * B + 8, (ctx, now) => {
       let x = 10;
+      const y = tallestB * B + 4;
       for (const kind of BUILDINGS) {
-        const w = buildingBox(f, kind).w * 0.6;
-        drawBuilding(ctx, f, kind, firstColor, x + w / 2, 160, { scale: 0.6, time: now });
+        const w = buildingBox(f, kind).w * B;
+        boxOutline(ctx, x + w / 2, y, buildingBox(f, kind), B);
+        drawBuilding(ctx, f, kind, firstColor, x + w / 2, y, { scale: B, time: now });
         x += w + 8;
       }
     });
@@ -273,23 +332,266 @@ function allPage() {
 }
 
 // ---------------------------------------------------------------------------------------------------
+// ?check=1: the box check
+// ---------------------------------------------------------------------------------------------------
+// sprites.js caches every picture in a canvas exactly the size of its box, so ink outside the box
+// is ink nobody ever sees: a hat brim sliced flat, a flag with no tip. Here each picture the cache
+// can make (every unit frame, every building state) is drawn with room to spare round its box,
+// and the spare room is searched for ink. live() parts are drawn fresh every frame and are not
+// cut, so they are checked too but only noted.
 
-if (faction === 'all') allPage();
-else onePage(FACTIONS.includes(faction) ? faction : 'men');
+const MARGIN = 40;    // art px of spare room on each side
+const RES = 2;        // the cache's usual resolution
+const INK = 40;       // alpha, out of 255, that counts as ink
+const BUILT = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => i / 8);   // what the cache keeps, in eighths
+const HURT = [0, 1 / 3, 2 / 3, 1];
+const ACTIVE = [0, 0.5, 1];
 
-const problems = document.getElementById('problems');
-let shown = 0;
-function frame() {
-  const now = frozen === null ? performance.now() / 1000 : frozen;
-  for (const p of painters) p(now);
-  if (artProblems.length !== shown) {
-    for (const text of artProblems.slice(shown)) console.error('[art]', text);
-    shown = artProblems.length;
-    problems.textContent = `Art problems:\n${artProblems.join('\n')}`;
-  }
-  if (frozen === null) requestAnimationFrame(frame);
+const scratch = new Map();
+function scratchCanvas(w, h) {
+  const id = `${w}x${h}`;
+  let c = scratch.get(id);
+  if (!c) { c = document.createElement('canvas'); c.width = w; c.height = h; scratch.set(id, c); }
+  return c;
 }
-frame();
+
+// Draws one picture with a margin and measures how far its ink goes past each side of the box,
+// in art px. Gives back { left, right, top, bottom, count, error, canvas }.
+function measure(box, draw, keep = false) {
+  const k = RES, M = MARGIN;
+  const W = (box.w + 2 * M) * k, H = (box.h + 2 * M) * k;
+  const c = keep ? Object.assign(document.createElement('canvas'), { width: W, height: H }) : scratchCanvas(W, H);
+  const g = c.getContext('2d', { willReadFrequently: true });
+  if (g.reset) g.reset(); else { g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H); }
+  g.save();
+  g.setTransform(k, 0, 0, k, (M + box.w / 2) * k, (M + box.h - 12) * k);
+  D.artFrame(g);
+  let error = null;
+  try { draw(g); } catch (err) { error = err; }
+  g.restore();
+  const out = { left: 0, right: 0, top: 0, bottom: 0, count: 0, error, canvas: c, span: {} };
+  const x0 = M * k, y0 = M * k, x1 = (M + box.w) * k, y1 = (M + box.h) * k;
+  // Where along a side the ink pokes out, in art px from the origin: y for left and right, x for
+  // top and bottom. So a request can say "left, at y -150 to -140".
+  const ox = (M + box.w / 2) * k, oy = (M + box.h - 12) * k;
+  const along = (side, v) => {
+    const s = out.span[side] || (out.span[side] = [Infinity, -Infinity]);
+    s[0] = Math.min(s[0], v); s[1] = Math.max(s[1], v);
+  };
+  // Only the margin is read: a strip above, one below, and one down each side.
+  for (const [sx, sy, sw, sh] of [[0, 0, W, y0], [0, y1, W, H - y1], [0, y0, x0, y1 - y0], [x1, y0, W - x1, y1 - y0]]) {
+    const d = g.getImageData(sx, sy, sw, sh).data;
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        if (d[(y * sw + x) * 4 + 3] < INK) continue;
+        const px = sx + x, py = sy + y;
+        out.count++;
+        if (px < x0) { out.left = Math.max(out.left, (x0 - px) / k); along('left', (py - oy) / k); }
+        if (px >= x1) { out.right = Math.max(out.right, (px + 1 - x1) / k); along('right', (py - oy) / k); }
+        if (py < y0) { out.top = Math.max(out.top, (y0 - py) / k); along('top', (px - ox) / k); }
+        if (py >= y1) { out.bottom = Math.max(out.bottom, (py + 1 - y1) / k); along('bottom', (px - ox) / k); }
+      }
+    }
+  }
+  return out;
+}
+
+const SIDES = ['top', 'bottom', 'left', 'right'];
+const howFar = (n) => (n >= MARGIN ? `${MARGIN} px or more` : `${Number.isInteger(n) ? n : n.toFixed(1)} px`);
+const num = (n) => String(Math.round(n * 1000) / 1000);
+
+// "0, 0.125, and 0.25", or "0 to 0.875" for a run of eighths.
+function listOf(values, all) {
+  const v = [...new Set(values)].sort((a, b) => a - b);
+  if (all && v.length === all.length) return 'any';
+  if (all && v.length > 2) {
+    const at = all.indexOf(v[0]);
+    if (v.every((x, i) => all[at + i] === x)) return `${num(v[0])} to ${num(v[v.length - 1])}`;
+  }
+  const s = v.map(num);
+  return s.length < 3 ? s.join(' and ') : `${s.slice(0, -1).join(', ')}, and ${s[s.length - 1]}`;
+}
+
+// Words for where a picture spills: each side, how far at worst, and in which states.
+function describe(found) {
+  return SIDES.filter((side) => found.sides[side].max > 0).map((side) => {
+    const { max, states } = found.sides[side];
+    let when;
+    if (found.what === 'building') {
+      when = `built ${listOf(states.map((s) => s.built), BUILT)}, hurt ${listOf(states.map((s) => s.hurt), HURT)}, active ${listOf(states.map((s) => s.active), ACTIVE)}`;
+    } else {
+      const byAnim = {};
+      for (const s of states) (byAnim[s.anim] = byAnim[s.anim] || []).push(s.frame);
+      when = Object.entries(byAnim).map(([a, fr]) => `${a} frame ${listOf(fr)}`).join('; ');
+    }
+    const [a, b] = found.sides[side].span;
+    const where = `${side === 'left' || side === 'right' ? 'y' : 'x'} ${Math.floor(a)} to ${Math.ceil(b)}`;
+    return `${side} ${howFar(max)} at ${where} (${when})`;
+  }).join('; ');
+}
+
+const stateName = (what, st) => (what === 'unit' ? `${st.anim} frame ${st.frame}` : `built ${num(st.built)}, hurt ${num(st.hurt)}, active ${num(st.active)}`);
+
+function record(results, id, what, box, state, m) {
+  let r = results.get(id);
+  if (!r) {
+    r = { id, what, box, worst: null, sides: Object.fromEntries(SIDES.map((s) => [s, { max: 0, states: [], span: [Infinity, -Infinity] }])) };
+    results.set(id, r);
+  }
+  for (const side of SIDES) {
+    if (m[side] > 0) {
+      r.sides[side].max = Math.max(r.sides[side].max, m[side]);
+      r.sides[side].states.push(state);
+      const sp = r.sides[side].span, got = m.span[side];
+      sp[0] = Math.min(sp[0], got[0]); sp[1] = Math.max(sp[1], got[1]);
+    }
+  }
+  if (!r.worst || m.count > r.worst.count) r.worst = { count: m.count, state };
+}
+
+async function checkPage(list) {
+  const { FACTION_ART, ANIM, colorOf } = S;
+  heading(`Box check: ${list.join(', ')}. Every cached picture, drawn with ${MARGIN} px to spare round its box. Ink out there gets cut off in the game.`);
+  const status = document.createElement('div');
+  status.className = 'report';
+  status.textContent = 'Checking. The boxes are being counted.';
+  page.appendChild(status);
+  const shelf = document.createElement('div');
+  shelf.className = 'shelf';
+  const col = colorOf(0);
+  const spills = new Map(), notes = new Map(), errors = [];
+  let checked = 0, last = performance.now();
+  const started = last;
+  const breathe = async () => {
+    if (performance.now() - last < 60) return;
+    status.textContent = `Checking. ${checked} pictures so far.`;
+    await new Promise((ok) => setTimeout(ok, 0));
+    last = performance.now();
+  };
+  const tryOne = (results, id, what, box, state, draw) => {
+    const m = measure(box, draw);
+    checked++;
+    if (m.error) errors.push(`${id}, ${stateName(what, state)}: ${m.error.message || m.error}`);
+    else if (m.count) record(results, id, what, box, state, m);
+  };
+
+  for (const f of list) {
+    const art = FACTION_ART[f];
+    if (!art) { errors.push(`${f}: no art`); continue; }
+    for (const [key, u] of Object.entries(art.units || {})) {
+      const box = { w: u.w, h: u.h };
+      for (const [anim, { frames }] of Object.entries(ANIM)) {
+        for (let i = 0; i < frames; i++) {
+          const p = { anim, t: i / frames, color: col, time: 0 };
+          tryOne(spills, `${f}/${key}`, 'unit', box, { anim, frame: i, p }, (g) => u.draw(g, p));
+          if (u.live) for (const time of [0, 0.35, 0.7, 1.05]) tryOne(notes, `${f}/${key} live`, 'unit', box, { anim, frame: i, p: { ...p, time } }, (g) => u.live(g, { ...p, time }));
+          await breathe();
+        }
+      }
+    }
+    for (const [kind, b] of Object.entries(art.buildings || {})) {
+      const box = { w: b.w, h: b.h };
+      for (const built of BUILT) for (const hurt of HURT) for (const active of ACTIVE) {
+        const p = { built, hurt, active, color: col, time: 0 };
+        tryOne(spills, `${f}/${kind}`, 'building', box, { built, hurt, active, p }, (g) => b.draw(g, p));
+        await breathe();
+      }
+      if (b.live) {
+        for (const hurt of [0, 1]) for (const active of [0, 1]) for (let i = 0; i < 8; i++) {
+          const p = { built: 1, hurt, active, color: col, time: i * 0.3 };
+          tryOne(notes, `${f}/${kind} live`, 'building', box, { built: 1, hurt, active, p }, (g) => b.live(g, p));
+        }
+        await breathe();
+      }
+    }
+  }
+
+  const ms = Math.round(performance.now() - started);
+  const spillLines = [...spills.values()].map((r) => `${r.id} (box ${r.box.w} x ${r.box.h}): ${describe(r)}`);
+  const noteLines = [...notes.values()].map((r) => `${r.id} (box ${r.box.w} x ${r.box.h}): ${describe(r)}`);
+  for (const line of spillLines) console.error('[box]', line);
+  for (const line of errors) console.error('[box] threw:', line);
+  for (const line of noteLines) console.log('[box] live, not cut:', line);
+
+  status.className = `report ${spillLines.length || errors.length ? 'bad' : 'good'}`;
+  status.textContent = [
+    `Checked ${checked} pictures in ${(ms / 1000).toFixed(1)} s.`,
+    spillLines.length ? `${spillLines.length} of them spill out of their boxes:\n${spillLines.join('\n')}`
+      : errors.length ? 'Every picture that drew stays in its box.' : 'Every cached picture stays in its box. The cat is pleased.',
+    errors.length ? `\nThese threw:\n${errors.join('\n')}` : '',
+  ].filter(Boolean).join('\n');
+
+  if (noteLines.length) {
+    const notesBox = document.createElement('div');
+    notesBox.className = 'report';
+    notesBox.textContent = `Noted, not cut: live() parts are drawn fresh every frame, so these may poke out of the box and still be seen.\n${noteLines.join('\n')}`;
+    page.appendChild(notesBox);
+  }
+
+  // A picture of the worst state of each spill, with the box dashed and the spilled ink in red.
+  if (spills.size) {
+    heading('The worst state of each, with its box dashed and the ink outside it in red.', 3);
+    page.appendChild(shelf);
+    for (const r of spills.values()) {
+      const [f, key] = r.id.split('/');
+      const art = FACTION_ART[f];
+      const entry = r.what === 'unit' ? art.units[key] : art.buildings[key];
+      const m = measure(r.box, (g) => entry.draw(g, r.worst.state.p), true);
+      const c = m.canvas, g = c.getContext('2d');
+      const k = RES, M = MARGIN;
+      const x0 = M * k, y0 = M * k, x1 = (M + r.box.w) * k, y1 = (M + r.box.h) * k;
+      const img = g.getImageData(0, 0, c.width, c.height);
+      for (let y = 0; y < c.height; y++) {
+        for (let x = 0; x < c.width; x++) {
+          if (x >= x0 && x < x1 && y >= y0 && y < y1) continue;
+          const i = (y * c.width + x) * 4;
+          if (img.data[i + 3] >= INK) { img.data[i] = 230; img.data[i + 1] = 20; img.data[i + 2] = 20; img.data[i + 3] = 255; }
+        }
+      }
+      g.putImageData(img, 0, 0);
+      g.save();
+      g.setLineDash([6, 4]);
+      g.strokeStyle = '#343231';
+      g.lineWidth = 2;
+      g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+      g.beginPath(); g.moveTo(x0, (M + r.box.h - 12) * k); g.lineTo(x1, (M + r.box.h - 12) * k); g.stroke();
+      g.restore();
+      const scale = Math.min(1, 360 / c.width);
+      c.style.width = `${c.width * scale}px`;
+      c.style.height = `${c.height * scale}px`;
+      const fig = document.createElement('figure');
+      const cap = document.createElement('figcaption');
+      cap.textContent = `${r.id}: ${stateName(r.what, r.worst.state)}`;
+      fig.append(c, cap);
+      shelf.appendChild(fig);
+    }
+  }
+  return { spills: spillLines, notes: noteLines, errors, checked, ms };
+}
+
+// ---------------------------------------------------------------------------------------------------
+
+if (S && checking) {
+  window.boxCheckDone = checkPage(faction === 'all' ? FACTIONS : [FACTIONS.includes(faction) ? faction : 'men']);
+} else if (S) {
+  if (faction === 'all') allPage();
+  else onePage(FACTIONS.includes(faction) ? faction : 'men');
+
+  let shown = 0;
+  const frame = () => {
+    const now = frozen === null ? performance.now() / 1000 : frozen;
+    for (const p of painters) p(now);
+    if (S.artProblems.length !== shown) {
+      for (const text of S.artProblems.slice(shown)) console.error('[art]', text);
+      shown = S.artProblems.length;
+      problems.textContent = `Art problems:\n${S.artProblems.join('\n')}`;
+    }
+    if (frozen === null) requestAnimationFrame(frame);
+  };
+  frame();
+} else {
+  window.boxCheckDone = Promise.resolve({ spills: [], notes: [], errors: ['The art did not load.'], checked: 0, ms: 0 });
+}
 </script>
 </body>
 </html>

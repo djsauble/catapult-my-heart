@@ -263,6 +263,20 @@ export const SFX = {
     return 0.33;
   },
   dodge: (e, out, t, o) => { hiss(e, out, t, { type: 'highpass', f: 2000 * r(o), to: 5200, dur: 0.08, a: 0.01, vol: 0.28 }); return 0.09; },
+  // Tangle's roots, giving a squeeze: a small creak, like a gate that wants oil. The square wobble
+  // is the stick and slip of wood on wood.
+  creak: (e, out, t, o) => {
+    const c = tone(e, out, t, { type: 'sawtooth', f: 132 * r(o), to: 176 * r(o), dur: 0.26, a: 0.04, vol: 0.13, filter: ['lowpass', 1500] });
+    wobble(e, c.frequency, t, t + 0.27, 23, 11, 'square');
+    return 0.27;
+  },
+  // Bees from a Beehive: two of them, busy, a little out of tune with each other. The fast
+  // wobble is the wings.
+  bees: (e, out, t, o) => {
+    buzz(e, out, t, { f: 218 * r(o), to: 236 * r(o), dur: 0.42, vol: 0.075, band: [950, 1.6], vib: 45, vibRate: 31, a: 0.07 });
+    buzz(e, out, t + 0.07, { f: 241 * r(o), to: 229 * r(o), dur: 0.34, vol: 0.06, band: [1150, 1.6], vib: 40, vibRate: 27, a: 0.06 });
+    return 0.44;
+  },
   heal: (e, out, t) => {
     [1319, 1760, 2093].forEach((f, i) => tone(e, out, t + i * 0.045, { f, dur: 0.18, vol: 0.12 }));
     return 0.3;
@@ -281,6 +295,14 @@ export const SFX = {
     tone(e, out, t + 0.1, { f: 1568, dur: 0.14, vol: 0.12 });
     tone(e, out, t + 0.18, { f: 2093, dur: 0.14, vol: 0.12 });
     return 0.46;
+  },
+  // Going home unbeaten: a summons whose time is up, a Keg Runner after his boom. A smaller puff,
+  // and two notes going up, the way you whistle on your way out of a party you enjoyed.
+  poof_home: (e, out, t, o) => {
+    hiss(e, out, t, { f: 1700 * r(o), to: 800, q: 0.7, dur: 0.2, a: 0.02, vol: 0.32 });
+    tone(e, out, t + 0.05, { f: 1319 * r(o), to: 1397 * r(o), dur: 0.1, vol: 0.07 });
+    tone(e, out, t + 0.14, { f: 1760 * r(o), to: 1865 * r(o), dur: 0.12, vol: 0.06 });
+    return 0.27;
   },
 
   // ---- Blasts

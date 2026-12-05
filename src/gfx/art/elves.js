@@ -1117,7 +1117,7 @@ function bower(ctx, p) {
 
 const barracksArt = {
   w: 120, h: 130,
-  draw(ctx, p) { rising(ctx, p, 98, 112, (c) => bower(c, p)); },
+  draw(ctx, p) { rising(ctx, p, 98, 112, (c) => bower(c, p), barracksArt); },
   live(ctx, p) {
     if ((p.built ?? 1) < 1) return;
     // A firefly or two around the lantern.

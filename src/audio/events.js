@@ -27,12 +27,20 @@ export const LANDING_SOUND = {
   spark: null,        // the zap events cover it
   stink: null,        // the cloud is the point, not the landing
   note: null,         // the note was the attack. Bards are mostly harmless
+  // Not projectiles, but they land as hits all the same: every half second, once for each foe.
+  tangle: 'creak',    // Tangle's roots, squeezing. A small creak, like a gate that wants oil
+  bees: 'bees',       // a Beehive's bees. A buzz, now and then, not all the time
 };
+
+// Hits that come round and round on a timer, once for every foe in reach. They are kept soft,
+// and their sounds have long gaps (SFX_RULES), so a crowd in the roots is not a crowd of creaks.
+const GENTLE_HITS = new Set(['tangle', 'bees']);
 
 // The sound of each kind hitting a building: wood and stone answer back differently.
 export const BUILDING_HIT = {
   melee: 'thud', arrow: 'thunk', bolt: 'thunk', acorn: 'thunk', note: 'thunk', rock: 'clonk', log: 'clonk',
   pod: 'clonk', goblin: 'boing', cannonball: null, fire: 'sizzle', ice: 'tink', spark: null, stink: null,
+  tangle: 'creak', bees: 'bees',   // they only grab and sting units today, but just in case
 };
 
 export const BOOM_SOUND = { keg: 'keg', meteor: 'boom_big', quake: 'rumble', burst: 'burst', cannon: 'boom', rock: 'clonk' };
@@ -67,9 +75,12 @@ export const SFX_RULES = {
   boing: { gap: 0.15, max: 2, level: 0 },
   launch: { gap: 0.15, max: 2, level: 0 },
   dodge: { gap: 0.12, max: 1, level: 0 },
+  creak: { gap: 0.9, max: 1, level: 0 },     // roots squeeze every 0.5 s: creak on every other one, at most
+  bees: { gap: 1.1, max: 1, level: 0 },      // bees sting every 0.5 s: one buzz every second or so, however many bees
   heal: { gap: 0.35, max: 1, level: 0 },
   poof: { gap: 0.07, max: 3, level: 0 },
   poof_big: { gap: 0.12, max: 2, level: 1 },
+  poof_home: { gap: 0.1, max: 2, level: 0 },   // a whole army retiring at once is a few puffs, not fifty
   hammer: { gap: 0.3, max: 2, level: 1 },
   coin: { gap: 0.08, max: 2, level: 1 },
   cannon: { gap: 0.15, max: 2, level: 1 },
@@ -137,15 +148,20 @@ export function soundsFor(ev, look = lookups(null)) {
     case 'hit': {
       if (ev.building) {
         const name = BUILDING_HIT[ev.kind || 'melee'];
-        return name === undefined ? one('thud', 0.7) : name ? one(name, 0.7) : [];
+        return name === undefined ? one('thud', 0.7) : name ? one(name, GENTLE_HITS.has(ev.kind) ? 0.55 : 0.7) : [];
       }
       const kind = ev.kind || 'melee';
       if (kind === 'melee') return one((ev.target || 0) % 3 === 0 ? 'bonk' : 'thwack', 0.65);
       const name = LANDING_SOUND[kind];
-      return name ? one(name, 0.6) : [];
+      return name ? one(name, GENTLE_HITS.has(kind) ? 0.55 : 0.6) : [];
     }
     case 'dodge': return one('dodge', 0.5);
-    case 'death': return one(BIG_UNITS.has(ev.unitType) ? 'poof_big' : 'poof', 0.8);
+    case 'death': {
+      // Going home unbeaten (a summons whose time is up, a Keg Runner after his boom, the troops of
+      // a player who is out) is a smaller, happier puff. He was not beaten. He is just off.
+      if (ev.retired) return one('poof_home', 0.55);
+      return one(BIG_UNITS.has(ev.unitType) ? 'poof_big' : 'poof', 0.8);
+    }
     case 'build': return one('hammer', 0.8, look.human(ev.owner) ? 'ui' : 'world');
     case 'built': return one('built', 0.8, look.human(ev.owner) ? 'ui' : 'world');
     case 'razed': {

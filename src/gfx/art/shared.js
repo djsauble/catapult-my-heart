@@ -654,35 +654,62 @@ export function flagpole(ctx, x, baseY, h, color, phase, o = {}) {
 // ---------------------------------------------------------------------------------------------------
 
 // Poles and planks over a building being built. w wide, from the ground up to h.
+// o.ceiling is the highest y anything may reach (a negative number): a brace that would poke
+// past it stops there instead, at the same slant.
 export function scaffold(ctx, w, h, o = {}) {
   const wood = o.wood || '#c99a5e';
+  const ceiling = o.ceiling ?? -Infinity;
   const posts = [-w / 2, -w / 6, w / 6, w / 2];
   for (const x of posts) limb(ctx, [[x, 2], [x, -h]], 2.4, wood);
   for (let y = -14; y > -h + 4; y -= 22) {
     beam(ctx, -w / 2 - 4, y, w / 2 + 4, y, 3.4, wood, { sd: 1, ld: 0.8 });
-    for (let i = 0; i < posts.length - 1; i++) line(ctx, [[posts[i], y], [posts[i + 1], y - 20]], shade(wood, -0.2), 1.3);
+    for (let i = 0; i < posts.length - 1; i++) {
+      // The brace climbs 20 over a bay. Its round end adds 0.65, and 0.35 more is for luck.
+      const rise = Math.min(20, y - ceiling - 1);
+      if (rise <= 0) continue;
+      line(ctx, [[posts[i], y], [posts[i] + (posts[i + 1] - posts[i]) * (rise / 20), y - rise]], shade(wood, -0.2), 1.3);
+    }
   }
+}
+
+// The roomiest of the spec's boxes that a building w wide could be drawn in. Up to 110 wide it
+// might be a tower (170 tall) or anything else (120 wide), so the guess is 120 x 170. Up to 120 it
+// is not a tower, so 120 x 140. Wider than that, it is a keep: 240 x 260. rising() guesses with
+// this when it is not told the box. The guess is never smaller than the real box, so it never
+// trims anything that used to show.
+function roomiestBox(w) {
+  if (w <= 110) return { w: 120, h: 170 };
+  if (w <= 120) return { w: 120, h: 140 };
+  return { w: 240, h: 260 };
 }
 
 // Draws a building that rises from the ground as p.built goes 0 to 1. fn(ctx) draws the whole
 // building; h is its full height and w its width. Below 1 you get a cleared plot, the building
 // cut off at its current height, and scaffolding, a bucket on a rope, and a lunch on a plank.
-export function rising(ctx, p, w, h, fn) {
+// box ({ w, h }, the art entry's box) keeps the dirt and the scaffolding inside it, because the
+// sprite cache cuts off anything outside. Pass it to be exact. Leave it out and it is guessed
+// from w, which is right for keeps, and for anything as wide as its box.
+export function rising(ctx, p, w, h, fn, box = roomiestBox(w)) {
   const built = clamp(p.built ?? 1);
   if (built >= 1) { fn(ctx); return; }
-  // The plot: a mound of dirt and a string outline on stakes.
-  ellipse(ctx, 0, 1, w * 0.58, 6, '#b08a5a', { light: false, sd: 2 });
+  // Room each side of the middle, and the top of the box (a negative y).
+  const room = box.w / 2, ceiling = -(box.h - 12);
+  // The plot: a mound of dirt and a string outline on stakes. The mound is a bit wider than the
+  // building, if the box has room. Its outline adds 1.25, so it stops 1.5 short of the edge.
+  ellipse(ctx, 0, 1, Math.min(w * 0.58, room - 1.5), 6, '#b08a5a', { light: false, sd: 2 });
   const shown = Math.max(0, (built - 0.12) / 0.88);
   if (shown > 0) {
     const top = -h * shown;
     clipped(ctx, (c) => c.rect(-w, top, w * 2, h + 20), fn);
-    line(ctx, [[-w / 2, top], [w / 2, top]], alpha(OUTLINE, 0.6), 1.6);
+    const edge = Math.min(w / 2, room - 1);
+    line(ctx, [[-edge, top], [edge, top]], alpha(OUTLINE, 0.6), 1.6);
   } else {
     for (const x of [-w / 2.4, w / 2.4]) limb(ctx, [[x, 2], [x, -8]], 2, '#c99a5e');
     line(ctx, [[-w / 2.4, -7], [w / 2.4, -7]], '#f6efe0', 1);
   }
-  const sh = Math.max(24, h * Math.min(1, shown + 0.22));
-  scaffold(ctx, w * 0.9, sh);
+  // The posts' round tops reach 2.45 over sh, so they stop short of the ceiling by that much.
+  const sh = Math.min(Math.max(24, h * Math.min(1, shown + 0.22)), -ceiling - 2.5);
+  scaffold(ctx, w * 0.9, sh, { ceiling });
   // A bucket on a rope, and a lunch somebody left on a plank.
   line(ctx, [[w * 0.32, -sh + 2], [w * 0.32, -sh * 0.55]], ROPE, 1.2);
   rpoly(ctx, [[w * 0.32 - 3.5, -sh * 0.55], [w * 0.32 + 3.5, -sh * 0.55], [w * 0.32 + 2.6, -sh * 0.55 + 5], [w * 0.32 - 2.6, -sh * 0.55 + 5]], 1, IRON, { lw: 1.8 });

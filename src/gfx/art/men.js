@@ -257,7 +257,7 @@ const militia = {
 };
 
 const bowman = {
-  w: 80, h: 80,
+  w: 82, h: 80,   // 82, not 80: the arrow's tip leaves the string a hair past 40
   draw(ctx, p) {
     let pose;
     const atk = p.anim === 'attack';
@@ -369,7 +369,7 @@ const horseman = {
 };
 
 const knight = {
-  w: 124, h: 100,
+  w: 126, h: 100,  // 126, not 124: the lance's tip at full stretch
   draw(ctx, p) {
     const col = p.color;
     const t = p.t || 0;
@@ -431,7 +431,7 @@ function crown(c, x, y, s) {
 }
 
 const ram = {
-  w: 104, h: 88,
+  w: 108, h: 88,   // 108, not 104: the iron ram's nose on the swing
   draw(ctx, p) {
     const col = p.color, t = p.t || 0;
     const walk = p.anim === 'walk', atk = p.anim === 'attack';
@@ -494,7 +494,7 @@ function ramHead(c, x, y, k) {
 }
 
 const catapult = {
-  w: 104, h: 86,
+  w: 108, h: 86,   // 108, not 104: the crewman's saucepan handle, and the rock when the arm is cocked
   draw(ctx, p) {
     const col = p.color, t = p.t || 0;
     const walk = p.anim === 'walk', atk = p.anim === 'attack';
@@ -666,16 +666,24 @@ function castle(ctx, p) {
   cracks(ctx, hurt, [[-44, -165, 88, 60], [-60, -80, 40, 60], [20, -80, 40, 60], [-106, -130, 36, 100], [70, -130, 36, 100]], 11);
 }
 
+// The castle is drawn a touch under full size, so the flag on the middle turret fits in the box.
+// At 1 it poked 15 px over the top, and icons and health bars only know about the box.
+const KEEP_SCALE = 0.94;
+
 const keepArt = {
   w: 240, h: 260,
-  draw(ctx, p) { rising(ctx, p, 220, 240, (c) => castle(c, p)); },
+  draw(ctx, p) {
+    rising(ctx, p, 220 * KEEP_SCALE, 240 * KEEP_SCALE, (c) => at(c, 0, 0, 0, (cc) => castle(cc, p), KEEP_SCALE), keepArt);
+  },
   live(ctx, p) {
     if ((p.built ?? 1) < 1) return;
     const ph = (k) => loop(p.time + k, 1.3);
-    flagpole(ctx, 0, -244, 4 + 10, p.color, ph(0), { w: 22, fh: 12 });
-    flagpole(ctx, -86, -196, 14, p.color, ph(0.3), { w: 16, fh: 10, shape: 'pennant' });
-    flagpole(ctx, 86, -196, 14, p.color, ph(0.6), { w: 16, fh: 10, shape: 'pennant' });
-    if (p.hurt > 0.4) { smoke(ctx, -20, -176, p.time, p.hurt); smoke(ctx, 70, -140, p.time + 0.7, p.hurt); }
+    at(ctx, 0, 0, 0, (c) => {
+      flagpole(c, 0, -244, 4 + 10, p.color, ph(0), { w: 22, fh: 12 });
+      flagpole(c, -86, -196, 14, p.color, ph(0.3), { w: 16, fh: 10, shape: 'pennant' });
+      flagpole(c, 86, -196, 14, p.color, ph(0.6), { w: 16, fh: 10, shape: 'pennant' });
+      if (p.hurt > 0.4) { smoke(c, -20, -176, p.time, p.hurt); smoke(c, 70, -140, p.time + 0.7, p.hurt); }
+    }, KEEP_SCALE);
   },
 };
 
@@ -730,7 +738,7 @@ function barracks(ctx, p) {
 
 const barracksArt = {
   w: 120, h: 130,
-  draw(ctx, p) { rising(ctx, p, 104, 106, (c) => barracks(c, p)); },
+  draw(ctx, p) { rising(ctx, p, 104, 106, (c) => barracks(c, p), barracksArt); },
   live(ctx, p) {
     if ((p.built ?? 1) < 1) return;
     smoke(ctx, 21, -106, p.time, 0.35, '#d8d2ca');
@@ -778,7 +786,7 @@ function watchTower(ctx, p) {
 
 const towerArt = {
   w: 110, h: 170,
-  draw(ctx, p) { rising(ctx, p, 64, 150, (c) => watchTower(c, p)); },
+  draw(ctx, p) { rising(ctx, p, 64, 150, (c) => watchTower(c, p), towerArt); },
   live(ctx, p) {
     if ((p.built ?? 1) < 1) return;
     flagpole(ctx, 0, -145, 10, p.color, loop(p.time, 1.2), { w: 16, fh: 9 });
@@ -835,7 +843,7 @@ function goldMine(ctx, p) {
 
 const mineArt = {
   w: 120, h: 120,
-  draw(ctx, p) { rising(ctx, p, 108, 80, (c) => goldMine(c, p)); },
+  draw(ctx, p) { rising(ctx, p, 108, 80, (c) => goldMine(c, p), mineArt); },
   live(ctx, p) {
     if ((p.built ?? 1) < 1) return;
     flagpole(ctx, -8, -76, 22, p.color, loop(p.time, 1.3), { w: 16, fh: 10 });
@@ -911,7 +919,7 @@ function market(ctx, p) {
 
 const marketArt = {
   w: 120, h: 140,
-  draw(ctx, p) { rising(ctx, p, 112, 118, (c) => market(c, p)); },
+  draw(ctx, p) { rising(ctx, p, 112, 118, (c) => market(c, p), marketArt); },
   live(ctx, p) {
     if ((p.built ?? 1) < 1) return;
     flagpole(ctx, -50, -100, 22, p.color, loop(p.time, 1.1), { w: 14, fh: 8, shape: 'pennant' });

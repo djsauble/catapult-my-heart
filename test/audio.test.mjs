@@ -12,7 +12,7 @@ import {
   EVENT_TYPES, soundsFor, lookups, SILENT, PROJECTILES, BOOM_KINDS, ACTION_IDS, FACTION_IDS,
   LAUNCH_SOUND, LANDING_SOUND, BUILDING_HIT, Throttle, SFX_RULES,
 } from '../src/audio/events.js';
-import { SFX_NAMES } from '../src/audio/sfx.js';
+import { SFX, SFX_NAMES } from '../src/audio/sfx.js';
 import { measure, db } from '../src/audio/meter.js';
 import { GameAudio, TRACKS as AUDIO_TRACKS } from '../src/audio/audio.js';
 
@@ -506,5 +506,140 @@ test('GameAudio does nothing, quietly, where there is no sound', () => {
     return audio.resume().then((ok) => assert.equal(ok, false));
   } finally {
     console.warn = warn;
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Sounds for things the rules started saying after the first pass: roots, bees, zaps, dodges, and
+// units that go home unbeaten.
+// ---------------------------------------------------------------------------------------------------
+
+// A pretend Web Audio graph, so a recipe can run in Node. It writes down every envelope, and
+// complains where a real browser would throw: a number that is not finite, or an exponential
+// ramp to zero or below. loudness is the sum of the envelope peaks: rough, but fair between two
+// recipes made of the same tones and hisses.
+function pretendAudio() {
+  const problems = [], gains = [];
+  const param = (value = 0) => {
+    const p = { value, peak: 0, touched: false };
+    const set = (name, v, t) => {
+      if (!Number.isFinite(v) || !Number.isFinite(t)) problems.push(`${name}(${v}, ${t})`);
+      p.peak = Math.max(p.peak, v);
+      p.touched = true;
+      return p;
+    };
+    p.setValueAtTime = (v, t) => set('setValueAtTime', v, t);
+    p.linearRampToValueAtTime = (v, t) => set('linearRampToValueAtTime', v, t);
+    p.exponentialRampToValueAtTime = (v, t) => { if (!(v > 0)) problems.push(`exponentialRampToValueAtTime(${v})`); return set('exponentialRampToValueAtTime', v, t); };
+    p.setTargetAtTime = (v, t) => { if (!Number.isFinite(v) || !Number.isFinite(t)) problems.push(`setTargetAtTime(${v}, ${t})`); p.touched = true; return p; };
+    return p;
+  };
+  const when = (name) => (t) => { if (t !== undefined && !Number.isFinite(t)) problems.push(`${name}(${t})`); };
+  const node = (extra) => ({ connect: (to) => to, disconnect() {}, start: when('start'), stop: when('stop'), ...extra });
+  const ctx = {
+    currentTime: 0, sampleRate: 48000,
+    createOscillator: () => node({ type: 'sine', frequency: param(440), detune: param(0) }),
+    createGain: () => { const g = node({ gain: param(1) }); gains.push(g); return g; },
+    createBiquadFilter: () => node({ type: 'lowpass', frequency: param(350), Q: param(1), gain: param(0) }),
+    createBufferSource: () => node({ buffer: null, playbackRate: param(1) }),
+  };
+  let seed = 11;
+  const engine = { ctx, rand: () => ((seed = (seed * 16807) % 2147483647) / 2147483647), noiseSource: () => ctx.createBufferSource() };
+  return {
+    play(name) {
+      const out = ctx.createGain();
+      const seconds = SFX[name](engine, out, 0.1, { rate: 1 });
+      return { seconds, problems, loudness: gains.reduce((s, g) => s + (g !== out && g.gain.touched ? g.gain.peak : 0), 0) };
+    },
+  };
+}
+
+test('roots creak and bees buzz, softly, and not on every sting', () => {
+  // The hits just as src/sim/specials.js sends them: once a tick, for each foe in reach.
+  const root = soundsFor({ type: 'hit', x: 5, y: 6, kind: 'tangle', target: 4, building: false, dmg: 6 });
+  const sting = soundsFor({ type: 'hit', x: 5, y: 6, kind: 'bees', target: 4, building: false, dmg: 3.5 });
+  assert.equal(root.length, 1);
+  assert.equal(root[0].name, 'creak');
+  assert.equal(sting.length, 1);
+  assert.equal(sting[0].name, 'bees');
+  for (const s of [root[0], sting[0]]) {
+    assert.ok(SFX_NAMES.includes(s.name), `${s.name} is a sound`);
+    assert.equal(s.where, 'world', 'heard only where someone is looking');
+    assert.ok(s.volume < soundsFor({ type: 'hit', kind: 'arrow', target: 4, building: false })[0].volume, `${s.name} is softer than an arrow landing`);
+    const rule = SFX_RULES[s.name];
+    assert.equal(rule.level, 0, `${s.name} is battle chatter, the first to go when it is busy`);
+    assert.equal(rule.max, 1);
+    assert.ok(rule.gap > 0.5, `${s.name} waits longer than one tick of the rules`);
+  }
+  // A Beehive stinging twelve foes, and a Tangle squeezing fifteen, every half second.
+  for (const [name, foes, seconds, most, least] of [['bees', 12, 10, 10, 5], ['creak', 15, 6, 7, 3]]) {
+    const throttle = new Throttle();
+    let played = 0;
+    for (let tick = 0; tick * 0.5 < seconds; tick++) {
+      for (let i = 0; i < foes; i++) {
+        const now = tick * 0.5 + i * 0.0001;
+        if (throttle.allow(name, now)) { throttle.started(name, now, 0.45); played++; }
+      }
+    }
+    assert.ok(played <= most && played >= least, `${name}: ${played} sounds for ${foes * seconds * 2} stings in ${seconds} s`);
+  }
+  // And they are quiet sounds to begin with: well under half as loud as a sword landing.
+  const audio = pretendAudio();
+  const thwack = audio.play('thwack').loudness;
+  for (const name of ['creak', 'bees']) {
+    const got = pretendAudio().play(name);
+    assert.deepEqual(got.problems, [], `${name} builds a graph a browser would accept`);
+    assert.ok(got.loudness < thwack / 2, `${name} (${got.loudness.toFixed(2)}) is gentle beside a thwack (${thwack.toFixed(2)})`);
+    assert.ok(got.seconds > 0.1 && got.seconds < 0.6, `${name} is short`);
+  }
+});
+
+test('a unit that goes home unbeaten gets a softer poof than a beaten one', () => {
+  const death = (unitType, retired) => soundsFor({ type: 'death', unit: 3, owner: 1, faction: 'dwarves', unitType, x: 1, y: 2, by: retired ? null : 0, retired })[0];
+  // Beaten: the poof is as it was, big for big folk.
+  assert.equal(death('kegrunner', false).name, 'poof');
+  assert.equal(death('ogre', false).name, 'poof_big');
+  // Retired: a Keg Runner after his boom, Call to Arms Militia whose half minute is up, or the
+  // troops of a player who is out. Big or small, it is the softer puff.
+  for (const type of ['kegrunner', 'conscript', 'ogre']) {
+    const home = death(type, true);
+    assert.equal(home.name, 'poof_home', `${type} goes home with a happy little puff`);
+    assert.ok(home.volume < death(type, false).volume, 'played softer');
+    assert.equal(home.where, 'world');
+  }
+  assert.ok(SFX_NAMES.includes('poof_home'));
+  const home = pretendAudio().play('poof_home'), beaten = pretendAudio().play('poof');
+  assert.deepEqual(home.problems, []);
+  assert.ok(home.loudness < beaten.loudness * 0.7, `the recipe itself is softer: ${home.loudness.toFixed(2)} against ${beaten.loudness.toFixed(2)}`);
+  assert.ok(home.seconds <= beaten.seconds, 'and no longer');
+  // A whole army going home at once is a few puffs, not fifty.
+  const throttle = new Throttle();
+  let played = 0;
+  for (let i = 0; i < 50; i++) if (throttle.allow('poof_home', 3 + i * 0.001)) { throttle.started('poof_home', 3 + i * 0.001, home.seconds); played++; }
+  assert.ok(played <= 2, `${played} puffs for 50 units`);
+});
+
+test('zaps and dodges, which the rules send now, make their sounds', () => {
+  // Just as src/sim/specials.js sends them. A zap has no x and y, only where it jumps from and to.
+  const zap = soundsFor({ type: 'zap', fromX: 10, fromY: 20, toX: 90, toY: 40 });
+  const dodge = soundsFor({ type: 'dodge', unit: 7, x: 3, y: 4 });
+  assert.equal(zap.length, 1);
+  assert.equal(zap[0].name, 'zap');
+  assert.equal(dodge.length, 1);
+  assert.equal(dodge[0].name, 'dodge');
+  for (const s of [zap[0], dodge[0]]) {
+    assert.ok(SFX_NAMES.includes(s.name));
+    assert.equal(SFX_RULES[s.name].level, 0, 'chatter');
+    assert.deepEqual(pretendAudio().play(s.name).problems, []);
+  }
+  // A spark's chain jumps land as hits of kind 'spark'. The zap already said it, so they are quiet.
+  assert.deepEqual(soundsFor({ type: 'hit', x: 1, y: 1, kind: 'spark', target: 2, building: false, dmg: 5 }), []);
+});
+
+test('every sound effect builds a graph a browser would accept', () => {
+  for (const name of SFX_NAMES) {
+    const got = pretendAudio().play(name);
+    assert.deepEqual(got.problems, [], name);
+    assert.ok(Number.isFinite(got.seconds) && got.seconds > 0 && got.seconds < 3, `${name} says how long it rings: ${got.seconds}`);
   }
 });

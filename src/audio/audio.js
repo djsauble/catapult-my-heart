@@ -327,11 +327,13 @@ export class GameAudio {
     if (!this.ctx || !this.options.sfx || !events || !events.length) return;
     const look = lookups(game);
     for (const ev of events) {
+      // Most events say where they happened. A zap says where it went, so use that.
+      const x = typeof ev.x === 'number' ? ev.x : ev.toX, y = typeof ev.y === 'number' ? ev.y : ev.toY;
       for (const s of soundsFor(ev, look)) {
         let volume = s.volume;
         let pan = 0;
-        if (s.where !== 'ui' && audible && typeof ev.x === 'number' && typeof ev.y === 'number') {
-          const a = audible(ev.x, ev.y);
+        if (s.where !== 'ui' && audible && typeof x === 'number' && typeof y === 'number') {
+          const a = audible(x, y);
           const level = a === true ? 1 : typeof a === 'number' ? Math.max(0, Math.min(1, a)) : 0;
           if (level <= 0) {
             if (s.where !== 'near') continue;

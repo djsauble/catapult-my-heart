@@ -982,7 +982,7 @@ function mudPit(ctx, p) {
 
 const barracksArt = {
   w: 120, h: 130,
-  draw(ctx, p) { rising(ctx, p, 100, 108, (c) => mudPit(c, p)); },
+  draw(ctx, p) { rising(ctx, p, 100, 108, (c) => mudPit(c, p), barracksArt); },
   live(ctx, p) {
     if ((p.built ?? 1) < 1) return;
     // The mud goes bloop.

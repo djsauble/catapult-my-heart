@@ -8,6 +8,7 @@
     "start": "node server.mjs",
     "test": "node --test",
     "balance": "node tools/balance.mjs",
-    "shot": "node tools/shot.mjs"
+    "shot": "node tools/shot.mjs",
+    "smoke": "node tools/smoke.mjs"
   }
 }

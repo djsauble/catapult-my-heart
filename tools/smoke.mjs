@@ -1,0 +1,389 @@
+// Walks the whole game in headless Chrome, the way a family would, and checks every step against
+// the game itself. It presses real keys, clicks a real mouse, and pushes fake gamepads.
+//
+//   npm run smoke
+//   node tools/smoke.mjs [--out shots] [--only title,keys,pad,four,three,cards,demos] [--speed 20]
+//
+// Each check prints one line, ok or FAIL. A screenshot of each step goes in --out (shots/ by
+// default, which git ignores). The exit code is 1 if any check failed or any page had an error.
+//
+// What it walks:
+//   title    the title page, with a game going on behind it; the keyboard goes from the maps to
+//            the seats, sits down, readies up, waits out the count of three, and plays
+//   keys     ?play=meadow&humans=1&rich=1: the keyboard builds a mine, recruits two into party B,
+//            marches them, sends everyone somewhere, uses the action, and pauses and carries on
+//   pad      ?play=meadow&humans=2: a gamepad does all that as human 2, then wanders off
+//   four     ?play=volcano&humans=4: four windows, and each one follows its own player
+//   three    ?play=snow&humans=3: three windows and the whole map in the spare quarter
+//   cards    &round=2: the upgrade cards, and picking one starts the round
+//   demos    ?demo=<map>&speed=20 on all four maps, to the ending, and then play again
+import { mkdir } from 'node:fs/promises';
+import { resolve, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openPage } from './browser.mjs';
+
+const args = process.argv.slice(2);
+const opt = (name, fallback) => {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback;
+};
+// shots/ in the repo by default, wherever this is run from. Git ignores it.
+const OUT = resolve(opt('out', fileURLToPath(new URL('../shots', import.meta.url))));
+const ONLY = opt('only', '').split(',').map((s) => s.trim()).filter(Boolean);
+const SPEED = Number(opt('speed', 20)) || 20;
+await mkdir(OUT, { recursive: true });
+
+let failed = 0, passed = 0;
+function check(ok, what) {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
+  if (ok) passed++; else failed++;
+  return ok;
+}
+
+// ---- a page with the game in it, and fake gamepads ------------------------------------------------
+
+const BTN = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, back: 8, start: 9, l3: 10, r3: 11, up: 12, down: 13, left: 14, right: 15 };
+const padScript = (n) => `
+  window.__pads = Array.from({ length: ${n} }, (_, i) => ({ connected: true, index: i, id: 'fake pad ' + i, mapping: 'standard',
+    axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }));
+  navigator.getGamepads = () => window.__pads;`;
+
+async function openGame(path, { width = 1600, height = 900, pads = 0 } = {}) {
+  const page = await openPage({ width, height });
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: padScript(pads) });
+  await page.goto(path, { wait: 300 });
+  const g = {
+    page,
+    ev: (js) => page.eval(`(() => { ${js} })()`),
+    // Waits until the game has drawn n more frames, so a press is always seen, however busy the machine.
+    async frames(n = 2) {
+      const at = await page.eval('window.app ? app.frames : 0');
+      for (let i = 0; i < 400; i++) {
+        await page.wait(10);
+        if ((await page.eval('window.app ? app.frames : 0')) >= at + n) return;
+      }
+    },
+    async until(js, ms = 5000) {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        if (await g.ev(js)) return true;
+        await page.wait(50);
+      }
+      return false;
+    },
+    async key(code) { await page.key(code, 'down'); await g.frames(2); await page.key(code, 'up'); await g.frames(2); },
+    async click(x, y, button = 'left') { await page.mouse(x, y, 'move'); await g.frames(2); await page.mouse(x, y, 'down', button); await g.frames(2); await page.mouse(x, y, 'up', button); await g.frames(2); },
+    async move(x, y) { await page.mouse(x, y, 'move'); await g.frames(3); },
+    async pad(i, name) {
+      await g.ev(`const b = window.__pads[${i}].buttons[${BTN[name]}]; b.pressed = true; b.value = 1;`);
+      await g.frames(2);
+      await g.ev(`const b = window.__pads[${i}].buttons[${BTN[name]}]; b.pressed = false; b.value = 0;`);
+      await g.frames(2);
+    },
+    async stick(i, axes, ms) {
+      await g.ev(`window.__pads[${i}].axes = ${JSON.stringify(axes)};`);
+      await page.wait(ms);
+      await g.ev(`window.__pads[${i}].axes = [0, 0, 0, 0];`);
+      await g.frames(2);
+    },
+    // Where a world point is on the page, in a window.
+    screenOf: (v, x, y) => g.ev(`const v = app.views[${v}]; return { x: v.rect.x + v.rect.w / 2 + (${x} - v.cam.x) * v.cam.zoom, y: v.rect.y + v.rect.h / 2 + (${y} - v.cam.y) * v.cam.zoom };`),
+    // Steers a gamepad's cursor onto a world point with the right stick. done(js) says when it is there.
+    async steer(i, v, x, y, done) {
+      for (let tries = 0; tries < 50; tries++) {
+        if (await g.ev(done)) return true;
+        const at = await g.ev(`const c = app.views[${v}].cursor, z = app.views[${v}].cam.zoom; return { x: c.x, y: c.y, z };`);
+        const dx = (x - at.x) * at.z, dy = (y - at.y) * at.z, d = Math.hypot(dx, dy) || 1;
+        const push = Math.min(1, d / 260 + 0.28);
+        await g.stick(i, [0, 0, (dx / d) * push, (dy / d) * push], Math.max(25, Math.min(220, d * 0.6)));
+      }
+      return g.ev(done);
+    },
+    shot: (name) => page.screenshot(join(OUT, `${name}.png`)),
+  };
+  return g;
+}
+
+async function section(name, fn) {
+  if (ONLY.length && !ONLY.includes(name)) return;
+  console.log(`\n-- ${name}`);
+  let g = null;
+  try {
+    g = await fn((...a) => openGame(...a).then((x) => { g = x; return x; }));
+  } catch (err) {
+    check(false, `${name} ran to the end (${String(err && err.message || err).split('\n')[0]})`);
+  } finally {
+    if (g) {
+      check(g.page.errors.length === 0, `${name}: no page errors${g.page.errors.length ? `:\n     ${g.page.errors.slice(0, 8).join('\n     ')}` : ''}`);
+      const probs = await g.ev('return app.renderer.problems.join(" | ")').catch(() => '');
+      check(!probs, `${name}: the renderer skipped no layers${probs ? ` (${probs})` : ''}`);
+      await g.page.close();
+    }
+  }
+}
+
+// ---- the title page -------------------------------------------------------------------------------
+
+await section('title', async (open) => {
+  const g = await open('/index.html?mute=1');
+  await g.until('return window.app && app.frames > 20');
+  check(await g.ev('return app.state') === 'title', 'the page opens on the title page');
+  check(await g.ev('return app.lobby.visible && app.lobby.step === "where"'), 'the lobby shows the maps');
+  const t0 = await g.ev('return app.game.time');
+  await g.page.wait(800);
+  const t1 = await g.ev('return app.game.time');
+  check(t1 > t0 && t0 > 60, `a bots-only game is running behind it (${t0.toFixed(1)} s, then ${t1.toFixed(1)} s)`);
+  check(await g.ev('return app.game.players.every((p) => p.kind === "bot") && app.views.length === 1 && app.views[0].player === null'), 'its window is a spectator\'s');
+  await g.shot('01-title');
+  await g.key('ArrowRight');
+  check(await g.ev('return app.lobby.mapInFocus') === 'desert', 'the right arrow looks at the next map');
+  check(await g.until('return app.game.map.id === "desert"'), 'and the game behind the page moves to it');
+  await g.key('ArrowLeft');
+  await g.key('Enter');
+  check(await g.ev('return app.lobby.step') === 'who', 'Enter chooses the map and goes to the seats');
+  await g.key('Space');
+  check(await g.ev('return app.lobby.state().seats.some((s) => s.device === "kbm")'), 'Space takes a seat');
+  await g.shot('02-who');
+  await g.key('Space');
+  check(await g.ev('return app.lobby.state().seats.find((s) => s.device === "kbm").ready'), 'Space again is ready');
+  check(await g.until('return app.lobby.state().count !== null', 2000), 'the count of three starts');
+  await g.page.wait(300);
+  await g.shot('03-counting');
+  check(await g.until('return app.state === "play"', 6000), 'the count ends in a game');
+  check(await g.ev('return app.controllers.length === 1 && app.controllers[0].view.device === "kbm" && app.game.map.id === "meadow"'), 'the keyboard plays on Buttercup Crossing');
+  check(await g.ev('return app.game.players.filter((p) => p.kind === "human").length === 1'), 'one human, and bots in the other seats');
+  await g.page.wait(500);
+  await g.shot('04-playing');
+  await g.key('Escape');
+  check(await g.ev('return app.state') === 'paused', 'Esc pauses');
+  await g.key('Backspace');
+  await g.key('Space');
+  check(await g.until('return app.state === "title" && app.lobby.visible'), 'giving up goes back to the title page');
+  return g;
+});
+
+// ---- the keyboard and mouse ----------------------------------------------------------------------
+
+await section('keys', async (open) => {
+  const g = await open('/index.html?play=meadow&humans=1&rich=1&mute=1&factions=men,orcs,elves,dwarves&seed=3');
+  await g.until('return window.app && app.frames > 10');
+  check(await g.ev('return app.state === "play" && app.controllers.length === 1'), 'a play link skips the title page');
+  // A mine.
+  for (let i = 0; i < 12 && (await g.ev('const a = app.views[0].armed; return a ? a.key : null')) !== 'mine'; i++) await g.key('KeyE');
+  check(await g.ev('const a = app.views[0].armed; return !!a && a.key === "mine"'), 'E steps to the mine card');
+  const spot = await g.ev('const z = app.game.zones.find((z) => z.home === 0); const i = z.spots.find((i) => app.game.canBuild(0, i)); const s = app.game.spots[i]; return { i, x: s.x, y: s.y };');
+  let p = await g.screenOf(0, spot.x, spot.y);
+  await g.move(p.x, p.y - 6);
+  check(await g.ev('return app.views[0].hoverSpot') === spot.i, 'the mouse points at a spot in the home zone');
+  await g.shot('10-keys-mine-armed');
+  await g.click(p.x, p.y - 6);
+  check(await g.ev(`const b = app.game.buildingById(app.game.spots[${spot.i}].building); return !!b && b.kind === "mine" && b.owner === 0`), 'a click builds a mine there');
+  // Two units in party B.
+  await g.key('Backspace');
+  for (let i = 0; i < 14 && (await g.ev('const a = app.views[0].armed; return a ? a.key : null')) !== 'conscript'; i++) await g.key('KeyE');
+  check(await g.ev('const a = app.views[0].armed; return !!a && a.kind === "unit"'), 'E steps on to a unit card');
+  await g.key('Digit1');
+  await g.key('Digit1');
+  check(await g.ev('return app.game.players[0].parties[0].reserve.length') === 2, '1 twice puts two in party B');
+  await g.shot('11-keys-recruited');
+  // March.
+  await g.key('Backspace');
+  await g.key('Digit1');
+  check(await g.ev('const pk = app.views[0].picker; return !!pk && pk.kind === "party" && pk.party === 0'), '1 opens party B\'s road picker');
+  await g.key('KeyE');
+  const road = await g.ev('const pk = app.views[0].picker; return pk.routes[pk.index].id');
+  await g.shot('12-keys-picker');
+  await g.key('Digit1');
+  check(await g.ev(`const q = app.game.players[0].parties[0]; return q.state === "marching" && q.route === ${JSON.stringify(road)}`), '1 again marches them down the road shown');
+  // Everyone to a spot.
+  const keep = await g.ev('const k = app.game.buildingById(app.game.players[0].keep); return { x: k.x, y: k.y };');
+  p = await g.screenOf(0, keep.x + 260, keep.y - 280);
+  await g.click(p.x, p.y);
+  // Every party with somebody in it gets the order. Empty ones have nobody to tell.
+  const orders = await g.ev('return app.game.players[0].parties.filter((q) => q.reserve.length || q.count).map((q) => q.order)');
+  check(orders.length > 0 && orders.every((o) => o && Math.abs(o.x - (keep.x + 260)) < 30 && Math.abs(o.y - (keep.y - 280)) < 30), 'a click on the map sends everyone there');
+  check(await g.ev('return app.views[0].flags.length > 0'), 'and plants a flag');
+  await g.page.wait(600);
+  await g.shot('13-keys-ordered');
+  // The action.
+  await g.ev('app.game.players[0].action.cooldown = 0;');
+  p = await g.screenOf(0, keep.x + 120, keep.y - 160);
+  await g.move(p.x, p.y);
+  await g.key('Space');
+  check(await g.ev('const q = app.game.players[0]; return q.stats.actions === 1 && q.action.cooldown > 30'), 'Space uses Call to Arms');
+  check(await g.until('return app.game.units.some((u) => u.owner === 0 && u.life > 0)', 2000), 'and the Militia turn up');
+  await g.page.wait(400);
+  await g.shot('14-keys-action');
+  // Pause, and carry on.
+  await g.key('Escape');
+  check(await g.ev('return app.state === "paused" && app.overlays.active === "pause"'), 'Esc pauses');
+  const tp = await g.ev('return app.game.time');
+  await g.page.wait(500);
+  check(await g.ev('return app.game.time') === tp, 'the world stands still while paused');
+  await g.shot('15-keys-paused');
+  await g.key('Escape');
+  check(await g.ev('return app.state === "play" && !app.overlays.active'), 'Esc again carries on');
+  await g.page.wait(300);
+  check(await g.ev('return app.game.time') > tp, 'and the world moves again');
+  await g.key('Tab');
+  check(await g.ev('return app.state') === 'paused', 'Tab shows the controls on the pause card');
+  await g.key('Escape');
+  return g;
+});
+
+// ---- a gamepad, as human 2 ----------------------------------------------------------------------
+
+await section('pad', async (open) => {
+  const g = await open('/index.html?play=meadow&humans=2&rich=1&mute=1&factions=men,orcs,elves,dwarves&seed=3', { pads: 1 });
+  await g.until('return window.app && app.frames > 10');
+  check(await g.ev('return app.views.length === 2 && app.views[1].device === "pad0" && app.views[1].player === 1'), 'two windows, and the gamepad has the second');
+  for (let i = 0; i < 12 && (await g.ev('const a = app.views[1].armed; return a ? a.key : null')) !== 'mine'; i++) await g.pad(0, 'rb');
+  check(await g.ev('const a = app.views[1].armed; return !!a && a.key === "mine"'), 'RB steps to the mine card');
+  const spot = await g.ev(`const v = app.views[1]; const z = app.game.zones.find((z) => z.home === 1);
+    const list = z.spots.filter((i) => app.game.canBuild(1, i)).map((i) => app.game.spots[i]);
+    list.sort((a, b) => Math.hypot(a.x - v.cam.x, a.y - v.cam.y) - Math.hypot(b.x - v.cam.x, b.y - v.cam.y));
+    return { i: list[0].index, x: list[0].x, y: list[0].y };`);
+  check(await g.steer(0, 1, spot.x, spot.y, `return app.views[1].hoverSpot === ${spot.i}`), 'the right stick steers the cursor onto a spot');
+  await g.shot('20-pad-aim');
+  await g.pad(0, 'rt');
+  check(await g.ev(`const b = app.game.buildingById(app.game.spots[${spot.i}].building); return !!b && b.kind === "mine" && b.owner === 1`), 'RT builds a mine there');
+  await g.pad(0, 'lt');
+  for (let i = 0; i < 14 && (await g.ev('const a = app.views[1].armed; return a ? a.kind : null')) !== 'unit'; i++) await g.pad(0, 'rb');
+  await g.pad(0, 'b');
+  await g.pad(0, 'b');
+  check(await g.ev('return app.game.players[1].parties[0].reserve.length') === 2, 'B twice puts two in party B');
+  await g.pad(0, 'lt');
+  await g.pad(0, 'b');
+  check(await g.ev('const pk = app.views[1].picker; return !!pk && pk.party === 0'), 'B opens the road picker');
+  await g.shot('21-pad-picker');
+  await g.pad(0, 'b');
+  check(await g.ev('return app.game.players[1].parties[0].state') === 'marching', 'B again marches');
+  const keep = await g.ev('const k = app.game.buildingById(app.game.players[1].keep); return { x: k.x, y: k.y };');
+  const goal = { x: keep.x - 200, y: keep.y - 260 };
+  await g.steer(0, 1, goal.x, goal.y, `const c = app.views[1].cursor; return Math.hypot(c.x - ${goal.x}, c.y - ${goal.y}) < 40 && !app.views[1].hoverHud`);
+  const at = await g.ev('const c = app.views[1].cursor; return { x: c.x, y: c.y };');
+  await g.pad(0, 'rt');
+  const orders = await g.ev('return app.game.players[1].parties.filter((q) => q.reserve.length || q.count).map((q) => q.order)');
+  check(orders.length > 0 && orders.every((o) => o && Math.hypot(o.x - at.x, o.y - at.y) < 30), 'RT on the map sends everyone there');
+  await g.ev('app.game.players[1].action.cooldown = 0;');
+  await g.pad(0, 'a');
+  check(await g.ev('const q = app.game.players[1]; return q.stats.actions === 1 && q.action.cooldown > 30'), 'A uses the action (Frenzy)');
+  await g.page.wait(400);
+  await g.shot('22-pad-action');
+  await g.pad(0, 'start');
+  check(await g.ev('return app.state') === 'paused', 'Start pauses');
+  await g.shot('23-pad-paused');
+  await g.pad(0, 'start');
+  check(await g.ev('return app.state') === 'play', 'Start again carries on');
+  // The gamepad wanders off, and comes back.
+  await g.ev('window.__saved = window.__pads[0]; window.__pads = [];');
+  check(await g.until('return app.state === "paused"', 2000), 'a gamepad that goes missing pauses the game');
+  check(await g.ev('return /wandered off/.test(app.overlays.element.textContent)'), 'and the pause card says it wandered off');
+  await g.shot('24-pad-lost');
+  await g.ev('window.__pads = [window.__saved];');
+  await g.frames(3);
+  await g.pad(0, 'start');
+  check(await g.ev('return app.state') === 'play', 'back again, Start carries on');
+  return g;
+});
+
+// ---- four windows on the volcano -------------------------------------------------------------------
+
+await section('four', async (open) => {
+  const g = await open('/index.html?play=volcano&humans=4&mute=1&seed=5', { width: 1280, height: 720, pads: 3 });
+  await g.until('return window.app && app.frames > 10');
+  const views = await g.ev('return app.views.map((v) => ({ player: v.player, device: v.device, w: v.rect.w, h: v.rect.h }))');
+  check(views.length === 4 && new Set(views.map((v) => v.player)).size === 4, `four windows for four players (${views.map((v) => `${v.player}:${v.device}`).join(', ')})`);
+  check(views.every((v) => v.w >= 630 && v.h >= 350), `each window is about 640 x 360 (${views.map((v) => `${v.w}x${v.h}`).join(', ')})`);
+  check(await g.ev('return app.views.every((v) => { const p = app.game.players[v.player]; const k = app.game.buildingById(p.keep); return Math.hypot(v.cam.x - k.x, v.cam.y - k.y) < 500; })'), 'each window starts at its own keep');
+  for (let i = 0; i < 3; i++) {
+    const before = await g.ev('return app.views.map((v) => v.cam.x)');
+    await g.stick(i, [1, 0, 0, 0], 250);
+    const after = await g.ev('return app.views.map((v) => v.cam.x)');
+    const moved = after.map((x, k) => Math.abs(x - before[k]) > 30);
+    check(moved[i + 1] && moved.filter(Boolean).length === 1, `gamepad ${i + 1}'s stick moves only window ${i + 2}`);
+  }
+  const before = await g.ev('return app.views.map((v) => v.cam.x)');
+  await g.page.key('KeyD', 'down'); await g.page.wait(250); await g.page.key('KeyD', 'up'); await g.frames(2);
+  const after = await g.ev('return app.views.map((v) => v.cam.x)');
+  const moved = after.map((x, k) => Math.abs(x - before[k]) > 30);
+  check(moved[0] && moved.filter(Boolean).length === 1, 'the keyboard moves only window 1');
+  await g.page.wait(300);
+  await g.shot('30-four');
+  return g;
+});
+
+// ---- three windows and the overview -----------------------------------------------------------------
+
+await section('three', async (open) => {
+  const g = await open('/index.html?play=snow&humans=3&mute=1&seed=4&t=40', { pads: 2 });
+  await g.until('return window.app && app.frames > 10');
+  check(await g.ev('return app.views.length === 3 && app.views.every((v, i) => v.player === i)'), 'three windows for three players');
+  const ov = await g.ev('return app.match.overview');
+  check(!!ov && ov.w > 300 && ov.h > 200, `the spare quarter shows the whole map (${ov ? `${ov.x},${ov.y} ${ov.w}x${ov.h}` : 'none'})`);
+  await g.page.wait(300);
+  await g.shot('40-three');
+  return g;
+});
+
+// ---- the upgrade cards ----------------------------------------------------------------------------
+
+await section('cards', async (open) => {
+  const g = await open('/index.html?play=desert&humans=1&round=2&mute=1&seed=2&factions=elves,orcs');
+  await g.until('return window.app && app.frames > 10');
+  check(await g.ev('return app.game.phase === "intermission" && app.game.players[0].offers.length === 3'), 'round=2 opens on three upgrade cards');
+  await g.page.wait(300);
+  await g.shot('50-cards');
+  await g.key('ArrowRight');
+  check(await g.ev('return app.views[0].pickIndex') === 1, 'the right arrow lights the second card');
+  const want = await g.ev('return app.game.players[0].offers[1]');
+  await g.key('Tab');
+  check(await g.ev('return app.state') === 'paused', 'Back in the intermission pauses, and shows the controls');
+  await g.key('Escape');
+  await g.key('Enter');
+  check(await g.ev(`return app.game.players[0].upgrades[${JSON.stringify(want)}] === 1`), `Enter takes the lit card (${want})`);
+  check(await g.until('return app.game.phase === "fight" && app.game.round === 2', 3000), 'and round 2 starts');
+  await g.page.wait(300);
+  await g.shot('51-round2');
+  return g;
+});
+
+// ---- bots on their own, to the end, on every map ---------------------------------------------------
+
+if (!ONLY.length || ONLY.includes('demos')) {
+  console.log('\n-- demos (four at once; this takes a minute or two)');
+  const maps = ['meadow', 'desert', 'snow', 'volcano'];
+  const results = await Promise.all(maps.map(async (map, k) => {
+    const lines = [];
+    const note = (ok, what) => lines.push([ok, what]);
+    let g = null;
+    try {
+      g = await openGame(`/index.html?demo=${map}&speed=${SPEED}&mute=1&difficulty=normal&seed=${11 + k}`, { width: 960, height: 540 });
+      const started = Date.now();
+      const done = await g.until('return app.state === "ending"', 420000);
+      const end = await g.ev('const g = app.game; return { outcome: g.outcome, round: g.round, time: g.time, winners: g.players.filter((p) => p.team === g.winner).map((p) => p.faction) }');
+      note(done, `${map}: reached the ending in ${((Date.now() - started) / 1000).toFixed(0)} s. ${end.outcome ? end.outcome.kind : 'no outcome'}, ` +
+        `team ${end.outcome ? end.outcome.team : '-'} (${end.winners.join(', ') || 'nobody'}), round ${end.round}, ${(end.time / 60).toFixed(1)} minutes of fighting`);
+      await g.page.wait(400);
+      await g.shot(`6${k}-demo-${map}-ending`);
+      const seed = await g.ev('return app.config.seed');
+      await g.page.wait(900);   // the ending ignores buttons for a moment
+      await g.key('Enter');
+      const again = await g.until(`return app.state === "play" && app.config.seed !== ${seed} && app.game.phase !== "over"`, 3000);
+      note(again, `${map}: play again starts a new game with the same seats`);
+      await g.page.wait(500);
+      await g.shot(`6${k}-demo-${map}-again`);
+    } catch (err) {
+      note(false, `${map}: ${String(err && err.message || err).split('\n')[0]}`);
+    }
+    if (g) {
+      note(g.page.errors.length === 0, `${map}: no page errors${g.page.errors.length ? `:\n     ${g.page.errors.slice(0, 8).join('\n     ')}` : ''}`);
+      await g.page.close();
+    }
+    return lines;
+  }));
+  for (const lines of results) for (const [ok, what] of lines) check(ok, what);
+}
+
+console.log(`\n${passed} passed, ${failed} failed. Screenshots are in ${OUT}`);
+process.exit(failed ? 1 : 0);

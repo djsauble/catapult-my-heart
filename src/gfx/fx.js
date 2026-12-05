@@ -1,0 +1,932 @@
+// Effects: puffs, stars, planks, coins, confetti, fireworks, sparks, floating words, and speech
+// bubbles. The game says what happened (its events), and this file makes it look like a party.
+//
+//   import { createFx, sprite } from './gfx/fx.js';
+//   const fx = createFx({ seed: 7, theme: 'meadow' });
+//   fx.add(events, game)            // turn game events into effects
+//   fx.step(dt, game)               // move everything along. Also hammers, and fireworks at the end.
+//   fx.drawGround(ctx, rect, time)  // scorch marks and cracks. ctx in world units. Before units.
+//   fx.draw(ctx, rect, time)        // particles. ctx in world units. After units.
+//   fx.drawText(ctx, game, cam)     // floating words and speech bubbles, in CSS px. cam says where the world is.
+//   fx.say(unitId, text, seconds)   // a speech bubble over a unit
+//   fx.cheer(thing)                 // a firework (or confetti) over a winner's unit or building
+//   fx.shake(rect)                  // how hard a window over this world rect should shake right now (CSS px)
+//   fx.count                        // live particles
+//
+// sprite(key, w, h, ax, ay, draw) is the little picture cache the renderer shares. Pictures are
+// made the first time they are drawn, so this file imports cleanly in Node, where nothing is drawn.
+//
+// There is a cap on particles (CAP). They live in a ring, so when it is full the oldest one makes
+// room for the newest. Nobody notices a puff that was nearly gone anyway.
+
+import { OUTLINE, TAU, artFrame, paint, star, sparkle, rrect, ellipse, circle, blobPath, shade, alpha, line, limb, glow, rpoly, soft, clamp } from './draw.js';
+import { drawCurrency, unitTop } from './sprites.js';
+import { flungGoblin } from './art/orcs.js';
+import { PLAYER_COLORS } from '../sim/config.js';
+
+export const CAP = 600;
+const MAX_BUBBLES = 6;          // speech bubbles alive in the whole game
+const BUBBLES_PER_WINDOW = 3;   // and in one window
+const MAX_FLOATERS = 24;
+const MAX_DECALS = 24;
+const SERIF = 'Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif';
+
+// words.js may be mid-edit while others build, so it is fetched politely. Until it arrives (or if
+// it never does) a few plain words stand in.
+let WORDS = null;
+import('../words.js').then((m) => { WORDS = m; }).catch(() => { WORDS = null; });
+const SPARE = { death: ['Poof.'], dodge: ['Missed.'], captured: ['Ours.'], razed: ['Timber.'], built: ['Ta-da.'] };
+const SPARE_BARKS = { march: ['Off we go.'], fight: ['Oi.'], capture: ['Ours now.'], win: ['Hooray.'], couch: ['Nice couch.'], poof: ['Snack time.'] };
+const pickFrom = (list, n) => list[Math.floor(clamp(n, 0, 0.9999) * list.length)];
+function floatWord(kind, n) {
+  try { if (WORDS && WORDS.floater) { const s = WORDS.floater(kind, n); if (s) return s; } } catch { /* fall through */ }
+  return pickFrom(SPARE[kind] || ['Hm.'], n);
+}
+function barkLine(kind, faction, n) {
+  try { if (WORDS && WORDS.bark) { const s = WORDS.bark(kind, faction, n); if (s) return s; } } catch { /* fall through */ }
+  return pickFrom(SPARE_BARKS[kind] || ['Hm.'], n);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Little pictures, cached. Drawn at `res` pixels a unit, with the anchor (ax, ay) at the origin.
+// ---------------------------------------------------------------------------------------------------
+
+function makeCanvas(w, h) {
+  w = Math.max(1, Math.ceil(w)); h = Math.max(1, Math.ceil(h));
+  if (typeof document !== 'undefined' && document.createElement) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    return c;
+  }
+  if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
+  return null;
+}
+
+const SPRITES = new Map();
+const spriteWarned = new Set();
+
+// A cached picture: { img, w, h, ax, ay } in picture units, or null where there is no canvas.
+export function sprite(key, w, h, ax, ay, draw, res = 3) {
+  const had = SPRITES.get(key);
+  if (had !== undefined) return had;
+  const c = makeCanvas(w * res, h * res);
+  if (!c) { SPRITES.set(key, null); return null; }
+  const g = c.getContext('2d');
+  g.setTransform(res, 0, 0, res, ax * res, ay * res);
+  artFrame(g);
+  g.save();
+  try { draw(g); } catch (err) {
+    if (!spriteWarned.has(key)) { spriteWarned.add(key); if (typeof console !== 'undefined') console.warn('[fx] picture', key, err && err.message); }
+  }
+  g.restore();
+  const s = { img: c, w, h, ax, ay };
+  SPRITES.set(key, s);
+  return s;
+}
+
+// Draw a sprite centered on its anchor at x, y, k times its size.
+export function blit(ctx, s, x, y, k = 1) {
+  if (s) ctx.drawImage(s.img, x - s.ax * k, y - s.ay * k, s.w * k, s.h * k);
+}
+
+const colorOfPlayer = (id) => PLAYER_COLORS[((id | 0) % PLAYER_COLORS.length + PLAYER_COLORS.length) % PLAYER_COLORS.length] || PLAYER_COLORS[0];
+
+// The pictures. Each is small, drawn once, and blitted forever after.
+export const PICS = {
+  puff: (color) => sprite(`puff|${color}`, 30, 30, 15, 15, (g) => {
+    paint(g, (c) => blobPath(c, 0, 0, 11, 10, 7, 0.12, 3), color, { shade: shade(color, -0.12), light: false, sd: 3, lw: 1.6, line: shade(color, -0.35) });
+  }),
+  star: (color = '#ffd84a') => sprite(`star|${color}`, 18, 18, 9, 9, (g) => star(g, 0, 0, 7, color, { lw: 1.8 })),
+  sparkle: (color) => sprite(`sparkle|${color}`, 18, 18, 9, 9, (g) => { sparkle(g, 0, 0, 8, color); sparkle(g, 0, 0, 3.5, '#ffffff'); }),
+  streak: (color) => sprite(`streak|${color}`, 22, 10, 11, 5, (g) => {
+    line(g, [[-8, 0], [8, 0]], alpha(color, 0.35), 7, { raw: true });
+    line(g, [[-7, 0], [7, 0]], color, 3.4, { raw: true });
+    line(g, [[-2, 0], [7, 0]], '#ffffff', 1.3, { raw: true });
+  }),
+  plank: (color) => sprite(`plank|${color}`, 22, 10, 11, 5, (g) => {
+    rrect(g, -9, -3, 18, 6, 1.5, color, { lw: 1.6 });
+    line(g, [[-5, 0], [5, 0]], shade(color, -0.3), 1);
+  }),
+  shard: (color) => sprite(`shard|${color}`, 16, 16, 8, 8, (g) => rpoly(g, [[-5, -3], [1, -6], [6, -1], [3, 5], [-4, 4]], 1.2, color, { lw: 1.6 })),
+  leaf: (color = '#6fb64a') => sprite(`leaf|${color}`, 16, 12, 8, 6, (g) => {
+    soft(g, [[-7, 0], [-2, -5], [6, -2], [7, 0], [2, 4], [-3, 3]], color, { lw: 1.4 });
+    line(g, [[-6, 0], [6, -1]], shade(color, -0.35), 1);
+  }),
+  note: (color = '#7a4bd1') => sprite(`note|${color}`, 16, 20, 7, 12, (g) => {
+    limb(g, [[2.5, 4], [2.5, -9]], 1.6, color, { lw: 1.4 });
+    paint(g, (c) => { c.moveTo(2.5, -9); c.quadraticCurveTo(8, -7, 7, -2); c.quadraticCurveTo(6, -5, 2.5, -5); c.closePath(); }, color, { lw: 1.4, light: false });
+    ellipse(g, 0, 4.5, 3.4, 2.6, color, { rot: -0.4, lw: 1.6 });
+  }),
+  heart: (color = '#ff6f91') => sprite(`heart|${color}`, 16, 16, 8, 8, (g) => {
+    paint(g, (c) => { c.moveTo(0, 5); c.bezierCurveTo(-8, -1, -5, -8, 0, -4); c.bezierCurveTo(5, -8, 8, -1, 0, 5); c.closePath(); }, color, { lw: 1.6 });
+  }),
+  plus: (color = '#4fc35a') => sprite(`plus|${color}`, 16, 16, 8, 8, (g) => {
+    rpoly(g, [[-2, -6], [2, -6], [2, -2], [6, -2], [6, 2], [2, 2], [2, 6], [-2, 6], [-2, 2], [-6, 2], [-6, -2], [-2, -2]], 0.8, color, { lw: 1.6 });
+  }),
+  ember: (color = '#ff9a2a') => sprite(`ember|${color}`, 14, 14, 7, 7, (g) => { glow(g, 0, 0, 7, color, 0.9); circle(g, 0, 0, 1.8, '#fff2b0', { outline: false, shade: false, light: false }); }),
+  hammer: () => sprite('hammer', 22, 22, 11, 11, (g) => {
+    limb(g, [[-1, 8], [3, -4]], 2.6, '#b07a45');
+    rrect(g, -3, -9, 12, 6, 1.5, '#9aa3ad', { lw: 1.8 });
+  }),
+  sandwich: () => sprite('sandwich', 22, 18, 11, 9, (g) => {
+    rpoly(g, [[-8, 3], [8, 3], [6, 6], [-6, 6]], 1.5, '#e8c07a', { lw: 1.6 });
+    soft(g, [[-9, 1], [-4, 0], [0, 2], [4, 0], [9, 1], [9, 3], [-9, 3]], '#6fbf4a', { lw: 1.4, light: false });
+    rpoly(g, [[-8, -1], [8, -1], [8, 1], [-8, 1]], 0.5, '#e56b5d', { lw: 1.2, light: false, shade: false });
+    paint(g, (c) => { c.moveTo(-8, -1); c.quadraticCurveTo(-8, -7, 0, -7); c.quadraticCurveTo(8, -7, 8, -1); c.closePath(); }, '#f0cd8a', { lw: 1.6 });
+  }),
+  horn: () => sprite('horn', 34, 22, 6, 11, (g) => {
+    paint(g, (c) => { c.moveTo(-2, -2); c.lineTo(14, -4); c.quadraticCurveTo(22, -10, 26, -9); c.lineTo(26, 9); c.quadraticCurveTo(22, 10, 14, 4); c.lineTo(-2, 2); c.closePath(); }, '#f2c230', { lw: 1.8 });
+    ellipse(g, 26, 0, 2.5, 9, '#c9971c', { lw: 1.8 });
+    rrect(g, -5, -2.5, 5, 5, 1, '#c9971c', { lw: 1.6 });
+  }),
+  coin: () => sprite('coin', 16, 16, 8, 8, (g) => { circle(g, 0, 0, 6, '#f2c230', { lw: 1.8 }); circle(g, 0, 0, 3, '#ffe08a', { outline: false, light: false, shade: false }); }),
+  scorch: () => sprite('scorch', 64, 40, 32, 20, (g) => {
+    const gr = g.createRadialGradient(0, 0, 0, 0, 0, 30);
+    gr.addColorStop(0, 'rgba(30,22,18,0.55)');
+    gr.addColorStop(0.6, 'rgba(30,22,18,0.3)');
+    gr.addColorStop(1, 'rgba(30,22,18,0)');
+    g.fillStyle = gr;
+    g.scale(1, 0.6);
+    g.beginPath(); g.arc(0, 0, 30, 0, TAU); g.fill();
+  }, 2),
+  goblin: (color) => sprite(`goblin|${color.main}`, 30, 30, 15, 15, (g) => flungGoblin(g, color, 18, 0)),
+};
+
+// ---------------------------------------------------------------------------------------------------
+// A tiny seeded chance, so the same game makes the same mess.
+// ---------------------------------------------------------------------------------------------------
+
+function chance(seed) {
+  let s = (seed >>> 0) || 0x9e3779b9;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Particle kinds.
+const PUFF = 1, STAR = 2, SPARK = 3, PLANK = 4, COIN = 5, SPARKLE = 6, CONFETTI = 7, RING = 8, ZAP = 9,
+  LEAF = 10, NOTE = 11, EMBER = 12, ROCKET = 13, SHARD = 14, HAMMER = 15, HEART = 16, SNACK = 17, HORN = 18, PLUS = 19;
+
+const DUST = { meadow: '#e2cda0', desert: '#ecd39c', snow: '#ffffff', volcano: '#9a8a80' };
+const BLAST = {
+  keg: { shake: 7, ring: '#ffb03a' },
+  meteor: { shake: 14, ring: '#ff6a2a' },
+  quake: { shake: 11, ring: '#c9a070' },
+  burst: { shake: 0, ring: '#b78cff' },
+  cannon: { shake: 2.5, ring: '#e8e1d6' },
+  rock: { shake: 0, ring: '#e8e1d6' },
+};
+
+export function createFx({ seed = 1, theme = 'meadow' } = {}) {
+  const rnd = chance((seed * 2654435761) >>> 0);
+  const R = (lo, hi) => lo + (hi - lo) * rnd();
+  let dust = DUST[theme] || DUST.meadow;
+  let clock = 0;
+
+  // The ring of particles. A slot with life 0 is free.
+  const P = new Array(CAP);
+  for (let i = 0; i < CAP; i++) {
+    P[i] = { k: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, g: 0, bounce: 0, drag: 0, age: 0, life: 0, size: 1, grow: 0,
+      rot: 0, vr: 0, color: '#fff', color2: '#fff', alpha: 1, faction: null, pts: null, x2: 0, y2: 0, delay: 0 };
+  }
+  let next = 0, live = 0;
+
+  function spawn(k, x, y, life) {
+    const p = P[next];
+    next = (next + 1) % CAP;
+    p.k = k; p.x = x; p.y = y; p.z = 0; p.vx = 0; p.vy = 0; p.vz = 0; p.g = 0; p.bounce = 0.3; p.drag = 0;
+    p.age = 0; p.life = life; p.size = 1; p.grow = 0; p.rot = 0; p.vr = 0; p.color = '#ffffff'; p.color2 = '#ffffff'; p.alpha = 1;
+    p.faction = null; p.pts = null; p.delay = 0;
+    return p;
+  }
+
+  const decals = [];     // { kind: 'scorch' | 'crack', x, y, r, age, life, pts }
+  const floaters = [];   // { text, x, y, age, life, color, size, delay }
+  const bubbles = [];    // { unit, x, y, top, text, age, life, w, font }
+  const blasts = [];     // { x, y, power, age }
+  const pendingBarks = new Map();   // `${player}:${party}` -> clock time it expires
+  const hammerT = new Map();        // building id -> seconds until its next tap
+  let lastDeathWord = -9, lastDodgeWord = -9, lastFightBark = -9, lastWinBark = -9, fireworkT = 0;
+  let hitBudget = 0, healBudget = 0;
+
+  // ---- making things ------------------------------------------------------------------------------
+
+  function puff(x, y, size, color, o = {}) {
+    const p = spawn(PUFF, x + (o.dx || 0), y, o.life ?? R(0.5, 0.8));
+    p.z = o.z ?? 0; p.size = size; p.grow = o.grow ?? 0.9; p.color = color; p.alpha = o.alpha ?? 1;
+    p.vx = o.vx ?? R(-12, 12); p.vy = o.vy ?? R(-4, 4); p.vz = o.vz ?? R(8, 26); p.drag = o.drag ?? 1.5;
+    p.rot = R(0, TAU); p.vr = R(-1, 1);
+    p.delay = o.delay || 0;
+    return p;
+  }
+
+  function stars(x, y, n, o = {}) {
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * TAU + R(-0.4, 0.4);
+      const p = spawn(STAR, x, y, R(0.55, 0.8));
+      p.z = o.z ?? 18; p.size = o.size ?? R(0.55, 0.8); p.color = o.color || '#ffd84a';
+      p.vx = Math.cos(a) * R(50, 90); p.vy = Math.sin(a) * R(10, 25); p.vz = R(40, 80); p.drag = 2.5;
+      p.vr = R(-8, 8);
+    }
+  }
+
+  function debris(k, x, y, n, color, o = {}) {
+    for (let i = 0; i < n; i++) {
+      const a = R(0, TAU), sp = R(o.spMin ?? 40, o.spMax ?? 120);
+      const p = spawn(k, x + R(-6, 6), y + R(-4, 4), o.life ?? R(0.9, 1.4));
+      p.z = o.z ?? R(10, 30); p.vx = Math.cos(a) * sp; p.vy = Math.sin(a) * sp * 0.45;
+      p.vz = R(o.upMin ?? 140, o.upMax ?? 260); p.g = o.g ?? 620; p.bounce = 0.35; p.color = color;
+      p.size = o.size ?? R(0.8, 1.2); p.rot = R(0, TAU); p.vr = R(-12, 12);
+      if (o.faction) p.faction = o.faction;
+    }
+  }
+
+  function sparks(x, y, n, color, o = {}) {
+    for (let i = 0; i < n; i++) {
+      const a = R(0, TAU), sp = R(o.spMin ?? 60, o.spMax ?? 160);
+      const p = spawn(SPARK, x, y, o.life ?? R(0.18, 0.32));
+      p.z = o.z ?? 16; p.vx = Math.cos(a) * sp; p.vy = 0; p.vz = Math.sin(a) * sp; p.drag = 4;
+      p.rot = Math.atan2(-p.vz, p.vx); p.color = color; p.size = o.size ?? R(0.6, 1);
+    }
+  }
+
+  function twinkles(k, x, y, n, color, o = {}) {
+    for (let i = 0; i < n; i++) {
+      const p = spawn(k, x + R(-(o.spread ?? 12), o.spread ?? 12), y + R(-4, 4), o.life ?? R(0.6, 1));
+      p.z = (o.z ?? 16) + R(-6, 6); p.vz = o.vz ?? R(14, 34); p.vx = R(-10, 10); p.drag = 1;
+      p.color = color; p.size = o.size ?? R(0.6, 1); p.rot = o.spin ? R(-0.5, 0.5) : 0; p.vr = o.spin ? R(-3, 3) : 0;
+      p.delay = o.delay ? R(0, o.delay) : 0;
+    }
+  }
+
+  function ring(x, y, r, color, o = {}) {
+    const p = spawn(RING, x, y, o.life ?? 0.45);
+    p.size = r; p.color = color; p.alpha = o.alpha ?? 0.9; p.delay = o.delay || 0; p.grow = o.width ?? 7;
+    return p;
+  }
+
+  function confetti(x, y, n, colors, o = {}) {
+    for (let i = 0; i < n; i++) {
+      const a = R(0, TAU), d = Math.sqrt(rnd()) * (o.r ?? 30);
+      const p = spawn(CONFETTI, x + Math.cos(a) * d, y + Math.sin(a) * d * 0.6, R(1.4, 2.4));
+      p.z = R(o.zMin ?? 30, o.zMax ?? 80); p.vz = R(60, 160); p.g = 260; p.bounce = 0;
+      p.vx = R(-40, 40); p.vy = R(-12, 12); p.drag = 1.6; p.rot = R(0, TAU); p.vr = R(4, 12) * (rnd() < 0.5 ? -1 : 1);
+      p.color = colors[i % colors.length]; p.size = R(0.8, 1.3);
+    }
+  }
+
+  function zap(x1, y1, x2, y2) {
+    const p = spawn(ZAP, x1, y1, 0.22);
+    p.x2 = x2; p.y2 = y2;
+    const n = 7, pts = [];
+    const nx = -(y2 - y1), ny = x2 - x1, l = Math.hypot(nx, ny) || 1;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, j = i === 0 || i === n ? 0 : R(-1, 1) * Math.min(14, l * 0.12);
+      pts.push(x1 + (x2 - x1) * t + (nx / l) * j, y1 + (y2 - y1) * t + (ny / l) * j);
+    }
+    p.pts = pts;
+    p.color = '#b78cff';
+  }
+
+  function word(text, x, y, color = '#faf9f6', o = {}) {
+    if (!text) return;
+    if (floaters.length >= MAX_FLOATERS) floaters.shift();
+    floaters.push({ text, x, y, age: 0, life: o.life ?? 1.4, color, size: o.size ?? 15, delay: o.delay || 0, rise: o.rise ?? 34 });
+  }
+
+  function say(unitId, text, seconds = 2.4) {
+    if (!text || unitId === null || unitId === undefined) return;
+    for (let i = 0; i < bubbles.length; i++) if (bubbles[i].unit === unitId) { bubbles.splice(i, 1); break; }
+    if (bubbles.length >= MAX_BUBBLES) bubbles.shift();
+    bubbles.push({ unit: unitId, x: NaN, y: NaN, top: -60, text: String(text), age: 0, life: Math.max(0.5, seconds || 2.4), w: 0, font: '' });
+  }
+
+  function decal(kind, x, y, r, life) {
+    if (decals.length >= MAX_DECALS) decals.shift();
+    const d = { kind, x, y, r, age: 0, life, pts: null };
+    if (kind === 'crack') {
+      const arms = [];
+      const n = 7;
+      for (let i = 0; i < n; i++) {
+        const a0 = (i / n) * TAU + R(-0.3, 0.3);
+        const pts = [x, y];
+        let px = x, py = y, a = a0;
+        const steps = 4 + Math.floor(R(0, 3));
+        for (let s = 0; s < steps; s++) {
+          a += R(-0.5, 0.5);
+          const len = (r / steps) * R(0.8, 1.15);
+          px += Math.cos(a) * len; py += Math.sin(a) * len * 0.62;
+          pts.push(px, py);
+        }
+        arms.push(pts);
+      }
+      d.pts = arms;
+    }
+    decals.push(d);
+  }
+
+  function blast(x, y, power) {
+    if (!(power > 0)) return;
+    if (blasts.length >= 16) blasts.shift();
+    blasts.push({ x, y, power, age: 0 });
+  }
+
+  function poof(x, y, big = false) {
+    const n = big ? 7 : 5;
+    for (let i = 0; i < n; i++) puff(x + R(-10, 10), y + R(-3, 3), R(big ? 11 : 8, big ? 16 : 13), '#ffffff', { z: R(8, 26), vz: R(10, 30), life: R(0.5, 0.8) });
+    stars(x, y, big ? 4 : 3);
+  }
+
+  // ---- events ---------------------------------------------------------------------------------------
+
+  function unitOf(game, id) { return game && game.unitById ? game.unitById(id) : null; }
+
+  function onEvent(e, game) {
+    const x = Number.isFinite(e.x) ? e.x : 0, y = Number.isFinite(e.y) ? e.y : 0;
+    switch (e.type) {
+      case 'spawn':
+        puff(x, y, R(6, 9), dust, { z: 2, vz: R(4, 10), life: 0.45 });
+        if (pendingBarks.size && game) {
+          const u = unitOf(game, e.unit);
+          if (u && u.party !== null) {
+            const key = `${u.owner}:${u.party}`;
+            const until = pendingBarks.get(key);
+            if (until !== undefined) {
+              pendingBarks.delete(key);
+              if (until >= clock) say(u.id, barkLine('march', u.faction, rnd()), 2.4);
+            }
+          }
+        }
+        break;
+      case 'attack':
+        if (e.kind === 'melee' && e.unit !== undefined && clock - lastFightBark > 3.5 && rnd() < 0.03) {
+          const u = unitOf(game, e.unit);
+          if (u) { lastFightBark = clock; say(u.id, barkLine('fight', u.faction, rnd()), 1.8); }
+        }
+        if (e.building !== undefined && e.kind === 'cannonball') puff(x + R(-8, 8), y, 10, '#d9d4cc', { z: 62, vz: 20, life: 0.7 });
+        break;
+      case 'hit': {
+        if (hitBudget < 1) break;
+        hitBudget -= 1;
+        const z = e.building ? 34 : 18;
+        switch (e.kind) {
+          case 'melee': sparks(x, y, 2, '#fff6cc', { z }); if (rnd() < 0.5) stars(x, y, 1, { z, size: 0.45 }); break;
+          case 'arrow': case 'bolt': sparks(x, y, 2, '#ffffff', { z, spMax: 110 }); break;
+          case 'rock': case 'acorn': case 'log': case 'pod': case 'cannonball':
+            puff(x, y, R(6, 9), dust, { z: z - 6, life: 0.45 }); if (rnd() < 0.5) stars(x, y, 1, { z, size: 0.45 }); break;
+          case 'goblin': stars(x, y, 2, { z, size: 0.55 }); break;
+          case 'fire': case 'burn': twinkles(EMBER, x, y, e.kind === 'burn' ? 1 : 3, '#ff9a2a', { z, vz: R(30, 50), life: 0.6 }); break;
+          case 'ice': twinkles(SPARKLE, x, y, 3, '#bfe9ff', { z, life: 0.5 }); break;
+          case 'spark': twinkles(SPARKLE, x, y, 2, '#c9a8ff', { z, life: 0.4 }); break;
+          case 'note': twinkles(NOTE, x, y, 1, '#7a4bd1', { z: z + 6, vz: 30, life: 0.9, spin: true }); break;
+          case 'stink': puff(x, y, 9, '#b5d36a', { z, life: 0.6, alpha: 0.8 }); break;
+          case 'tangle': twinkles(LEAF, x, y, 1, '#6fb64a', { z: 8, life: 0.7, spin: true }); break;
+          case 'bees': if (rnd() < 0.25) twinkles(SPARKLE, x, y, 1, '#ffd84a', { z, life: 0.3, size: 0.5 }); break;
+          case 'quake': case 'meteor': case 'keg': case 'burst': break;   // their booms carry it
+          default: sparks(x, y, 1, '#ffffff', { z });
+        }
+        break;
+      }
+      case 'dodge':
+        sparks(x, y, 2, '#ffffff', { z: 20, spMin: 80 });
+        if (clock - lastDodgeWord > 1.5 && rnd() < 0.5) { lastDodgeWord = clock; word(floatWord('dodge', rnd()), x, y - 40, '#faf9f6', { size: 13 }); }
+        break;
+      case 'death': {
+        poof(x, y, false);
+        if (!e.retired && rnd() < 0.16) {
+          const p = spawn(SNACK, x, y, 1.3);
+          p.z = 26; p.vz = 46; p.drag = 0.6; p.vr = R(-2, 2); p.size = 0.8;
+        }
+        if (clock - lastDeathWord > 0.9 && rnd() < 0.3) { lastDeathWord = clock; word(floatWord('death', rnd()), x, y - 44, '#faf9f6', { size: 13 }); }
+        break;
+      }
+      case 'build':
+        puff(x, y, 14, dust, { z: 4 });
+        break;
+      case 'built': {
+        const c = colorOfPlayer(e.owner);
+        confetti(x, y, 18, [c.main, c.light, '#ffffff', '#ffd84a'], { r: 30, zMin: 50, zMax: 90 });
+        twinkles(SPARKLE, x, y, 5, '#fffbe0', { z: 40, spread: 30, life: 0.9 });
+        word(floatWord('built', rnd()), x, y - 110, '#ffe08a', { size: 16 });
+        hammerT.delete(e.building);
+        break;
+      }
+      case 'razed': {
+        const keep = e.kind === 'keep';
+        const n = keep ? 14 : 8;
+        for (let i = 0; i < n; i++) puff(x + R(-40, 40), y + R(-12, 12), R(14, keep ? 30 : 22), dust, { z: R(4, 40), vz: R(10, 40), life: R(0.8, 1.4), vx: R(-40, 40) });
+        debris(PLANK, x, y, keep ? 12 : 7, '#b07a45', { z: R(20, 50) });
+        debris(SHARD, x, y, keep ? 8 : 4, '#a8a29a', { z: R(10, 40) });
+        stars(x, y, keep ? 5 : 3, { z: 40 });
+        word(floatWord('razed', rnd()), x, y - (keep ? 170 : 100), '#faf9f6', { size: keep ? 22 : 16, life: 1.8 });
+        if (keep) blast(x, y, 12);
+        hammerT.delete(e.building);
+        break;
+      }
+      case 'bounty': {
+        const p0 = game && game.players ? game.players[e.player] : null;
+        const faction = p0 ? p0.faction : null;
+        debris(COIN, x, y, 5, '#f2c230', { z: 30, upMin: 160, upMax: 240, spMin: 20, spMax: 70, life: 1.4, size: 1, faction });
+        word(`+${Math.round(e.amount || 0)}`, x, y - 70, '#ffd84a', { size: 16, delay: 0.35 });
+        break;
+      }
+      case 'captured': {
+        const zone = game && game.zones ? game.zones[e.zone] : null;
+        const r = zone ? zone.r : 200;
+        const c = colorOfPlayer(e.player);
+        confetti(x, y, 44, [c.main, c.light, c.dark, '#ffffff'], { r: r * 0.85, zMin: 60, zMax: 120 });
+        word(floatWord('captured', rnd()), x, y - 30, c.light, { size: 20, life: 1.8 });
+        // Somebody of theirs in the zone says so.
+        if (game && game.units) {
+          let best = null, bd = Infinity;
+          for (const u of game.units) {
+            if (u.dead || u.owner !== e.player) continue;
+            const d = Math.hypot(u.x - x, u.y - y);
+            if (d < bd && d < r) { bd = d; best = u; }
+          }
+          if (best) say(best.id, barkLine('capture', best.faction, rnd()), 2.4);
+        }
+        break;
+      }
+      case 'march': {
+        const h = spawn(HORN, x, y, 1.3);
+        h.z = 46; h.vz = 6; h.size = 1;
+        for (let i = 0; i < 3; i++) puff(x + 22, y, R(7, 10), '#ffffff', { z: 48, vx: R(30, 60), vz: R(4, 16), life: 0.7, delay: i * 0.12 });
+        twinkles(NOTE, x + 20, y, 3, '#7a4bd1', { z: 54, vz: 34, life: 1.1, spin: true, spread: 14, delay: 0.5 });
+        pendingBarks.set(`${e.player}:${e.party}`, clock + 4);
+        break;
+      }
+      case 'action': {
+        if (e.id === 'tangle') twinkles(LEAF, x, y, 10, '#6fb64a', { z: 10, vz: 50, spread: 60, life: 1, spin: true });
+        else if (e.id === 'frenzy' && game && game.units) {
+          let n = 0;
+          for (const u of game.units) {
+            if (u.dead || u.owner !== e.player) continue;
+            puff(u.x, u.y, 7, '#ff7a5a', { z: 44, vz: 30, life: 0.6, alpha: 0.85 });
+            if (++n >= 40) break;
+          }
+        } else if (e.id === 'call') ring(x, y, 70, '#faf9f6', { life: 0.5, width: 4, alpha: 0.7 });
+        break;
+      }
+      case 'boom': {
+        const kind = BLAST[e.kind] ? e.kind : 'rock';
+        const B = BLAST[kind];
+        const r = Number.isFinite(e.r) && e.r > 0 ? e.r : 60;
+        blast(x, y, B.shake);
+        if (kind === 'rock') {
+          for (let i = 0; i < 4; i++) puff(x + R(-14, 14), y + R(-6, 6), R(8, 13), dust, { z: 4, vz: R(10, 30) });
+          debris(SHARD, x, y, 2, '#a8a29a', { upMin: 100, upMax: 180, spMax: 80 });
+          break;
+        }
+        ring(x, y, r, B.ring, { life: kind === 'meteor' ? 0.55 : 0.4, width: kind === 'meteor' ? 12 : 8 });
+        if (kind === 'keg') {
+          puff(x, y, 26, '#fff2b0', { z: 20, life: 0.25, grow: 0.6, vz: 0 });
+          for (let i = 0; i < 8; i++) puff(x + R(-30, 30), y + R(-12, 12), R(12, 18), '#8b827a', { z: R(10, 40), vz: R(20, 50), life: R(0.8, 1.2) });
+          debris(PLANK, x, y, 6, '#b07a45', {});
+          sparks(x, y, 6, '#ffd84a', { z: 20 });
+          decal('scorch', x, y, r * 0.8, 6);
+        } else if (kind === 'meteor') {
+          puff(x, y, 34, '#fff2b0', { z: 20, life: 0.3, grow: 0.8, vz: 0 });
+          for (let i = 0; i < 10; i++) puff(x + R(-r * 0.6, r * 0.6), y + R(-r * 0.3, r * 0.3), R(14, 22), rnd() < 0.5 ? '#ff8a3a' : '#ffc94a', { z: R(4, 30), vz: R(20, 60), life: R(0.5, 0.9) });
+          for (let i = 0; i < 8; i++) puff(x + R(-r * 0.5, r * 0.5), y + R(-r * 0.25, r * 0.25), R(16, 24), '#6b625c', { z: R(20, 60), vz: R(20, 50), life: R(1, 1.6), delay: 0.15 });
+          debris(SHARD, x, y, 10, '#4a3f3b', { spMax: 200 });
+          twinkles(EMBER, x, y, 10, '#ff9a2a', { spread: r * 0.6, z: 20, vz: 60, life: 1 });
+          decal('scorch', x, y, r, 8);
+        } else if (kind === 'quake') {
+          for (let i = 0; i < 12; i++) {
+            const a = (i / 12) * TAU;
+            puff(x + Math.cos(a) * r * 0.85, y + Math.sin(a) * r * 0.5, R(13, 19), dust, { z: 4, vx: Math.cos(a) * 30, vy: Math.sin(a) * 12, life: R(0.8, 1.2) });
+          }
+          debris(SHARD, x, y, 8, '#9b8c7c', { spMax: 160 });
+          decal('crack', x, y, r * 0.9, 4);
+        } else if (kind === 'burst') {
+          twinkles(SPARKLE, x, y, 5, '#d2b3ff', { spread: r * 0.5, z: 14, life: 0.5 });
+          twinkles(EMBER, x, y, 3, '#ff9a2a', { spread: r * 0.4, z: 14, life: 0.5 });
+        } else if (kind === 'cannon') {
+          for (let i = 0; i < 5; i++) puff(x + R(-20, 20), y + R(-8, 8), R(11, 16), '#cfc8bf', { z: R(4, 24), vz: R(14, 36) });
+          debris(SHARD, x, y, 3, '#8f8a84', {});
+          decal('scorch', x, y, r * 0.5, 4);
+        }
+        break;
+      }
+      case 'zap': {
+        const ok = Number.isFinite(e.fromX) && Number.isFinite(e.toX);
+        if (!ok) break;
+        zap(e.fromX, e.fromY - 22, e.toX, e.toY - 18);
+        twinkles(SPARKLE, e.toX, e.toY, 1, '#e5d4ff', { z: 18, life: 0.3 });
+        break;
+      }
+      case 'heal':
+        if (healBudget < 1) break;
+        healBudget -= 1;
+        twinkles(rnd() < 0.35 ? HEART : PLUS, x, y, 1, rnd() < 0.35 ? '#ff6f91' : '#4fc35a', { z: 22, vz: 26, life: 0.9, size: 0.7 });
+        twinkles(SPARKLE, x, y, 1, '#c8ffb0', { z: 16, life: 0.6, size: 0.6 });
+        break;
+      case 'exiled': {
+        if (!game || !game.units) break;
+        for (const u of game.units) {
+          if (!u.dead && u.owner === e.player) { say(u.id, barkLine('couch', u.faction, rnd()), 2.6); break; }
+        }
+        break;
+      }
+      case 'over': {
+        fireworkT = 0;
+        if (!game || !game.units) break;
+        let n = 0;
+        for (const u of game.units) {
+          if (u.dead || (e.winner !== null && u.team !== e.winner)) continue;
+          if (rnd() < 0.2) { say(u.id, barkLine('win', u.faction, rnd()), 3); if (++n >= 3) break; }
+        }
+        lastWinBark = clock;
+        break;
+      }
+      default: break;
+    }
+  }
+
+  // ---- moving things along ------------------------------------------------------------------------
+
+  // A rocket goes off: a flash, a ring of streaks, and a crackle of twinkles a moment later.
+  function burst(p) {
+    const color = p.color, color2 = p.color2 || '#ffffff';
+    const flash = spawn(EMBER, p.x, p.y, 0.25);
+    flash.z = p.z; flash.color = '#fff2b0'; flash.size = 7;
+    const n = 34, big = R(170, 250);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * TAU + R(-0.08, 0.08), sp = big * R(0.85, 1.05);
+      const s = spawn(SPARK, p.x, p.y, R(0.9, 1.3));
+      s.z = p.z; s.vx = Math.cos(a) * sp; s.vz = Math.sin(a) * sp; s.g = 70; s.drag = 1.6; s.bounce = 0;
+      s.color = i % 2 ? color : color2; s.size = 1.6; s.rot = a;
+    }
+    for (let i = 0; i < 14; i++) {
+      const a = R(0, TAU), d = R(30, 90);
+      const s = spawn(SPARKLE, p.x + Math.cos(a) * d, p.y, R(0.4, 0.7));
+      s.z = p.z + Math.sin(a) * d; s.vz = -20; s.color = i % 2 ? '#ffffff' : color; s.size = R(0.7, 1.1);
+      s.delay = R(0.35, 0.7);
+    }
+  }
+
+  // Fireworks (or, for somebody cheering, now and then a shower of confetti) over a winner's thing.
+  function launch(at) {
+    if (!at || !Number.isFinite(at.x)) return;
+    const c = colorOfPlayer(at.owner);
+    if (at.type !== undefined && rnd() < 0.3) {
+      confetti(at.x, at.y, 26, [c.main, c.light, '#ffffff', '#ffd84a'], { r: 60, zMin: 90, zMax: 150 });
+      return;
+    }
+    const p = spawn(ROCKET, at.x + R(-120, 120), at.y + R(-40, 40), R(0.75, 1.05));
+    p.vz = R(250, 320); p.z = 10;
+    p.color = rnd() < 0.7 ? c.main : ['#ffd84a', c.light][Math.floor(rnd() * 2)];
+    p.color2 = rnd() < 0.5 ? '#ffffff' : ['#ffd84a', c.light, '#ff7ab8', '#8eeae1'][Math.floor(rnd() * 4)];
+  }
+
+  function celebrate(game, dt) {
+    if (!game || game.phase !== 'over') return;
+    fireworkT -= dt;
+    if (fireworkT > 0) return;
+    fireworkT = R(0.12, 0.28);
+    // Over a winner's keep, or over a cheering winner. A draw gets fireworks for everybody.
+    const places = [];
+    for (const b of game.buildings) if (!b.dead && b.kind === 'keep' && (game.winner === null || b.team === game.winner)) places.push(b);
+    let n = 0;
+    for (const u of game.units) {
+      if (u.dead || !u.cheering || (game.winner !== null && u.team !== game.winner)) continue;
+      if (rnd() < 0.25) { places.push(u); if (++n > 12) break; }
+    }
+    if (!places.length) return;
+    launch(places[Math.floor(rnd() * places.length)]);
+    if (clock - lastWinBark > 4) {
+      lastWinBark = clock;
+      const cheering = game.units.filter((u) => !u.dead && u.cheering);
+      if (cheering.length) { const u = cheering[Math.floor(rnd() * cheering.length)]; say(u.id, barkLine('win', u.faction, rnd()), 2.6); }
+    }
+  }
+
+  function hammers(game, dt) {
+    if (!game || !game.buildings || game.phase === 'over') return;
+    for (const b of game.buildings) {
+      if (b.dead || !(b.built < 1)) continue;
+      let t = hammerT.get(b.id);
+      if (t === undefined) t = R(0, 0.3);
+      t -= dt;
+      if (t <= 0 && game.phase === 'fight') {
+        t = R(0.35, 0.6);
+        const x = b.x + R(-b.radius * 0.8, b.radius * 0.8), z = R(10, 30 + 40 * b.built);
+        const h = spawn(HAMMER, x, b.y + 4, 0.42);
+        h.z = z + 10; h.size = 0.9; h.rot = -0.6;
+        puff(x, b.y + 4, R(6, 9), dust, { z, vz: R(10, 20), life: 0.45 });
+      }
+      hammerT.set(b.id, t);
+    }
+    if (hammerT.size > 64) {
+      for (const id of hammerT.keys()) { const b = game.buildingById ? game.buildingById(id) : null; if (!b || b.built >= 1) hammerT.delete(id); }
+    }
+  }
+
+  function step(dt, game) {
+    if (!(dt > 0)) dt = 0;
+    dt = Math.min(dt, 0.1);
+    clock += dt;
+    hitBudget = Math.min(8, hitBudget + dt * 150);
+    healBudget = Math.min(4, healBudget + dt * 24);
+    live = 0;
+    for (let i = 0; i < CAP; i++) {
+      const p = P[i];
+      if (p.life <= 0) continue;
+      if (p.delay > 0) { p.delay -= dt; live++; continue; }
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.life = 0;
+        if (p.k === ROCKET) burst(p);
+        continue;
+      }
+      live++;
+      if (p.drag) { const f = Math.exp(-p.drag * dt); p.vx *= f; p.vy *= f; if (!p.g) p.vz *= f; }
+      if (p.g) p.vz -= p.g * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+      if (p.z < 0) {
+        if (p.g) { p.z = 0; p.vz = -p.vz * p.bounce; p.vx *= 0.55; p.vy *= 0.55; p.vr *= 0.4; } else p.z = 0;
+      }
+      p.rot += p.vr * dt;
+      if (p.k === ROCKET && rnd() < 0.6) {
+        const s = spawn(EMBER, p.x, p.y, 0.35);
+        s.z = p.z; s.color = '#ffd84a'; s.size = 0.6;
+      }
+    }
+    for (let i = floaters.length - 1; i >= 0; i--) {
+      const f = floaters[i];
+      if (f.delay > 0) { f.delay -= dt; continue; }
+      f.age += dt;
+      if (f.age >= f.life) floaters.splice(i, 1);
+    }
+    for (let i = bubbles.length - 1; i >= 0; i--) { bubbles[i].age += dt; if (bubbles[i].age >= bubbles[i].life) bubbles.splice(i, 1); }
+    for (let i = decals.length - 1; i >= 0; i--) { decals[i].age += dt; if (decals[i].age >= decals[i].life) decals.splice(i, 1); }
+    for (let i = blasts.length - 1; i >= 0; i--) { blasts[i].age += dt; if (blasts[i].age > 0.8) blasts.splice(i, 1); }
+    if (pendingBarks.size) for (const [k, until] of pendingBarks) if (until < clock) pendingBarks.delete(k);
+    hammers(game, dt);
+    celebrate(game, dt);
+  }
+
+  // ---- drawing --------------------------------------------------------------------------------------
+
+  function drawGround(ctx, rect) {
+    if (!decals.length) return;
+    const x0 = rect.x, y0 = rect.y, x1 = rect.x + rect.w, y1 = rect.y + rect.h;
+    for (const d of decals) {
+      if (d.x + d.r < x0 || d.x - d.r > x1 || d.y + d.r < y0 || d.y - d.r > y1) continue;
+      const a = 1 - Math.pow(d.age / d.life, 2);
+      if (d.kind === 'scorch') {
+        const s = PICS.scorch();
+        if (!s) continue;
+        ctx.globalAlpha = a;
+        blit(ctx, s, d.x, d.y, d.r / 30);
+      } else if (d.kind === 'crack' && d.pts) {
+        ctx.globalAlpha = a;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        for (const pass of [[7, 'rgba(255,240,210,0.35)'], [4, '#3a2b22']]) {
+          ctx.lineWidth = pass[0];
+          ctx.strokeStyle = pass[1];
+          ctx.beginPath();
+          for (const pts of d.pts) {
+            ctx.moveTo(pts[0], pts[1]);
+            for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+          }
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ctx is in world units with no turn in it: a, e, f from its transform let a particle be turned
+  // with one setTransform instead of a save and a restore.
+  function draw(ctx, rect, time = 0) {
+    const m = ctx.getTransform();
+    const A = m.a, E = m.e, F = m.f;
+    const x0 = rect.x - 40, y0 = rect.y - 40, x1 = rect.x + rect.w + 40, y1 = rect.y + rect.h + 300;
+    let drawn = 0;
+    for (let i = 0; i < CAP; i++) {
+      const p = P[i];
+      if (p.life <= 0 || p.delay > 0) continue;
+      if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
+      const u = p.age / p.life;
+      const sy = p.y - p.z;
+      drawn++;
+      switch (p.k) {
+        case PUFF: {
+          const s = PICS.puff(p.color);
+          if (!s) break;
+          ctx.globalAlpha = p.alpha * (u < 0.6 ? 1 : 1 - (u - 0.6) / 0.4);
+          blit(ctx, s, p.x, sy, (p.size / 11) * (1 + p.grow * u));
+          break;
+        }
+        case STAR: case PLANK: case SHARD: case LEAF: case NOTE: case HAMMER: case SNACK: case HEART: case PLUS: case SPARKLE: case EMBER: case COIN: case SPARK: case HORN: {
+          let s = null, k = p.size, rot = p.rot;
+          if (p.k === STAR) { s = PICS.star(p.color); k *= 1 - u * 0.4; }
+          else if (p.k === PLANK) s = PICS.plank(p.color);
+          else if (p.k === SHARD) s = PICS.shard(p.color);
+          else if (p.k === LEAF) s = PICS.leaf(p.color);
+          else if (p.k === NOTE) { s = PICS.note(p.color); rot = Math.sin(time * 6 + i) * 0.3; }
+          else if (p.k === HEART) { s = PICS.heart(p.color); rot = 0; }
+          else if (p.k === PLUS) { s = PICS.plus(p.color); rot = 0; }
+          else if (p.k === SPARKLE) { s = PICS.sparkle(p.color); k *= 0.5 + 0.5 * Math.sin(u * Math.PI); rot = 0; }
+          else if (p.k === EMBER) { s = PICS.ember(p.color); k *= 1 - u * 0.6; rot = 0; }
+          else if (p.k === SNACK) { s = PICS.sandwich(); rot = Math.sin(time * 4 + i) * 0.25; }
+          else if (p.k === HORN) { s = PICS.horn(); rot = -0.35 + Math.sin(u * 22) * 0.08; k *= u < 0.12 ? u / 0.12 : 1; }
+          else if (p.k === HAMMER) { s = PICS.hammer(); rot = -0.9 + Math.abs(Math.sin(u * Math.PI * 2)) * 1.1; }
+          else if (p.k === SPARK) { s = PICS.streak(p.color); rot = Math.atan2(-p.vz, p.vx || 0.001); k *= 1 - u * 0.5; }
+          else if (p.k === COIN) {
+            ctx.globalAlpha = u < 0.75 ? 1 : 1 - (u - 0.75) / 0.25;
+            if (p.faction) drawCurrency(ctx, p.faction, p.x, sy, 14 * p.size);
+            else blit(ctx, PICS.coin(), p.x, sy, p.size);
+            break;
+          }
+          if (!s) break;
+          ctx.globalAlpha = p.alpha * (u < 0.7 ? 1 : 1 - (u - 0.7) / 0.3);
+          if (rot) {
+            const c = Math.cos(rot) * A, n = Math.sin(rot) * A;
+            ctx.setTransform(c, n, -n, c, E + A * p.x, F + A * sy);
+            ctx.drawImage(s.img, -s.ax * k, -s.ay * k, s.w * k, s.h * k);
+            ctx.setTransform(A, 0, 0, A, E, F);
+          } else blit(ctx, s, p.x, sy, k);
+          break;
+        }
+        case CONFETTI: {
+          ctx.globalAlpha = u < 0.8 ? 1 : 1 - (u - 0.8) / 0.2;
+          ctx.fillStyle = p.color;
+          const w = 5 * p.size * Math.abs(Math.cos(p.rot)) + 1, h = 3.4 * p.size;
+          ctx.fillRect(p.x - w / 2, sy - h / 2, w, h);
+          break;
+        }
+        case RING: {
+          ctx.globalAlpha = p.alpha * (1 - u);
+          ctx.strokeStyle = p.color;
+          ctx.lineWidth = p.grow * (1 - u * 0.6);
+          ctx.beginPath();
+          ctx.ellipse(p.x, p.y - p.z, Math.max(1, p.size * (0.35 + 0.75 * Math.sqrt(u))), Math.max(1, p.size * (0.35 + 0.75 * Math.sqrt(u)) * 0.62), 0, 0, TAU);
+          ctx.stroke();
+          break;
+        }
+        case ZAP: {
+          const pts = p.pts;
+          if (!pts) break;
+          ctx.globalAlpha = 1 - u;
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          for (const [w, c] of ZAP_PASSES) {
+            ctx.lineWidth = w;
+            ctx.strokeStyle = c;
+            ctx.beginPath();
+            ctx.moveTo(pts[0], pts[1]);
+            for (let j = 2; j < pts.length; j += 2) ctx.lineTo(pts[j], pts[j + 1]);
+            ctx.stroke();
+          }
+          break;
+        }
+        case ROCKET: {
+          ctx.globalAlpha = 1;
+          blit(ctx, PICS.ember(p.color), p.x, sy, 1.2);
+          break;
+        }
+        default: break;
+      }
+    }
+    ctx.globalAlpha = 1;
+    return drawn;
+  }
+
+  // Floating words and speech bubbles, in CSS px. cam = { ox, oy, zoom, rect, k }: a world point
+  // (x, y) is at ox + x * zoom, oy + y * zoom. k scales text a little with zoom.
+  function drawText(ctx, game, cam) {
+    const { ox, oy, zoom, rect } = cam;
+    const k = cam.k || 1;
+    const rx0 = rect.x, ry0 = rect.y, rx1 = rect.x + rect.w, ry1 = rect.y + rect.h;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (const f of floaters) {
+      if (f.delay > 0) continue;
+      const sx = ox + f.x * zoom, sy0 = oy + f.y * zoom;
+      if (sx < rx0 - 60 || sx > rx1 + 60 || sy0 < ry0 - 40 || sy0 > ry1 + 80) continue;
+      const u = f.age / f.life;
+      const pop = u < 0.08 ? 0.6 + 0.4 * (u / 0.08) * 1.15 : u < 0.14 ? 1.15 - (u - 0.08) / 0.06 * 0.15 : 1;
+      const sy = sy0 - f.rise * (1 - Math.pow(1 - u, 2));
+      const size = Math.round(f.size * k * pop);
+      ctx.font = `bold ${size}px ${SERIF}`;
+      ctx.globalAlpha = u < 0.65 ? 1 : 1 - (u - 0.65) / 0.35;
+      ctx.lineWidth = Math.max(3, size * 0.24);
+      ctx.strokeStyle = OUTLINE;
+      ctx.strokeText(f.text, sx, sy);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, sx, sy);
+    }
+    ctx.globalAlpha = 1;
+    // Newest bubbles first, and only a few in one window.
+    let shown = 0;
+    const size = Math.round(13 * k);
+    const font = `${size}px ${SERIF}`;
+    for (let i = bubbles.length - 1; i >= 0 && shown < BUBBLES_PER_WINDOW; i--) {
+      const b = bubbles[i];
+      const u = game && game.unitById ? game.unitById(b.unit) : null;
+      if (u) {
+        b.x = u.x; b.y = u.y;
+        b.top = topOf(u.faction, u.type);
+      }
+      if (!Number.isFinite(b.x)) continue;
+      const sx = ox + b.x * zoom, sy = oy + (b.y + b.top) * zoom - 8 * k;
+      if (sx < rx0 - 80 || sx > rx1 + 80 || sy < ry0 - 20 || sy > ry1 + 60) continue;
+      shown++;
+      ctx.font = font;
+      if (b.font !== font) { b.w = ctx.measureText(b.text).width; b.font = font; }
+      const age = b.age, life = b.life;
+      const pop = age < 0.12 ? 0.4 + 0.6 * (age / 0.12) : 1;
+      ctx.globalAlpha = age > life - 0.3 ? Math.max(0, (life - age) / 0.3) : 1;
+      const w = b.w + 14 * k, h = size + 10 * k;
+      // Keep the bubble inside the window, but the tail still points at the speaker. It pops
+      // out of the speaker's head, so it grows from there.
+      let bx = sx - w * 0.3;
+      bx = Math.max(rx0 + 4, Math.min(rx1 - w - 4, bx));
+      const by = Math.max(ry0 + 4, sy - h - 7 * k);
+      if (pop !== 1) { ctx.save(); ctx.translate(sx, sy); ctx.scale(pop, pop); ctx.translate(-sx, -sy); }
+      ctx.beginPath();
+      const r = Math.min(8 * k, h / 2);
+      ctx.moveTo(bx + r, by);
+      ctx.arcTo(bx + w, by, bx + w, by + h, r);
+      ctx.arcTo(bx + w, by + h, bx, by + h, r);
+      const tx = Math.max(bx + r + 4, Math.min(bx + w - r - 4, sx));
+      ctx.lineTo(tx + 5 * k, by + h);
+      ctx.lineTo(sx, Math.max(by + h + 2, sy));
+      ctx.lineTo(tx - 3 * k, by + h);
+      ctx.arcTo(bx, by + h, bx, by, r);
+      ctx.arcTo(bx, by, bx + w, by, r);
+      ctx.closePath();
+      ctx.fillStyle = '#faf9f6';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = OUTLINE;
+      ctx.stroke();
+      ctx.fillStyle = '#343231';
+      ctx.fillText(b.text, bx + w / 2, by + h / 2 + 1);
+      if (pop !== 1) ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // How hard a window looking at this world rect should shake, in CSS px.
+  function shake(rect) {
+    let m = 0;
+    for (const b of blasts) {
+      if (b.x < rect.x - 150 || b.x > rect.x + rect.w + 150 || b.y < rect.y - 150 || b.y > rect.y + rect.h + 150) continue;
+      const f = 1 - b.age / 0.6;
+      if (f > 0) m += b.power * f * f;
+    }
+    return Math.min(16, m);
+  }
+
+  return {
+    add(events, game) {
+      if (!events || !events.length) return;
+      for (const e of events) {
+        if (!e || !e.type) continue;
+        try { onEvent(e, game); } catch (err) { if (typeof console !== 'undefined') console.warn('[fx]', e.type, err && err.message); }
+      }
+    },
+    step,
+    draw,
+    drawGround,
+    drawText,
+    say,
+    shake,
+    // A firework (or confetti) over a winner's unit or building. The renderer calls this for each
+    // window at the end, so every window looking at winners gets a show.
+    cheer(thing) { launch(thing); },
+    setTheme(id) { dust = DUST[id] || DUST.meadow; },
+    get count() { return live; },
+    get clock() { return clock; },
+    // For tests and tools: what is alive right now.
+    debug() { return { particles: live, floaters: floaters.length, bubbles: bubbles.length, decals: decals.length, blasts: blasts.length }; },
+  };
+}
+
+const ZAP_PASSES = [[7, 'rgba(155,107,255,0.45)'], [3.5, '#b78cff'], [1.5, '#ffffff']];
+
+// The top of a unit's picture, remembered, for bubbles.
+const tops = new Map();
+export function topOf(faction, type) {
+  const key = `${faction}|${type}`;
+  let t = tops.get(key);
+  if (t === undefined) {
+    try { t = unitTop(faction, type); } catch { t = -60; }
+    if (!Number.isFinite(t)) t = -60;
+    tops.set(key, t);
+  }
+  return t;
+}
+
+// Exposed for the renderer's projectiles: the flung goblin, in an owner's color.
+export function goblinPicture(color) { return PICS.goblin(color && color.main ? color : PLAYER_COLORS[0]); }

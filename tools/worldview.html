@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>World viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #343231; color: #faf9f6; font: 14px/1.35 Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif; overflow: hidden; }
+  canvas#view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #info { position: absolute; left: 8px; bottom: 8px; background: #343231; border: 3px solid #faf9f6; padding: 5px 9px; max-width: 640px; }
+  #info p { margin: 2px 0; }
+  #trouble { position: absolute; right: 8px; bottom: 8px; background: #faf9f6; color: #343231; border: 3px solid #e0453a; padding: 6px 10px; max-width: 520px; display: none; white-space: pre-wrap; }
+  #bench { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #343231; border: 3px solid #32cd32; padding: 10px 14px; display: none; font-size: 16px; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="info"></div>
+<div id="bench"></div>
+<div id="trouble"></div>
+<script type="module">
+// Shows the world as the renderer draws it, with no controller and no HUD, and a real game going
+// on so there is plenty to look at. Bots drive every seat (src/sim/bots.js if it loads, or a
+// small random commander in this page if it does not). window.stats is renderer.stats.
+//
+//   ?map=meadow|desert|snow|volcano   &seed=7   &t=150 (seconds to run before showing)
+//   &views=1|2|3|4 (3 shows the overview)   &cam=x,y   &zoom=1   &freeze=1 (stand still after t)
+//   &spectate=1 (window 0 belongs to nobody)   &follow=2 (window 0 follows player 2)
+//   &rich=1 (everything unlocked, and pockets full)   &factions=men,orcs,...   &difficulty=hard
+//   &mini=200 (minimap width in each window, 0 for none)   &info=0   &party=0 (pick out a party)
+//   &skip=ground,things (leave out layers by name, to see what each costs)
+// Set-ups for window 0, to see one thing on purpose:
+//   &armed=tower (a building card over a free spot)   &picker=1 (&route=n) or &picker=barracks
+//   &hover=barracks (its road, dotted)   &look=siege (the keep with the most foes at its door)
+//   &cast=1 (&castT=0.5: player 0's action at the thick of it, then that long on)
+//   &status=1 (every status mark)   &shots=1 (one of every shot, parked in mid-air)
+//   &fxtest=1 (&fxT=0.35: one of every effect)   &over=1 (end the game: fireworks)
+//   &action=1 (every action comes back quickly)   &crowd=160 (that many extra units, for a stress test)
+// Timing:
+//   &bench=1 times 300 frames: the script time of drawing, and the time from frame to frame.
+//   &flush=1 also reads a pixel back each frame to wait for the drawing. Careful: Chrome then moves
+//   the canvas off the GPU, so that number is the slow software path, not what players get.
+import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
+import { createGame, raze, spawnUnit, launch } from '../src/sim/game.js';
+import { FACTIONS, FACTION_ORDER, BUILD_KINDS, PROJECTILES } from '../src/sim/config.js';
+import { createRenderer, layoutViews } from '../src/gfx/renderer.js';
+
+const q = new URLSearchParams(location.search);
+const num = (name, fallback) => (q.has(name) && q.get(name) !== '' && Number.isFinite(Number(q.get(name))) ? Number(q.get(name)) : fallback);
+const flagOn = (name) => q.has(name) && q.get(name) !== '0';
+const mapId = MAPS[q.get('map')] ? q.get('map') : MAP_ORDER[0];
+const map = MAPS[mapId];
+const seed = num('seed', 7);
+const runFor = Math.max(0, num('t', 30));
+const viewCount = Math.max(1, Math.min(4, Math.floor(num('views', 1))));
+const zoomQ = num('zoom', null);
+const frozenAfter = flagOn('freeze');
+const rich = flagOn('rich');
+const spectate = flagOn('spectate');
+const bench = flagOn('bench');
+const miniW = num('mini', 200);
+const trouble = document.getElementById('trouble');
+const info = document.getElementById('info');
+const notes = [];
+
+function showTrouble(err) {
+  const text = String(err && err.stack ? err.stack : err);
+  trouble.style.display = 'block';
+  trouble.textContent = text.slice(0, 900);
+  console.error(text);
+}
+window.addEventListener('error', (e) => showTrouble(e.error || e.message));
+window.addEventListener('unhandledrejection', (e) => showTrouble(e.reason));
+
+// ---- a game -------------------------------------------------------------------------------------------
+
+const wanted = (q.get('factions') || '').split(',').map((s) => s.trim()).filter((s) => FACTIONS[s]);
+const seats = map.slots.map((slot, i) => ({
+  slot: i,
+  faction: wanted.length ? wanted[i % wanted.length] : FACTION_ORDER[(i + seed) % FACTION_ORDER.length],
+  kind: slot.kind,
+}));
+const game = createGame({ map, seed, difficulty: q.get('difficulty') || 'normal', players: seats });
+if (rich) for (const p of game.players) { game.unlock(p.id, 'all'); game.grant(p.id, 6000); }
+window.game = game;
+
+// Tiny seeded chance for this page's own commander and cameras.
+let rs = (seed * 2654435761) >>> 0 || 1;
+const rnd = () => { rs = (rs + 0x6d2b79f5) >>> 0; let t = rs; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const pick = (list) => list[Math.floor(rnd() * list.length)];
+
+// The bots, if they are there. Otherwise a commander who means well.
+let bots = null;
+try {
+  const mod = await import('../src/sim/bots.js');
+  bots = mod.createBots(game);
+  for (const p of game.players) if (p.kind !== 'bot' && bots.adopt) bots.adopt(p.id);
+  notes.push('Driven by src/sim/bots.js.');
+} catch (err) {
+  bots = null;
+  notes.push(`No bots.js (${String(err && err.message || err).slice(0, 80)}), so a random commander drives.`);
+}
+
+const thinkT = game.players.map(() => rnd() * 0.5);
+function command(p, cmd) {
+  const res = game.command(p.id, cmd);
+  if (res.ok && cmd.type === 'order') addFlag(p.id, cmd.x, cmd.y, cmd.party);
+  return res;
+}
+function commander(dt) {
+  for (const p of game.players) {
+    if (!p.alive) continue;
+    thinkT[p.id] -= dt;
+    if (thinkT[p.id] > 0) continue;
+    thinkT[p.id] = 0.4 + rnd() * 0.8;
+    if (game.phase === 'intermission') { if (!p.picked) command(p, { type: 'pick', index: Math.floor(rnd() * 3) }); continue; }
+    if (game.phase !== 'fight') continue;
+    const f = FACTIONS[p.faction];
+    const units = f.unitOrder.filter((k) => p.unlocked[k] && f.units[k].buyable !== false);
+    for (let i = 0; i < 2; i++) if (units.length) command(p, { type: 'recruit', unit: pick(units), party: Math.floor(rnd() * 3) });
+    if (rnd() < 0.35) {
+      const spots = game.spots.filter((s) => game.canBuild(p.id, s.index));
+      const kinds = BUILD_KINDS.filter((k) => p.unlocked[k]);
+      if (spots.length && kinds.length) command(p, { type: 'build', kind: pick(kinds), spot: pick(spots).index });
+    }
+    for (let i = 0; i < 3; i++) {
+      const party = p.parties[i];
+      if (party.reserve.length >= 4 && (party.state === 'home' || rnd() < 0.1)) {
+        const routes = game.routesFor(p.id);
+        if (routes.length) command(p, { type: 'march', party: i, route: pick(routes).id });
+      }
+    }
+    if (p.action.cooldown <= 0) {
+      // At the nearest fight to one of our own.
+      const mine = game.units.filter((u) => u.owner === p.id && !u.dead);
+      let spot = null;
+      for (const u of mine) { const t = u.target !== null ? game.unitById(u.target) : null; if (t) { spot = t; break; } }
+      if (!spot && mine.length && rnd() < 0.3) spot = pick(mine);
+      if (spot) command(p, { type: 'action', x: spot.x, y: spot.y });
+    }
+    if (rnd() < 0.04) {
+      const zones = game.zones.filter((z) => z.home === null && z.owner !== p.id);
+      if (zones.length) { const z = pick(zones); command(p, { type: 'order', party: Math.floor(rnd() * 3), x: z.x, y: z.y }); }
+    }
+  }
+}
+
+// ---- views ---------------------------------------------------------------------------------------------
+
+const canvas = document.getElementById('view');
+const renderer = createRenderer(canvas);
+const tSet = performance.now();
+renderer.setGame(game, { seed });
+notes.push(`setGame took ${(performance.now() - tSet).toFixed(0)} ms.`);
+window.renderer = renderer;
+for (const name of (q.get('skip') || '').split(',').map((x) => x.trim()).filter(Boolean)) renderer.skip.add(name);
+window.stats = renderer.stats;
+
+const followQ = num('follow', null);
+const order = game.players.map((p) => p.id);
+const views = [];
+for (let i = 0; i < viewCount; i++) {
+  const player = spectate && i === 0 ? null : order[((followQ ?? 0) + i) % order.length];
+  views.push({
+    player, device: i === 0 ? 'kbm' : `pad${i - 1}`,
+    rect: { x: 0, y: 0, w: 100, h: 100 },
+    cam: { x: map.width / 2, y: map.height / 2, zoom: zoomQ ?? 1 },
+    cursor: { sx: 0, sy: 0, x: 0, y: 0 },
+    armed: null, party: q.has('party') ? num('party', null) : null, picker: null, hoverSpot: -1, hoverBuilding: null,
+    pickIndex: 0, flags: [], alerts: [], toasts: [], shake: 0,
+    follow: player ?? (i % game.players.length),
+  });
+}
+window.views = views;
+
+function addFlag(playerId, x, y, party) {
+  for (const v of views) if (v.player === playerId) { v.flags.push({ x, y, t: 0, party: party ?? null }); if (v.flags.length > 6) v.flags.shift(); }
+}
+
+// Where the action is for one player: their units that are fighting, or their army, or their keep.
+const focusMemo = new Map();
+function focusOf(pid) {
+  const memo = focusMemo.get(pid);
+  if (memo && game.time - memo.at < 0.75 && game.time >= memo.at) return memo;
+  const f = findFocus(pid);
+  focusMemo.set(pid, { x: f.x, y: f.y, at: game.time });
+  return f;
+}
+// The busiest crowd with some of this player's units in it: count everybody within 260 of each
+// of theirs, and fighting counts double.
+function findFocus(pid) {
+  const mine = game.units.filter((u) => !u.dead && u.owner === pid);
+  let best = null, bestScore = -1;
+  for (const u of mine) {
+    let score = u.target !== null ? 2 : 0;
+    for (const o of game.units) {
+      if (o.dead) continue;
+      const dx = o.x - u.x, dy = o.y - u.y;
+      if (dx * dx + dy * dy < 260 * 260) score += o.team !== u.team ? 2 : 1;
+    }
+    if (score > bestScore) { bestScore = score; best = u; }
+  }
+  if (best) {
+    let sx = 0, sy = 0, n = 0;
+    for (const o of game.units) { if (o.dead) continue; const dx = o.x - best.x, dy = o.y - best.y; if (dx * dx + dy * dy < 260 * 260) { sx += o.x; sy += o.y; n++; } }
+    return { x: sx / n, y: sy / n - 30 };
+  }
+  const p = game.players[pid];
+  const keep = p && p.keep !== null ? game.buildingById(p.keep) : null;
+  if (keep) return { x: keep.x, y: keep.y - 60 };
+  return { x: map.width / 2, y: map.height / 2 };
+}
+
+const camQ = (q.get('cam') || '').split(',').map(Number);
+const fixedCam = camQ.length === 2 && camQ.every(Number.isFinite) ? { x: camQ[0], y: camQ[1] } : null;
+
+function aimCameras(dt, snap) {
+  views.forEach((v, i) => {
+    if (i === 0 && (fixedCam || v.fixed)) {
+      const c = v.fixed || fixedCam;
+      v.cam.x = c.x; v.cam.y = c.y;
+    } else {
+      const f = focusOf(v.follow);
+      const k = snap ? 1 : 1 - Math.exp(-dt * 1.5);
+      v.cam.x += (f.x - v.cam.x) * k;
+      v.cam.y += (f.y - v.cam.y) * k;
+    }
+    const z = v.cam.zoom;
+    if (v.cursorAt) { v.cursor.sx = v.rect.w / 2 + (v.cursorAt.x - v.cam.x) * z; v.cursor.sy = v.rect.h / 2 + (v.cursorAt.y - v.cam.y) * z; }
+    else { v.cursor.sx = v.rect.w / 2 + 50; v.cursor.sy = v.rect.h / 2 + 20; }
+    v.cursor.x = v.cam.x + (v.cursor.sx - v.rect.w / 2) / z;
+    v.cursor.y = v.cam.y + (v.cursor.sy - v.rect.h / 2) / z;
+    // What is under the cursor, as a controller would say.
+    const b = game.buildingNear(v.cursor.x, v.cursor.y, 10);
+    if (!v.pinHover) v.hoverBuilding = b ? b.id : null;
+  });
+}
+
+// ---- run the world forward -------------------------------------------------------------------------------
+
+const DT = 1 / 30;
+function stepWorld(dt, feed) {
+  game.step(dt);
+  if (bots) bots.step(dt); else commander(dt);
+  if (rich) for (const p of game.players) if (p.gold < 600) game.grant(p.id, 1500);
+  if (flagOn('action')) for (const p of game.players) if (p.action.cooldown > 1) p.action.cooldown = Math.min(p.action.cooldown, 1);
+  const events = game.takeEvents();
+  for (const e of events) {
+    if (e.type === 'alert') for (const v of views) if (v.player === e.player) { v.alerts.push({ x: e.x, y: e.y, t: 0, kind: e.kind }); if (v.alerts.length > 4) v.alerts.shift(); }
+    // The page's own commander plants its flags as it gives orders; the bots' orders arrive here.
+    if (e.type === 'order' && bots) addFlag(e.player, e.x, e.y, e.party);
+  }
+  if (feed) renderer.addEvents(events);
+}
+
+const tStart = performance.now();
+let simTime = 0;
+while (simTime < runFor) {
+  stepWorld(DT, runFor - simTime < 2.5);
+  simTime += DT;
+  for (const v of views) { for (const f of v.flags) f.t += DT; for (const a of v.alerts) a.t += DT; }
+}
+if (flagOn('over') && game.phase !== 'over') {
+  // End it here: player 0's team knocks over every other keep, with the sim's own raze().
+  const team = game.players[0].team;
+  for (const p of game.players) {
+    if (p.team === team || p.keep === null) continue;
+    const k = game.buildingById(p.keep);
+    if (k) raze(game, k, 0);
+  }
+  for (let i = 0; i < 90; i++) { stepWorld(DT, i > 30); simTime += DT; }
+  notes.push(`Ended: ${game.phase}, winner team ${game.winner}.`);
+}
+const ffMs = performance.now() - tStart;
+
+// The special set-ups.
+const v0 = views[0];
+if (flagOn('fxtest')) {
+  // Every kind of effect at once, laid out in a grid round the middle of view 0's spot.
+  const f = v0.player !== null ? findFocus(v0.player) : { x: map.width / 2, y: map.height / 2 };
+  const cx = f.x, cy = f.y, P = v0.player ?? 0;
+  const at = (i) => ({ x: cx - 390 + (i % 5) * 195, y: cy - 150 + Math.floor(i / 5) * 190 });
+  const list = [
+    ['razed', { kind: 'barracks', owner: (P + 1) % game.players.length, by: P }], ['bounty', { player: P, amount: 75 }], ['built', { owner: P, kind: 'tower' }],
+    ['march', { player: P, party: 0 }], ['death', { owner: P, retired: false }], ['heal', {}], ['boom', { kind: 'keg', r: 70 }],
+    ['boom', { kind: 'meteor', r: 110 }], ['boom', { kind: 'quake', r: 140 }], ['boom', { kind: 'cannon', r: 60 }], ['boom', { kind: 'burst', r: 50 }],
+    ['boom', { kind: 'rock', r: 60 }], ['dodge', {}], ['hit', { kind: 'melee' }], ['captured', { zone: 0, player: P }],
+  ];
+  const events = [];
+  list.forEach(([type, extra], i) => {
+    const p = at(i);
+    events.push({ type, x: p.x, y: p.y, ...extra });
+    if (type === 'heal') for (let k = 0; k < 6; k++) events.push({ type, x: p.x + k * 4, y: p.y });
+    if (type === 'death') for (let k = 0; k < 3; k++) events.push({ type, x: p.x + k * 20, y: p.y, owner: P });
+  });
+  const z = at(5);
+  events.push({ type: 'zap', fromX: z.x - 80, fromY: z.y, toX: z.x + 80, toY: z.y + 20 });
+  renderer.addEvents(events);
+  v0.flags.push({ x: cx + 60, y: cy + 60, t: 0.5, party: 0 }, { x: cx + 120, y: cy + 80, t: 0.5, party: 1 }, { x: cx + 180, y: cy + 60, t: 0.5, party: 2 }, { x: cx + 240, y: cy + 80, t: 0.5, party: null });
+  v0.fixed = { x: cx, y: cy + 40 };
+  notes.push('Effects test.');
+}
+if (q.get('hover') === 'barracks' && v0.player !== null) {
+  const b = game.buildings.find((x) => !x.dead && x.owner === v0.player && x.kind === 'barracks' && x.path);
+  if (b) { v0.fixed = { x: b.x + 200, y: b.y - 200 }; v0.hoverBuilding = b.id; v0.pinHover = true; v0.cursorAt = { x: b.x, y: b.y - 20 }; }
+}
+if (flagOn('status')) {
+  // Every status mark on show: the units nearest view 0's focus get one each, and one gets three.
+  const f = findFocus(v0.follow);
+  const near = game.units.filter((u) => !u.dead).sort((a, b) => Math.hypot(a.x - f.x, a.y - f.y) - Math.hypot(b.x - f.x, b.y - f.y));
+  const names = ['stun', 'root', 'slow', 'haste', 'cheer', 'weak', 'burn', 'mend'];
+  near.slice(0, 24).forEach((u, i) => { const n = names[i % names.length]; u.status[n] = 5; });
+  if (near[24]) { near[24].status.slow = 5; near[24].status.burn = 5; near[24].status.weak = 5; }
+  v0.fixed = { x: f.x, y: f.y };
+}
+if (flagOn('shots')) {
+  // One of every kind of shot, parked in mid-air in two rows, for looking at.
+  const kinds = Object.keys(PROJECTILES);
+  const cx = map.width / 2, cy = map.height / 2;
+  kinds.forEach((kind, i) => {
+    const row = i < 7 ? 0 : 1, col = row ? i - 7 : i;
+    const x = cx - 330 + col * 110, y = cy - 40 + row * 170;
+    const p = launch(game, { kind, owner: i % game.players.length, team: 99, x, y, toX: x + 90, toY: y + (i % 3 - 1) * 20, dmg: 0, splash: kind === 'rock' && row ? 60 : 0 });
+    if (!p) return;
+    const t = 0.5;
+    p.t = t; p.x = p.fromX + (p.toX - p.fromX) * t; p.y = p.fromY + (p.toY - p.fromY) * t;
+    p.z = p.h * 4 * t * (1 - t);
+  });
+  v0.fixed = { x: cx, y: cy };
+  notes.push(`Shots: ${kinds.join(', ')}.`);
+}
+if (num('crowd', 0) > 0) {
+  // Extra units for a stress test, in a loose crowd round each player's busiest spot.
+  const n = Math.min(2000, num('crowd', 0));
+  const spots = game.players.map((p) => findFocus(p.id));
+  for (let i = 0; i < n; i++) {
+    const p = game.players[i % game.players.length];
+    if (!p.alive) continue;
+    const f = FACTIONS[p.faction];
+    const keys = f.unitOrder.filter((k) => f.units[k].buyable !== false);
+    const at = spots[p.id];
+    const a = rnd() * Math.PI * 2, d = 40 + rnd() * 260;
+    spawnUnit(game, p.id, pick(keys), at.x + Math.cos(a) * d, at.y + Math.sin(a) * d * 0.7, { party: Math.floor(rnd() * 3) });
+  }
+  game.takeEvents();
+  notes.push(`Added ${n} units for a crowd.`);
+}
+if (q.get('look') === 'siege') {
+  // The keep with the most enemies at its door.
+  let best = null, most = -1;
+  for (const b of game.buildings) {
+    if (b.dead || b.kind !== 'keep') continue;
+    let n = 0;
+    for (const u of game.units) if (!u.dead && u.team !== b.team && Math.hypot(u.x - b.x, u.y - b.y) < 450) n++;
+    if (n > most) { most = n; best = b; }
+  }
+  if (best) { v0.fixed = { x: best.x, y: best.y - 60 }; v0.cursorAt = { x: best.x + 30, y: best.y - 40 }; notes.push(`Siege at ${game.players[best.owner].name}'s keep: ${most} foes near.`); }
+}
+if (flagOn('cast') && v0.player !== null) {
+  // Player 0's action, right now, at the thick of their fight, then &castT seconds on.
+  const p = game.players[v0.player];
+  const f = findFocus(p.id);
+  let at = { x: f.x, y: f.y + 30 };
+  let bestD = Infinity;
+  for (const u of game.units) {
+    if (u.dead || u.team === p.team) continue;
+    const d = Math.hypot(u.x - f.x, u.y - f.y);
+    if (d < bestD) { bestD = d; at = { x: u.x, y: u.y }; }
+  }
+  if (p.action.id === 'call') at = { x: f.x + 60, y: f.y + 60 };
+  p.action.cooldown = 0;
+  if (game.phase !== 'fight') game.skipTo('fight');
+  const res = game.command(p.id, { type: 'action', x: at.x, y: at.y });
+  notes.push(`Cast ${p.action.id} at ${at.x.toFixed(0)}, ${at.y.toFixed(0)}: ${res.ok ? 'ok' : res.reason}.`);
+  renderer.addEvents(game.takeEvents());
+  const castT = num('castT', 0.4);
+  for (let s = 0; s < castT; s += DT) stepWorld(DT, true);
+  v0.fixed = { x: at.x, y: at.y - 40 };
+  v0.cursorAt = { x: at.x, y: at.y };
+}
+if (q.has('armed') && v0.player !== null) {
+  const key = q.get('armed') || 'tower';
+  v0.armed = { kind: 'building', key };
+  const p = game.players[v0.player];
+  let spot = game.spots.find((s) => game.canBuild(p.id, s.index) && game.zones[s.zone].home === p.id) || game.spots.find((s) => game.canBuild(p.id, s.index));
+  if (!spot) spot = game.spots.find((s) => game.zones[s.zone].home === p.id) || game.spots[0];
+  if (spot) {
+    v0.hoverSpot = spot.index;
+    v0.fixed = { x: spot.x + 60, y: spot.y - 40 };
+    v0.cursorAt = { x: spot.x, y: spot.y - 10 };
+  }
+}
+if (q.has('picker') && v0.player !== null) {
+  const p = game.players[v0.player];
+  if (q.get('picker') === 'barracks') {
+    const b = game.buildings.find((x) => !x.dead && x.owner === p.id && x.kind === 'barracks');
+    if (b) {
+      const options = game.targetsFor(p.id).map((t) => {
+        const keep = game.buildingById(game.players[t].keep);
+        const gate = game.nav.nodes.get(map.slots[keep.slot].node);
+        return { target: t, points: game.nav.path(b, gate).points };
+      });
+      v0.picker = { kind: 'barracks', building: b.id, options, index: 0 };
+      v0.fixed = { x: b.x, y: b.y - 200 };
+    } else notes.push('No barracks to pick for yet.');
+  } else {
+    const routes = game.routesFor(p.id);
+    v0.picker = { kind: 'party', party: 0, routes, index: Math.min(routes.length - 1, num('route', 0)) };
+    v0.party = 0;
+    const keep = game.buildingById(p.keep);
+    if (keep && !fixedCam) v0.fixed = { x: keep.x, y: keep.y - 700 };
+    if (zoomQ === null) v0.cam.zoom = 0.6;
+  }
+}
+
+// ---- drawing --------------------------------------------------------------------------------------------
+
+let overviewRect = null;
+let lastW = 0, lastH = 0;
+function layout() {
+  renderer.resize();
+  const w = renderer.width, h = renderer.height;
+  if (w === lastW && h === lastH) return;
+  lastW = w; lastH = h;
+  const { rects, overview } = layoutViews(views.length, w, h);
+  views.forEach((v, i) => { v.rect = rects[i] || rects[0]; });
+  overviewRect = overview;
+}
+
+function drawFrame(time, dt) {
+  renderer.begin(time, dt);
+  for (const v of views) renderer.drawWorld(v, game, views);
+  if (overviewRect) renderer.drawOverview(overviewRect, game, views);
+  if (miniW > 0 && renderer.minimap) {
+    for (const v of views) {
+      const w = Math.min(miniW, v.rect.w * 0.9), h = w * (map.height / map.width);
+      const r = { x: v.rect.x + v.rect.w - w - 10, y: v.rect.y + 10, w, h };
+      renderer.minimap.draw(renderer.ctx, r, game, v, { views, time });
+    }
+  }
+  renderer.end();
+}
+
+function showInfo() {
+  if (q.get('info') === '0') { info.remove(); return; }
+  const s = renderer.stats;
+  info.innerHTML = `<p><b>${map.name}</b>, ${game.phase}, round ${game.round}, ${game.time.toFixed(0)} s. Units: ${game.units.length}. Buildings: ${game.buildings.length}.</p>
+    <p>Drawn: ${s.units} units, ${s.buildings} buildings, ${s.props} props, ${s.projectiles} shots, ${s.particles} particles. Frame ${s.ms.toFixed(2)} ms.</p>
+    <p>${notes.join(' ')} Ran ${runFor} s in ${ffMs.toFixed(0)} ms.</p>`;
+}
+
+layout();
+aimCameras(0, true);
+let acc = 0, last = performance.now(), clock = 0;
+let frames = 0;
+const benchTimes = [];
+const benchGaps = [];
+let lastFrameAt = 0;
+
+function frame() {
+  try {
+    const t = performance.now();
+    const real = Math.min(0.05, (t - last) / 1000);
+    last = t;
+    layout();
+    const still = frozenAfter;
+    if (!still) {
+      acc += real;
+      let n = 0;
+      while (acc >= 1 / 60 && n < 5) { stepWorld(1 / 60, true); acc -= 1 / 60; n++; }
+      if (n === 5) acc = 0;
+      for (const v of views) {
+        for (const f of v.flags) f.t += real;
+        for (const a of v.alerts) a.t += real;
+        v.flags = v.flags.filter((f) => f.t < 2.5);
+        v.alerts = v.alerts.filter((a) => a.t < 6);
+      }
+      clock += real;
+    }
+    aimCameras(still ? 0 : real, frames === 0);
+    if (v0.picker && v0.picker.kind === 'party' && !still && v0.picker.routes.length) {
+      v0.picker.index = Math.floor(clock / 2.5) % v0.picker.routes.length;
+    }
+    const f0 = performance.now();
+    // Frozen: the first frame moves the effects on a touch, so speech bubbles finish popping.
+    // &fxT sets how far (in steps of a sixtieth, so the effects move as they would live).
+    if (still && frames === 0) { const fxT = num('fxT', 0.15); for (let s = 1 / 60; s < fxT; s += 1 / 60) renderer.fx.step(1 / 60, game); }
+    drawFrame(still ? runFor : runFor + clock, still ? (frames === 0 ? 1 / 60 : 0) : real);
+    if (bench && flagOn('flush')) renderer.ctx.getImageData(0, 0, 1, 1);
+    const ms = performance.now() - f0;
+    frames++;
+    if (frames % 10 === 1) showInfo();
+    if (bench) {
+      if (frames > 20) { benchTimes.push(ms); benchGaps.push(t - lastFrameAt); }
+      lastFrameAt = t;
+      if (benchTimes.length >= 300) { reportBench(); return; }
+    }
+  } catch (err) {
+    showTrouble(err);
+    return;
+  }
+  requestAnimationFrame(frame);
+}
+
+function reportBench() {
+  const avg = benchTimes.reduce((a, b) => a + b, 0) / benchTimes.length;
+  const sorted = benchTimes.slice().sort((a, b) => a - b);
+  const worst = sorted[sorted.length - 1], p95 = sorted[Math.floor(sorted.length * 0.95)];
+  const onMap = game.units.filter((u) => !u.dead).length;
+  const gapAvg = benchGaps.reduce((a, b) => a + b, 0) / Math.max(1, benchGaps.length);
+  const gapWorst = Math.max(...benchGaps), slow = benchGaps.filter((g) => g > 20).length;
+  const text = `Bench: ${benchTimes.length} frames, ${views.length} windows, ${renderer.width}x${renderer.height} css px at ratio ${renderer.dpr}. ` +
+    `Average ${avg.toFixed(2)} ms, p95 ${p95.toFixed(2)} ms, worst ${worst.toFixed(2)} ms a frame. ` +
+    `Frame to frame: average ${gapAvg.toFixed(2)} ms, worst ${gapWorst.toFixed(2)} ms, ${slow} of ${benchGaps.length} over 20 ms. ` +
+    `Units on the map: ${onMap}. Drawn last frame: ${renderer.stats.units} units, ${renderer.stats.props} props, ${renderer.stats.particles} particles.`;
+  const box = document.getElementById('bench');
+  box.style.display = 'block';
+  box.textContent = text;
+  window.benchResult = { avg, p95, worst, gapAvg, gapWorst, slow, frames: benchTimes.length, units: onMap, drawn: renderer.stats.units, windows: views.length };
+  console.log(text);
+}
+
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

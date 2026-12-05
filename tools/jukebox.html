@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Jukebox: Catapult My Heart</title>
+  <style>
+    :root {
+      --ink: #343231;
+      --paper: #faf9f6;
+      --lime: #32cd32;
+      --serif: Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 18px/1.45 var(--serif); }
+    main { max-width: 1060px; margin: 0 auto; padding: 28px 24px 60px; }
+    h1 { font-size: 44px; margin: 0 0 4px; }
+    h2 { font-size: 26px; margin: 34px 0 10px; }
+    h3 { font-size: 19px; margin: 18px 0 8px; }
+    p { margin: 0 0 10px; }
+    a { color: var(--ink); text-decoration: underline; }
+    button {
+      font: 17px/1.25 var(--serif); color: var(--ink); background: var(--paper);
+      border: 3px solid var(--ink); padding: 8px 12px; cursor: pointer; text-align: left;
+    }
+    button:hover, button:focus-visible { background: #ecebe6; outline: none; }
+    button:focus-visible { box-shadow: 0 0 0 3px var(--lime); }
+    button[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); box-shadow: inset 0 0 0 3px var(--lime); }
+    .now { background: var(--ink); color: var(--paper); border: 3px solid var(--ink); padding: 18px 22px 20px; margin-top: 22px; }
+    .now .label { text-transform: uppercase; letter-spacing: 0.08em; font-size: 14px; margin-bottom: 2px; }
+    .now h2 { margin: 0; font-size: 30px; }
+    .now .artist { margin-bottom: 14px; }
+    .karaoke { font-size: 34px; line-height: 1.25; min-height: 1.3em; margin: 0 0 6px; }
+    .karaoke .lit { color: var(--lime); text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 6px; }
+    .karaoke .quiet { opacity: 0.75; font-size: 22px; }
+    .now .next, .now .where { font-size: 16px; margin: 0; }
+    .tracks { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+    .tracks button { display: block; width: 100%; min-height: 86px; }
+    .tracks small { display: block; font-size: 15px; margin-top: 4px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 14px 0; }
+    .grid { display: flex; flex-wrap: wrap; gap: 8px; }
+    .grid button { padding: 6px 10px; font-size: 16px; }
+    .horns button { width: calc(33.33% - 6px); min-width: 230px; }
+    label { font-size: 17px; }
+    input[type="range"] { width: 280px; accent-color: var(--lime); vertical-align: middle; }
+    input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--ink); vertical-align: -3px; }
+    output { font-variant-numeric: tabular-nums; display: inline-block; min-width: 3em; }
+    .hint { font-size: 16px; max-width: 760px; }
+    table { border-collapse: collapse; font-size: 15px; margin-top: 12px; width: 100%; }
+    th, td { border: 2px solid var(--ink); padding: 4px 7px; text-align: right; font-variant-numeric: tabular-nums; }
+    th:first-child, td:first-child { text-align: left; }
+    td.bad { background: var(--ink); color: var(--paper); font-weight: bold; }
+    #checkStatus { font-size: 16px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>The Jukebox</h1>
+  <p>Every song The Catapults ever recorded. All eight of them. We are sorry, and also not.</p>
+  <p><a href="../index.html">Back to the game</a></p>
+
+  <section class="now" aria-live="off">
+    <p class="label">Now playing</p>
+    <h2 id="npTitle">Nothing yet. Pick a song.</h2>
+    <p class="artist" id="npArtist">The band is tuning up. It does not help.</p>
+    <p class="karaoke" id="karaoke"><span class="quiet">The words go here, when there are words.</span></p>
+    <p class="next" id="npNext"></p>
+    <p class="where" id="npWhere"></p>
+  </section>
+
+  <h2>Songs</h2>
+  <div class="tracks" id="tracks"></div>
+  <div class="row">
+    <button id="stop">Stop the band</button>
+    <label><input type="checkbox" id="music" checked> Music</label>
+    <label><input type="checkbox" id="sfx" checked> Sound effects</label>
+  </div>
+  <div class="row">
+    <label for="heat">How hot is the fight</label>
+    <input type="range" id="heat" min="0" max="1" step="0.01" value="1">
+    <output id="heatOut" for="heat">1.00</output>
+  </div>
+  <p class="hint">At 0 you get the drums, the bass, and the pad. Turn it up and in come the handclap, the
+    lead, the sleigh bells, the orchestra hits, the singer, and, last of all, the cowbell. Only the four
+    battle songs listen to this. The others play everything, always.</p>
+
+  <h2>War horns</h2>
+  <p class="hint">Each faction marches to its own horn. Nobody chose these on purpose.</p>
+  <div class="grid horns" id="horns"></div>
+
+  <h2>Sound effects</h2>
+  <div id="effects"></div>
+
+  <h2>Check the mix</h2>
+  <p class="hint">Renders every song for 30 seconds and every sound once, with no speakers involved, then
+    measures them. Peaks must stay under 1.0. Nothing may be silent. Loudness should hold steady.</p>
+  <div class="row">
+    <button id="check">Check the mix</button>
+    <span id="checkStatus"></span>
+  </div>
+  <div id="report"></div>
+</main>
+
+<script type="module">
+  import { GameAudio, TRACKS, TRACK_ORDER, SFX_NAMES } from '../src/audio/audio.js';
+  import { HORN_LABELS } from '../src/audio/sfx.js';
+  import { measure } from '../src/audio/meter.js';
+  import { scoreFor, songStep } from '../src/audio/score.js';
+
+  const audio = new GameAudio();
+  const $ = (id) => document.getElementById(id);
+  const make = (tag, props = {}, kids = []) => {
+    const el = Object.assign(document.createElement(tag), props);
+    for (const k of kids) el.append(k);
+    return el;
+  };
+
+  // The first touch of anything wakes the sound up. Browsers insist.
+  const wake = () => audio.resume();
+  addEventListener('pointerdown', wake, { capture: true });
+  addEventListener('keydown', wake, { capture: true });
+
+  // ---- Songs
+  const NOTES = {
+    title: 'The title song. Two key changes.',
+    meadow: 'Buttercup Crossing. Bubblegum, with cowbell.',
+    desert: 'The Long Way Round. Beach pop, steel drum.',
+    snow: 'Three Cold Corners. A power ballad.',
+    volcano: 'Mount Kaboom. Eurodance.',
+    shop: 'The upgrade break. Hold music.',
+    win: 'When you win.',
+    lose: 'When you do not.',
+  };
+  const trackButtons = {};
+  for (const id of TRACK_ORDER) {
+    const t = TRACKS[id];
+    const key = `${t.key.replace(/^([A-G])b$/, '$1-flat').replace(/^([A-G])#$/, '$1-sharp')} ${t.mode}`;
+    const b = make('button', { type: 'button' }, [
+      make('strong', { textContent: t.title }),
+      make('small', { textContent: `${NOTES[id] || ''} ${t.bpm} bpm, ${key}.` }),
+    ]);
+    b.setAttribute('aria-pressed', 'false');
+    b.addEventListener('click', async () => { await audio.resume(); audio.setMusic(id); showPressed(); });
+    trackButtons[id] = b;
+    $('tracks').append(b);
+  }
+  function showPressed() {
+    for (const [id, b] of Object.entries(trackButtons)) b.setAttribute('aria-pressed', String(audio.trackId === id));
+  }
+  $('stop').addEventListener('click', () => { audio.setMusic(null); showPressed(); });
+  $('heat').addEventListener('input', (e) => {
+    audio.setIntensity(Number(e.target.value));
+    $('heatOut').value = Number(e.target.value).toFixed(2);
+  });
+  $('music').addEventListener('change', (e) => audio.setOptions({ music: e.target.checked }));
+  $('sfx').addEventListener('change', (e) => audio.setOptions({ sfx: e.target.checked }));
+
+  // ---- Horns
+  for (const [faction, label] of Object.entries(HORN_LABELS)) {
+    const b = make('button', { type: 'button', textContent: label });
+    b.addEventListener('click', async () => { await audio.resume(); audio.sfx(`horn_${faction}`); });
+    $('horns').append(b);
+  }
+
+  // ---- Sound effects, in groups
+  const GROUPS = [
+    ['Buttons and menus', ['ui_move', 'ui_pick', 'ui_back', 'denied', 'coin', 'upgrade', 'recruit', 'order', 'alert']],
+    ['Fighting', ['swing', 'thwack', 'bonk', 'thunk', 'twang', 'crossbow', 'toss', 'launch', 'cannon', 'bardnote', 'pop',
+      'fwoosh', 'ice', 'tink', 'zap', 'sizzle', 'stink', 'wheee', 'boing', 'dodge', 'heal', 'poof', 'poof_big']],
+    ['Buildings', ['hammer', 'built', 'thud', 'clonk', 'crumble', 'keep_fall']],
+    ['Blasts', ['boom', 'keg', 'boom_big', 'rumble', 'burst']],
+    ['News', ['capture', 'round_end', 'round_start', 'exiled', 'eliminated', 'win', 'lose']],
+    ['Faction actions', ['act_storm', 'act_quake', 'act_call', 'act_frenzy', 'act_tangle', 'act_meteor']],
+  ];
+  const listed = new Set(GROUPS.flatMap(([, names]) => names));
+  const others = SFX_NAMES.filter((n) => !listed.has(n) && !n.startsWith('horn'));
+  if (others.length) GROUPS.push(['Everything else', others]);
+  for (const [title, names] of GROUPS) {
+    const grid = make('div', { className: 'grid' });
+    for (const name of names) {
+      const b = make('button', { type: 'button', textContent: name.replace(/_/g, ' ') });
+      b.addEventListener('click', async () => { await audio.resume(); audio.sfx(name); });
+      grid.append(b);
+    }
+    $('effects').append(make('h3', { textContent: title }), grid);
+  }
+
+  // ---- Now playing, and the karaoke line
+  let shown = '';
+  function paint() {
+    const np = audio.nowPlaying();
+    const key = `${np.track}|${np.lyric}|${np.lit}|${np.next}|${np.section}`;
+    if (key !== shown) {
+      shown = key;
+      $('npTitle').textContent = np.title || 'Nothing yet. Pick a song.';
+      $('npArtist').textContent = np.artist ? `by ${np.artist}` : 'The band is tuning up. It does not help.';
+      const k = $('karaoke');
+      k.textContent = '';
+      if (np.lyric) {
+        k.append(make('span', { className: 'lit', textContent: np.lyric.slice(0, np.lit) }), np.lyric.slice(np.lit));
+      } else {
+        k.append(make('span', { className: 'quiet', textContent: np.track ? '(the band plays on)' : 'The words go here, when there are words.' }));
+      }
+      $('npNext').textContent = np.next ? `Next: ${np.next}` : '';
+      $('npWhere').textContent = np.section ? `Part of the song: ${np.section}.` : '';
+    }
+    requestAnimationFrame(paint);
+  }
+  requestAnimationFrame(paint);
+
+  // ---- Measuring, with no ears
+
+  const RATE = 44100;
+  const round = (x, n = 1) => (Number.isFinite(x) ? Number(x.toFixed(n)) : x);
+
+  async function measureTrack(id, { seconds = 30, intensity = 1, only = null, skip = 0.5 } = {}) {
+    const ctx = new OfflineAudioContext(2, RATE * seconds, RATE);
+    const t0 = performance.now();
+    const buf = await audio.renderTo(ctx, id, seconds, { intensity, only });
+    const ms = performance.now() - t0;
+    const m = measure([buf.getChannelData(0), buf.getChannelData(1)], RATE, { skip });
+    return { id, intensity, only, renderMs: Math.round(ms), ...m };
+  }
+
+  async function measureSfx(name, { volume = 1 } = {}) {
+    const ctx = new OfflineAudioContext(2, RATE * 3, RATE);
+    const buf = await audio.renderSfxTo(ctx, name, { volume });
+    return { name, ...measure([buf.getChannelData(0), buf.getChannelData(1)], RATE, { window: 0.05 }) };
+  }
+
+  // A fight of a couple of hundred units, as events, frame by frame, rendered offline.
+  async function measureBrawl({ seconds = 8, units = 200, music = 'volcano' } = {}) {
+    const ctx = new OfflineAudioContext(2, RATE * seconds, RATE);
+    const a = new GameAudio({ seed: 3 });
+    a.init(ctx);
+    if (music) { a.setMusic(music); a.scheduleTo(seconds); }
+    let seed = 1;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const kinds = ['arrow', 'bolt', 'rock', 'acorn', 'fire', 'ice', 'spark', 'note', 'pod', 'log', 'goblin', 'stink'];
+    let events = 0;
+    for (let f = 0; f < seconds * 60; f++) {
+      const list = [];
+      // About one swing and one landing per unit every second and a bit, and a few goodbyes.
+      for (let i = 0; i < units / 70; i++) {
+        const k = rnd() < 0.5 ? 'melee' : kinds[Math.floor(rnd() * kinds.length)];
+        list.push({ type: 'attack', unit: i, owner: 0, kind: k, x: 100, y: 100 });
+        list.push({ type: 'hit', x: 100, y: 100, kind: k, target: Math.floor(rnd() * 999), building: rnd() < 0.1, dmg: 10 });
+      }
+      if (rnd() < 0.12) list.push({ type: 'death', unit: 1, owner: 1, faction: 'orcs', unitType: rnd() < 0.2 ? 'ogre' : 'conscript', x: 1, y: 1, by: 0 });
+      if (rnd() < 0.02) list.push({ type: 'boom', x: 1, y: 1, r: 120, kind: ['keg', 'meteor', 'cannon', 'burst'][Math.floor(rnd() * 4)] });
+      if (rnd() < 0.03) list.push({ type: 'zap', fromX: 0, fromY: 0, toX: 1, toY: 1, x: 1, y: 1 });
+      events += list.length;
+      a.onEvents(list, { at: f / 60, audible: () => true });
+    }
+    const buf = await ctx.startRendering();
+    const m = measure([buf.getChannelData(0), buf.getChannelData(1)], RATE, { skip: 0.5 });
+    return { units, events, played: a.throttle.played, skipped: a.throttle.skipped, ...m };
+  }
+
+  async function measureAll({ seconds = 30 } = {}) {
+    const out = [];
+    for (const id of TRACK_ORDER) out.push(await measureTrack(id, { seconds }));
+    return out;
+  }
+
+  // Switches songs and heat on the live clock for a while, and reports how the scheduler kept up.
+  async function liveTest({ seconds = 20 } = {}) {
+    await audio.resume();
+    const ctx = audio.ctx;
+    const startClock = ctx.currentTime;
+    const startWall = performance.now();
+    const before = { ...audio.stats };
+    const lines = new Set();
+    const sections = new Set();
+    let switches = 0, i = 0;
+    while (performance.now() - startWall < seconds * 1000) {
+      audio.setMusic(TRACK_ORDER[i++ % TRACK_ORDER.length]);
+      switches++;
+      for (let k = 0; k < 6; k++) {
+        audio.setIntensity(((k * 37 + i * 11) % 100) / 100);
+        audio.sfx(SFX_NAMES[(k * 7 + i * 13) % SFX_NAMES.length]);
+        const np = audio.nowPlaying();
+        if (np.lyric) lines.add(`${np.track}: ${np.lyric}`);
+        if (np.section) sections.add(`${np.track}/${np.section}`);
+        await new Promise((ok) => setTimeout(ok, 400));
+      }
+    }
+    // Then sit on one song a while, so a few lyric lines go by in order.
+    audio.setMusic('title');
+    audio.setIntensity(1);
+    const karaoke = [];
+    for (let k = 0; k < 40; k++) {
+      const np = audio.nowPlaying();
+      karaoke.push(`${(ctx.currentTime - startClock).toFixed(2)} ${np.section} | ${np.lyric.slice(0, np.lit)}[${np.lyric.slice(np.lit)}]`);
+      await new Promise((ok) => setTimeout(ok, 250));
+    }
+    const after = audio.stats;
+    const delta = Object.fromEntries(Object.keys(after).map((k) => [k, after[k] - (before[k] || 0)]));
+    return {
+      state: ctx.state, sampleRate: ctx.sampleRate,
+      clockSeconds: round(ctx.currentTime - startClock, 2), wallSeconds: round((performance.now() - startWall) / 1000, 2),
+      switches, stats: delta, lyricLinesSeen: lines.size, sectionsSeen: sections.size, karaoke,
+    };
+  }
+
+  // The table on this page.
+  function cell(v, bad = false) { return make('td', { textContent: String(v), className: bad ? 'bad' : '' }); }
+  $('check').addEventListener('click', async () => {
+    $('check').disabled = true;
+    $('checkStatus').textContent = 'Rendering. This takes a little while.';
+    $('report').textContent = '';
+    try {
+      const songs = await measureAll({ seconds: 30 });
+      const t = make('table');
+      t.append(make('tr', {}, ['Song', 'Peak', 'RMS dB', 'Quietest half-second', 'Loudest', 'Silent', 'DC', 'Bass', 'Mids', 'Highs']
+        .map((h) => make('th', { textContent: h }))));
+      for (const m of songs) {
+        t.append(make('tr', {}, [
+          cell(TRACKS[m.id].title), cell(round(m.peak, 3), m.peak >= 1), cell(round(m.rmsDb)),
+          cell(round(m.windowRmsDb.min)), cell(round(m.windowRmsDb.max)), cell(m.silentWindows, m.silentWindows > 0),
+          cell(m.dc.toExponential(1), Math.abs(m.dc) > 0.005),
+          cell(`${Math.round(m.bands.bass * 100)}%`), cell(`${Math.round(m.bands.mids * 100)}%`), cell(`${Math.round(m.bands.highs * 100)}%`),
+        ]));
+      }
+      $('report').append(make('h3', { textContent: 'Songs, 30 seconds each' }), t);
+      const s = make('table');
+      s.append(make('tr', {}, ['Sound', 'Peak', 'RMS dB', 'Rings for (s)'].map((h) => make('th', { textContent: h }))));
+      for (const name of SFX_NAMES) {
+        const m = await measureSfx(name);
+        s.append(make('tr', {}, [cell(name), cell(round(m.peak, 3), m.peak >= 1 || m.peak < 0.01), cell(round(m.rmsDb)), cell(round(m.ringsFor, 2), m.ringsFor > 2.5)]));
+      }
+      $('report').append(make('h3', { textContent: 'Sound effects' }), s);
+      $('checkStatus').textContent = 'Done.';
+    } catch (err) {
+      $('checkStatus').textContent = `That went wrong: ${err.message}`;
+    } finally {
+      $('check').disabled = false;
+    }
+  });
+
+  window.jukebox = { audio, measureTrack, measureSfx, measureAll, measureBrawl, liveTest, scoreFor, songStep };
+</script>
+</body>
+</html>

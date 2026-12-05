@@ -1,0 +1,510 @@
+// Tests for the music and the sound effects, done with no ears. Run with: node --test test/audio.test.mjs
+// The songs are data, so most of this reads the score: the notes that will be played, step by step.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { TRACKS, TRACK_ORDER, DRUMS, BASS, PADS } from '../src/audio/songs.js';
+import { compileSong, songStep, lyricAt } from '../src/audio/score.js';
+import {
+  midiToFreq, noteToMidi, parseChord, chordPcs, parseNotes, degreeSemis, voiceLead, splitLyric,
+  vowelsOf, VOWELS, layerGains, LAYERS, LAYER_RAMPS, pc, SCALES, NOTE_PC,
+} from '../src/audio/theory.js';
+import {
+  EVENT_TYPES, soundsFor, lookups, SILENT, PROJECTILES, BOOM_KINDS, ACTION_IDS, FACTION_IDS,
+  LAUNCH_SOUND, LANDING_SOUND, BUILDING_HIT, Throttle, SFX_RULES,
+} from '../src/audio/events.js';
+import { SFX_NAMES } from '../src/audio/sfx.js';
+import { measure, db } from '../src/audio/meter.js';
+import { GameAudio, TRACKS as AUDIO_TRACKS } from '../src/audio/audio.js';
+
+const scores = Object.fromEntries(TRACK_ORDER.map((id) => [id, compileSong(TRACKS[id])]));
+const MAP_SONGS = ['meadow', 'desert', 'snow', 'volcano'];
+// Section 5.3 of the spec, copied here on purpose so the test notices if events.js drifts.
+const SPEC_EVENTS = ['spawn', 'attack', 'hit', 'dodge', 'death', 'build', 'built', 'razed', 'bounty', 'captured',
+  'recruit', 'march', 'order', 'action', 'boom', 'zap', 'heal', 'alert', 'round_end', 'round_start', 'pick',
+  'exiled', 'eliminated', 'over', 'denied'];
+
+// Every note of a part, with the step it falls on.
+function notesOf(score, part) {
+  const out = [];
+  score.events.forEach((list, step) => { for (const ev of list) if (ev.part === part) out.push({ step, ev }); });
+  return out;
+}
+
+test('notes turn into the right pitches', () => {
+  assert.equal(midiToFreq(69), 440);
+  assert.equal(noteToMidi('A4'), 69);
+  assert.equal(noteToMidi('C4'), 60);
+  assert.equal(noteToMidi('Bb3'), 58);
+  assert.ok(Math.abs(midiToFreq(60) - 261.63) < 0.01);
+  assert.throws(() => noteToMidi('H2'));
+});
+
+test('chords are spelled right', () => {
+  assert.deepEqual(parseChord('I').intervals, [0, 4, 7]);
+  assert.equal(parseChord('vi').root, 9);
+  assert.deepEqual(parseChord('vi').intervals, [0, 3, 7]);
+  assert.deepEqual(parseChord('V7').intervals, [0, 4, 7, 10]);
+  assert.deepEqual(parseChord('ii7').intervals, [0, 3, 7, 10]);
+  assert.deepEqual(parseChord('Imaj7').intervals, [0, 4, 7, 11]);
+  assert.deepEqual(parseChord('Vsus4').intervals, [0, 5, 7]);
+  assert.equal(parseChord('V/7').bass, 11, 'V with the leading tone in the bass');
+  assert.equal(parseChord('VII', 'minor').root, 10);
+  assert.equal(parseChord('bVII').root, 10);
+  assert.deepEqual(chordPcs(parseChord('IV'), NOTE_PC.D), [7, 11, 2], 'IV in D is G, B, D');
+  assert.throws(() => parseChord('VIII'));
+});
+
+test('melodies are written as scale degrees', () => {
+  const notes = parseNotes("5,:2 1 3' !#4:8 r +2");
+  assert.equal(notes.length, 6);
+  assert.deepEqual(notes.map((n) => n.len), [2, 2, 2, 8, 8, 8], 'a length carries on until it changes');
+  assert.equal(degreeSemis(notes[0]), -5);
+  assert.equal(degreeSemis(notes[2]), 16);
+  assert.equal(degreeSemis(notes[3]), 6);
+  assert.ok(notes[3].wrong);
+  assert.ok(notes[4].rest);
+  assert.ok(notes[5].slur);
+  assert.equal(degreeSemis(parseNotes('3')[0], 'minor'), 3);
+  assert.throws(() => parseNotes('8'));
+});
+
+test('the pad moves from chord to chord as little as it can', () => {
+  let prev = null;
+  let moved = 0;
+  for (const sym of ['I', 'V', 'vi', 'IV', 'I', 'V', 'vi', 'IV']) {
+    const pcs = chordPcs(parseChord(sym), 0);
+    const v = voiceLead(prev, pcs, 52, 74);
+    assert.deepEqual([...v.map(pc)].sort(), [...pcs].sort());
+    assert.ok(v.every((n) => n >= 52 && n <= 74));
+    if (prev) moved += v.reduce((sum, n, i) => sum + Math.abs(n - prev[i]), 0);
+    prev = v;
+  }
+  assert.ok(moved / 7 <= 5, `each change moves ${moved / 7} semitones in all, on average`);
+});
+
+test('every track has what the game needs', () => {
+  assert.deepEqual(TRACK_ORDER, ['title', 'meadow', 'desert', 'snow', 'volcano', 'shop', 'win', 'lose']);
+  assert.equal(AUDIO_TRACKS, TRACKS);
+  for (const id of TRACK_ORDER) {
+    const t = TRACKS[id];
+    assert.equal(t.id, id);
+    assert.ok(t.title && typeof t.title === 'string', id);
+    assert.equal(t.artist, 'The Catapults');
+    assert.ok(t.bpm >= 60 && t.bpm <= 160, `${id} bpm`);
+    assert.ok(NOTE_PC[t.key] !== undefined, `${id} key`);
+    assert.ok(SCALES[t.mode], `${id} mode`);
+    assert.equal(typeof t.followsIntensity, 'boolean');
+    assert.ok(t.form.length && Object.keys(t.sections).length && Object.keys(t.phrases).length);
+  }
+  for (const id of MAP_SONGS) assert.ok(TRACKS[id].followsIntensity, `${id} should answer to the fight`);
+  assert.ok(Math.abs(TRACKS.meadow.bpm - 124) <= 4 && Math.abs(TRACKS.desert.bpm - 100) <= 4);
+  assert.ok(Math.abs(TRACKS.snow.bpm - 72) <= 4 && Math.abs(TRACKS.volcano.bpm - 138) <= 4);
+});
+
+test('drum, bass, and pad patterns line up with the bars', () => {
+  for (const [name, pat] of Object.entries(DRUMS)) {
+    const lengths = new Set(Object.values(pat).map((lane) => lane.length));
+    assert.equal(lengths.size, 1, `drum pattern ${name} has lanes of different lengths`);
+    const [len] = lengths;
+    assert.ok(len % 16 === 0 || len % 20 === 0, `drum pattern ${name} is ${len} steps`);
+    for (const lane of Object.values(pat)) assert.match(lane, /^[.xXoO123]+$/);
+  }
+  for (const [name, text] of Object.entries(BASS)) {
+    assert.ok(text.length % 16 === 0 || text.length % 20 === 0, `bass ${name}`);
+    assert.match(text, /^[-.13578a]+$/, `bass ${name}`);
+  }
+  for (const [name, text] of Object.entries(PADS)) {
+    assert.ok(text.length % 16 === 0 || text.length % 20 === 0, `pad ${name}`);
+    assert.match(text, /^[-.xa]+$/, `pad ${name}`);
+  }
+  // Every section's patterns fit its own bars, and every phrase fits its section.
+  for (const id of TRACK_ORDER) {
+    const t = TRACKS[id];
+    for (const [name, sec] of Object.entries(t.sections)) {
+      const steps = sec.steps || 16;
+      for (const drums of [sec.drums, sec.fill].filter(Boolean)) {
+        for (const lane of Object.values(DRUMS[drums])) assert.equal(lane.length % steps, 0, `${id} ${name} ${drums}`);
+      }
+      if (sec.bass) assert.equal(BASS[sec.bass].length % steps, 0, `${id} ${name} bass`);
+      const pad = typeof sec.pad === 'string' ? sec.pad : sec.pad && sec.pad.pattern;
+      if (pad) assert.equal(PADS[pad].length % steps, 0, `${id} ${name} pad`);
+      for (const entry of [...(sec.vocal || []), ...(sec.lead || [])]) {
+        if (entry === 'vocal') continue;
+        const [bar, phraseName] = entry;
+        const p = t.phrases[phraseName];
+        const notes = parseNotes(typeof p === 'string' ? p : p.notes);
+        const len = notes.reduce((sum, n) => sum + n.len, 0) - ((p && p.pickup) || 0);
+        assert.ok(bar * steps + len <= sec.bars * steps, `${id} ${name}: "${phraseName}" runs past the section`);
+      }
+    }
+  }
+});
+
+test('every song compiles, and loops at a sensible length', () => {
+  for (const id of TRACK_ORDER) {
+    const s = scores[id];
+    assert.ok(s.totalSteps > 0);
+    assert.ok(s.bars.some((b) => b.start === s.loopStep), `${id} loops to the top of a bar`);
+    assert.ok(s.events.some((list) => list.length), `${id} has notes`);
+  }
+  for (const id of MAP_SONGS) {
+    assert.ok(scores[id].loopLength >= 60 && scores[id].loopLength <= 240, `${id} loops every ${scores[id].loopLength} s`);
+  }
+  assert.ok(scores.title.loopLength >= 60);
+  assert.ok(scores.shop.loopLength >= 30, 'the hold music outlasts the pick');
+  // The win and lose songs start with a short sting, then loop the song part.
+  for (const id of ['win', 'lose']) {
+    const sting = scores[id].loopStep * scores[id].stepDur;
+    assert.ok(sting > 2 && sting < 12, `${id} sting is ${sting} s`);
+  }
+});
+
+test('after the end, a song goes back to its loop point', () => {
+  for (const id of TRACK_ORDER) {
+    const s = scores[id];
+    assert.equal(songStep(s, 5), 5);
+    assert.equal(songStep(s, s.totalSteps), s.loopStep);
+    assert.equal(songStep(s, s.totalSteps + 7), s.loopStep + 7);
+    assert.equal(songStep(s, s.totalSteps + (s.totalSteps - s.loopStep) * 3 + 2), s.loopStep + 2);
+  }
+});
+
+test('the singer and the lead stay in key, apart from wrong notes marked as wrong', () => {
+  let marked = 0;
+  for (const id of TRACK_ORDER) {
+    const s = scores[id];
+    for (const part of ['vocal', 'lead']) {
+      for (const { step, ev } of notesOf(s, part)) {
+        const inKey = s.scale.includes(pc(ev.midi - ev.tonicPc));
+        if (ev.wrong) {
+          marked++;
+          assert.ok(!inKey, `${id} ${part} at step ${step} is marked wrong but is in key`);
+        } else assert.ok(inKey, `${id} ${part} at step ${step} (${s.bars[s.barOf[step]].section}) is out of key`);
+      }
+    }
+  }
+  assert.ok(marked >= 3, 'Gary\'s solo and the sad trombone have their wrong notes');
+});
+
+test('the singer lands on a note of the chord on the strong beats', () => {
+  for (const id of TRACK_ORDER) {
+    const s = scores[id];
+    let strong = 0, good = 0;
+    for (const { step, ev } of notesOf(s, 'vocal')) {
+      if (ev.spoken) continue;
+      const { bar, chord } = s.chordAt(step);
+      if ((step - bar.start) % 8 !== 0) continue;
+      strong++;
+      if (chordPcs(chord, bar.tonicPc).includes(pc(ev.midi))) good++;
+    }
+    if (strong) assert.ok(good / strong >= 0.9, `${id}: ${good} of ${strong}`);
+  }
+});
+
+test('the bass plays the chord, or walks into the next one', () => {
+  for (const id of TRACK_ORDER) {
+    const s = scores[id];
+    for (const { step, ev } of notesOf(s, 'bass')) {
+      const { bar, chord } = s.chordAt(step);
+      if (ev.approach) {
+        assert.ok(s.scale.includes(pc(ev.midi - bar.tonicPc)), `${id} approach at ${step} is in key`);
+        continue;
+      }
+      const ok = chordPcs(chord, bar.tonicPc).includes(pc(ev.midi)) || pc(ev.midi) === pc(bar.tonicPc + chord.bass);
+      assert.ok(ok, `${id} bass at step ${step} plays ${ev.midi} over ${chord.symbol}`);
+      assert.ok(ev.midi >= 33 && ev.midi <= 60, `${id} bass ${ev.midi} is in the bass's range`);
+    }
+  }
+});
+
+test('the pad and the orchestra hits play only the notes of the chord', () => {
+  for (const id of TRACK_ORDER) {
+    const s = scores[id];
+    for (const part of ['pad', 'orch']) {
+      for (const { step, ev } of notesOf(s, part)) {
+        const { bar, chord } = s.chordAt(step);
+        const pcs = chordPcs(chord, bar.tonicPc);
+        for (const n of ev.notes) assert.ok(pcs.includes(pc(n)), `${id} ${part} at ${step}`);
+      }
+    }
+  }
+});
+
+test('key changes go where the timeline says', () => {
+  const changes = (id) => scores[id].keyChanges.map((k) => [k.section, k.from, k.to]);
+  // The anthem: up one for the first last chorus, up two more for the real last chorus, then home.
+  assert.deepEqual(changes('title'), [['chorus', 0, 1], ['chorusX', 1, 3], ['turnaround', 3, 0]]);
+  for (const id of MAP_SONGS) {
+    const list = changes(id);
+    assert.ok(list.length >= 2, `${id} has a key change`);
+    assert.ok(list[0][0] === 'chorus' && list[0][2] > 0, `${id} goes up into the last chorus`);
+    assert.deepEqual(list[list.length - 1], ['turnaround', list[list.length - 1][1], 0], `${id} comes home for the turnaround`);
+    const last = scores[id].bars[scores[id].bars.length - 1];
+    assert.equal(last.section, 'turnaround');
+  }
+  // In a raised chorus, the singer sings the very same tune, exactly that many semitones higher.
+  for (const id of ['title', ...MAP_SONGS]) {
+    const s = scores[id];
+    const runs = [];
+    for (const bar of s.bars) {
+      if (bar.section !== 'chorus' || bar.sectionBar !== 0) continue;
+      // From its own pickup (two steps early) up to, but not into, the next chorus's pickup.
+      const from = bar.start - 2, until = bar.start + 8 * 16 - 2;
+      runs.push({ shift: bar.shift, notes: notesOf(s, 'vocal').filter(({ step }) => step >= from && step < until).map(({ ev }) => ev.midi) });
+    }
+    const plain = runs.find((r) => r.shift === 0);
+    const raised = runs.find((r) => r.shift > 0);
+    assert.ok(plain && raised, `${id} has a plain and a raised chorus`);
+    assert.deepEqual(raised.notes, plain.notes.map((m) => m + raised.shift), `${id} raised chorus`);
+  }
+  // And every bar knows its own key.
+  for (const id of TRACK_ORDER) for (const bar of scores[id].bars) assert.equal(bar.tonicPc, pc(NOTE_PC[TRACKS[id].key] + bar.shift));
+});
+
+test('a fill every eight bars, and one fill that runs a beat too long', () => {
+  for (const id of ['title', 'meadow', 'desert', 'snow', 'volcano']) {
+    const s = scores[id];
+    const t = TRACKS[id];
+    let filled = 0;
+    for (const bar of s.bars) {
+      const sec = t.sections[bar.section];
+      if (!sec.fill || (bar.sectionBar + 1) % 8 !== 0) continue;
+      const fill = DRUMS[sec.fill];
+      const parts = new Set();
+      for (let i = bar.start; i < bar.start + bar.steps; i++) for (const ev of s.events[i]) parts.add(ev.part);
+      // The fill's toms and snares are what make it a fill. (Hats may be open or closed, so skip them.)
+      for (const lane of Object.keys(fill)) if (lane !== 'hat') assert.ok(parts.has(lane), `${id} fill bar plays ${lane}`);
+      filled++;
+    }
+    assert.ok(filled >= 3, `${id} has ${filled} fills`);
+  }
+  const long = scores.snow.bars.filter((b) => b.steps === 20);
+  assert.equal(long.length, 1, 'the power ballad has one five-beat bar');
+  assert.ok(notesOf(scores.snow, 'tom').filter(({ step }) => step >= long[0].start && step < long[0].start + 20).length >= 12);
+});
+
+test('lyric lines line up with what the singer sings', () => {
+  for (const id of TRACK_ORDER) {
+    const s = scores[id];
+    const vocal = notesOf(s, 'vocal');
+    let prevEnd = -1;
+    for (const span of s.lyrics) {
+      assert.ok(span.start >= prevEnd, `${id}: "${span.line}" overlaps the line before`);
+      prevEnd = span.end;
+      const mine = vocal.filter(({ step }) => step >= span.start && step < span.lastEnd);
+      assert.ok(mine.length, `${id}: "${span.line}" has notes`);
+      assert.equal(mine[0].step, span.start, `${id}: "${span.line}" shows up as its first note is sung`);
+      const last = mine[mine.length - 1];
+      assert.equal(last.step + last.ev.dur, span.lastEnd);
+      assert.ok(span.end >= span.lastEnd || s.lyrics.some((o) => o.start === span.end), `${id}: "${span.line}" stays up until it is sung`);
+      // One syllable for each note that starts a syllable, in order, and the karaoke light follows.
+      assert.equal(span.syllables.length, mine.filter(({ ev }) => !ev.slur).length, `${id}: "${span.line}"`);
+      assert.deepEqual(span.syllables.map((x) => x.step), mine.filter(({ ev }) => !ev.slur).map(({ step }) => step));
+      const middle = span.syllables[Math.floor(span.syllables.length / 2)];
+      const now = lyricAt(s, middle.step);
+      assert.equal(now.line, span.line);
+      assert.equal(now.lit, middle.end);
+      assert.equal(lyricAt(s, span.lastEnd - 1).lit, span.line.length);
+    }
+    // Between lines, the lyric is empty, and every sung note belongs to a line.
+    for (const { step } of vocal) assert.ok(s.lyrics.some((l) => step >= l.start && step < l.lastEnd), `${id} note at ${step} has a line`);
+  }
+  assert.equal(lyricAt(scores.title, 0).line, '', 'the intro has no words');
+  assert.equal(lyricAt(scores.title, 0).next, 'I saw you on the battlements');
+});
+
+test('lyrics are in the house style: clean, short, and no shouting', () => {
+  for (const id of TRACK_ORDER) {
+    for (const span of scores[id].lyrics) {
+      assert.ok(!span.line.includes('!'), `${id}: "${span.line}" shouts`);
+      assert.ok(!span.line.includes('|'), `${id}: "${span.line}" still has syllable marks`);
+      assert.ok(span.line.length <= 48, `${id}: "${span.line}" is too long for the title page`);
+    }
+  }
+  const all = TRACK_ORDER.flatMap((id) => scores[id].lyrics.map((l) => l.line)).join(' ');
+  assert.match(all, /You took my keep, now take my hand/);
+});
+
+test('every syllable has a vowel the singer can sing', () => {
+  for (const id of TRACK_ORDER) {
+    for (const [name, p] of Object.entries(TRACKS[id].phrases)) {
+      if (typeof p === 'string' || !p.line) continue;
+      for (const syl of splitLyric(p.line).syllables) {
+        const v = vowelsOf(syl.text);
+        assert.ok(v.length >= 1 && v.every((x) => VOWELS[x]), `${id} ${name} "${syl.text}"`);
+      }
+    }
+  }
+  assert.deepEqual(vowelsOf('bay'), ['e', 'i']);
+  assert.deepEqual(vowelsOf('keep'), ['i']);
+  assert.deepEqual(vowelsOf('you'), ['u']);
+  assert.deepEqual(vowelsOf('heart'), ['a']);
+  assert.deepEqual(vowelsOf('snow'), ['o']);
+  assert.deepEqual(vowelsOf('now'), ['a', 'u']);
+  assert.deepEqual(splitLyric('Ca|ta|pult my heart').text, 'Catapult my heart');
+});
+
+test('the singer slides into notes and lands a touch flat now and then', () => {
+  for (const id of ['title', 'meadow', 'snow']) {
+    const sung = notesOf(scores[id], 'vocal').filter(({ ev }) => !ev.spoken).map(({ ev }) => ev);
+    const flat = sung.filter((ev) => ev.flat);
+    assert.ok(flat.length >= 3 && flat.length < sung.length * 0.4, `${id}: ${flat.length} of ${sung.length} flat`);
+    assert.ok(flat.every((ev) => ev.flat > 0 && ev.flat <= 40));
+    assert.ok(sung.some((ev) => ev.from != null), `${id} slides from note to note`);
+  }
+});
+
+test('the heat of the fight brings the band in, layer by layer, and the cowbell last', () => {
+  const cold = layerGains(0);
+  const hot = layerGains(1);
+  for (const name of ['drums', 'bass', 'pad']) assert.equal(cold[name], 1);
+  for (const name of LAYERS) assert.equal(hot[name], 1, name);
+  for (const name of ['clap', 'lead', 'bells', 'orch', 'vocal', 'cowbell']) assert.equal(cold[name], 0, name);
+  let prev = layerGains(0);
+  for (let x = 0.05; x <= 1.0001; x += 0.05) {
+    const g = layerGains(x);
+    for (const name of LAYERS) assert.ok(g[name] >= prev[name], `${name} never drops as it heats up`);
+    prev = g;
+  }
+  assert.ok(LAYER_RAMPS.cowbell[0] >= Math.max(...Object.values(LAYER_RAMPS).filter(Boolean).map((r) => r[0])));
+  assert.ok(LAYER_RAMPS.vocal[0] > LAYER_RAMPS.lead[0], 'the singer comes in after the lead');
+  assert.deepEqual(layerGains(7), hot);
+  assert.deepEqual(layerGains(-1), cold);
+});
+
+test('every game event has a sound, or a reason to be quiet', () => {
+  assert.deepEqual([...EVENT_TYPES].sort(), [...SPEC_EVENTS].sort());
+  const game = {
+    players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'bot' }],
+    unitById: (id) => (id === 9 ? { type: 'catapult' } : { type: 'conscript' }),
+  };
+  const look = lookups(game);
+  const samples = {
+    spawn: { unit: 1, owner: 0 }, attack: { unit: 1, owner: 0, kind: 'arrow' }, hit: { kind: 'melee', target: 4, building: false, dmg: 9 },
+    dodge: { unit: 1 }, death: { unit: 1, owner: 1, faction: 'orcs', unitType: 'ogre', by: 0 },
+    build: { building: 1, owner: 0, kind: 'tower' }, built: { building: 1, owner: 0, kind: 'tower' },
+    razed: { building: 1, owner: 1, kind: 'mine', by: 0 }, bounty: { player: 0, amount: 50 },
+    captured: { zone: 1, player: 0, from: null }, recruit: { player: 0, party: 0, unit: 'archer' },
+    march: { player: 0, party: 1, route: 'r1' }, order: { player: 0, party: null }, action: { player: 0, id: 'call' },
+    boom: { r: 140, kind: 'meteor' }, zap: { fromX: 0, fromY: 0, toX: 1, toY: 1 }, heal: {},
+    alert: { player: 0, kind: 'keep' }, round_end: { round: 1 }, round_start: { round: 2 }, pick: { player: 0, upgrade: 'b_blades' },
+    exiled: { player: 0, host: 2 }, eliminated: { player: 1 }, over: { winner: 0, kind: 'conquest' }, denied: { player: 0, reason: 'gold' },
+  };
+  for (const type of SPEC_EVENTS) {
+    const sounds = soundsFor({ type, x: 10, y: 10, ...samples[type] }, look);
+    if (SILENT[type]) assert.equal(sounds.length, 0, `${type} is quiet on purpose: ${SILENT[type]}`);
+    else assert.ok(sounds.length >= 1, `${type} makes a sound`);
+    for (const s of sounds) {
+      assert.ok(SFX_NAMES.includes(s.name), `${type} plays "${s.name}", which exists`);
+      assert.ok(['world', 'near', 'ui'].includes(s.where));
+    }
+  }
+  // Things only a person needs to hear stay quiet for bots.
+  for (const type of ['recruit', 'order', 'pick', 'alert', 'bounty']) {
+    assert.equal(soundsFor({ type, player: 1, x: 1, y: 1 }, look).length, 0, `a bot's ${type} is quiet`);
+  }
+  // A catapult launches; a rock lobber just tosses.
+  assert.equal(soundsFor({ type: 'attack', unit: 9, kind: 'rock' }, look)[0].name, 'launch');
+  assert.equal(soundsFor({ type: 'attack', unit: 1, kind: 'rock' }, look)[0].name, 'toss');
+  assert.equal(soundsFor({ type: 'razed', kind: 'keep', owner: 1, by: 0 }, look)[0].name, 'keep_fall');
+  // Your own recruit is a button press; a barracks doing it for you is background.
+  assert.equal(soundsFor({ type: 'recruit', player: 0, party: 0, unit: 'conscript' }, look)[0].where, 'ui');
+  assert.equal(soundsFor({ type: 'recruit', player: 0, party: 0, unit: 'conscript', building: 7 }, look)[0].where, 'world');
+});
+
+test('every projectile, blast, and faction action has its own sound', () => {
+  for (const kind of PROJECTILES) {
+    assert.ok(SFX_NAMES.includes(LAUNCH_SOUND[kind]), `launching ${kind}`);
+    assert.ok(kind in LANDING_SOUND, `landing ${kind} on a unit is decided`);
+    assert.ok(kind in BUILDING_HIT, `landing ${kind} on a building is decided`);
+    for (const building of [false, true]) {
+      for (const s of soundsFor({ type: 'hit', kind, target: 1, building })) assert.ok(SFX_NAMES.includes(s.name), `${kind} on ${building ? 'a building' : 'a unit'}`);
+    }
+  }
+  assert.equal(soundsFor({ type: 'hit', kind: 'arrow', building: true })[0].name, 'thunk', 'an arrow in a wall goes thunk');
+  assert.equal(soundsFor({ type: 'hit', kind: 'melee', building: true })[0].name, 'thud');
+  for (const kind of BOOM_KINDS) assert.ok(SFX_NAMES.includes(soundsFor({ type: 'boom', kind, r: 100 })[0].name), kind);
+  const actions = ACTION_IDS.map((id) => soundsFor({ type: 'action', id, player: 0 })[0].name);
+  assert.equal(new Set(actions).size, ACTION_IDS.length, 'six actions, six sounds');
+  for (const name of actions) assert.ok(SFX_NAMES.includes(name));
+});
+
+test('each faction marches to its own silly horn', () => {
+  const horns = FACTION_IDS.map((faction) => {
+    const look = lookups({ players: [{ faction, kind: 'human' }] });
+    return soundsFor({ type: 'march', player: 0, party: 0, x: 0, y: 0 }, look)[0].name;
+  });
+  assert.equal(new Set(horns).size, 6);
+  for (const h of horns) assert.ok(SFX_NAMES.includes(h), h);
+  assert.equal(soundsFor({ type: 'march', player: 3, faction: 'elves' })[0].name, 'horn_elves', 'a faction on the event works too');
+  assert.equal(soundsFor({ type: 'march', player: 3 }, lookups(null))[0].name, 'horn', 'with nothing to go on, a plain horn');
+});
+
+test('a fight of two hundred does not turn into a wall of noise', () => {
+  const throttle = new Throttle();
+  let peak = 0, played = 0;
+  const perSecond = [];
+  for (let frame = 0; frame < 60 * 5; frame++) {
+    const now = frame / 60;
+    for (let i = 0; i < 6; i++) {
+      for (const name of ['swing', 'thwack', 'twang', 'thunk', 'poof']) {
+        if (throttle.allow(name, now)) { throttle.started(name, now, 0.15); played++; }
+      }
+    }
+    peak = Math.max(peak, throttle.count);
+    if (frame % 60 === 59) { perSecond.push(played); played = 0; }
+  }
+  assert.ok(peak <= throttle.voices, `at most ${throttle.voices} chatter sounds at once, saw ${peak}`);
+  for (const n of perSecond) assert.ok(n <= 90, `${n} sounds in a second`);
+  assert.ok(throttle.skipped > throttle.played * 5, 'most of the din is held back');
+  // A button press still gets through a full mix, and so does an alarm.
+  assert.ok(throttle.allow('ui_pick', 5.001));
+  assert.ok(throttle.allow('alert', 5.002));
+  // The same sound cannot fire twice inside its gap.
+  const t = new Throttle();
+  assert.ok(t.allow('coin', 1)); t.started('coin', 1, 0.3);
+  assert.ok(!t.allow('coin', 1 + SFX_RULES.coin.gap / 2));
+  assert.ok(t.allow('coin', 1 + SFX_RULES.coin.gap + 0.001));
+});
+
+test('the meter hears what it is meant to', () => {
+  const rate = 8000;
+  const sine = (f, amp, seconds = 2, dc = 0) => Float32Array.from({ length: rate * seconds }, (_, i) => amp * Math.sin((2 * Math.PI * f * i) / rate) + dc);
+  const hum = measure([sine(100, 0.5)], rate);
+  assert.ok(Math.abs(hum.peak - 0.5) < 0.01);
+  assert.ok(Math.abs(hum.rmsDb - db(0.5 / Math.SQRT2)) < 0.1);
+  assert.ok(hum.bands.bass > 0.95);
+  assert.equal(hum.silentWindows, 0);
+  const whistle = measure([sine(1000, 0.2)], rate);
+  assert.ok(whistle.bands.mids > 0.95);
+  assert.ok(Math.abs(measure([sine(440, 0.1, 1, 0.05)], rate).dc - 0.05) < 0.001);
+  assert.equal(measure([new Float32Array(rate)], rate).silentWindows, 2);
+});
+
+test('GameAudio does nothing, quietly, where there is no sound', () => {
+  const audio = new GameAudio();
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (msg) => warned.push(msg);
+  try {
+    audio.setMusic('meadow');
+    audio.setIntensity(7);
+    assert.equal(audio.intensity, 1);
+    assert.equal(audio.sfx('coin'), false);
+    audio.onEvents([{ type: 'march', player: 0, x: 1, y: 2 }], { audible: () => true });
+    audio.setOptions({ music: false, sfx: false });
+    assert.deepEqual(audio.options, { music: false, sfx: false });
+    const np = audio.nowPlaying();
+    assert.equal(np.title, 'Buttercup, Butter Me Up');
+    assert.equal(np.artist, 'The Catapults');
+    assert.equal(np.lyric, '');
+    assert.equal(np.next, 'Met you down at the meadow fair');
+    audio.setMusic('polka');
+    assert.equal(audio.trackId, null);
+    assert.equal(warned.length, 1);
+    assert.deepEqual(audio.nowPlaying(), { title: '', artist: '', lyric: '', lit: 0, next: '', track: null, section: null });
+    return audio.resume().then((ok) => assert.equal(ok, false));
+  } finally {
+    console.warn = warn;
+  }
+});

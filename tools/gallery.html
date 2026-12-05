@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gallery: Catapult My Heart</title>
+<style>
+  :root { --ground: #87b55a; }
+  body { margin: 0; background: var(--ground); color: #2b2420; font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif; }
+  header { background: #343231; color: #faf9f6; padding: 8px 14px; font-size: 14px; display: flex; gap: 18px; flex-wrap: wrap; align-items: baseline; }
+  header strong { font-size: 18px; font-weight: normal; }
+  header a { color: #faf9f6; }
+  header a.on { color: #32cd32; }
+  h2 { font-size: 15px; font-weight: normal; margin: 16px 12px 4px; padding-bottom: 2px; border-bottom: 2px solid rgba(43, 36, 32, 0.35); }
+  h3 { font-size: 13px; font-weight: normal; margin: 8px 12px 0; }
+  canvas { display: block; margin: 0 8px; }
+  #problems { background: #faf9f6; color: #a01818; border: 3px solid #a01818; margin: 10px 12px; padding: 6px 10px; font-size: 13px; white-space: pre-wrap; }
+  #problems:empty { display: none; }
+</style>
+</head>
+<body>
+<header id="top"></header>
+<div id="problems"></div>
+<main id="page"></main>
+<script type="module">
+// The page every artist uses to check their work.
+//   ?faction=men     every unit at 3x (idle, walk, attack, two colors, both ways), 1x, buildings, icons
+//   ?faction=all     one compact row per faction, to compare them side by side
+//   ?t=0.4           freezes the clock at 0.4 s, for screenshots. Without it, things move.
+//   ?bg=grass|sand|snow|rock   the ground color.   ?box=1   draws each thing's box and ground line.
+//   ?color=2         the first player color for ?faction=all (0 blue, 1 red, 2 gold, ...)
+//   ?only=archer     just that unit or building.   ?scale=6   the size of the big unit rows (3 by default)
+import { drawUnit, drawBuilding, drawIcon, drawCurrency, drawCrest, unitBox, buildingBox, artProblems, FACTION_ART } from '../src/gfx/sprites.js';
+
+const q = new URLSearchParams(location.search);
+const FACTIONS = ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals'];
+const faction = q.get('faction') || 'men';
+const frozen = q.has('t') ? Number(q.get('t')) || 0 : null;
+const showBox = q.get('box') === '1';
+const firstColor = Number(q.get('color') || 0);
+const only = q.get('only');
+const bigScale = Number(q.get('scale')) || 3;
+const GROUNDS = { grass: '#87b55a', sand: '#e5cf98', snow: '#eef2f5', rock: '#4f4846' };
+const bg = GROUNDS[q.get('bg')] ? q.get('bg') : 'grass';
+document.documentElement.style.setProperty('--ground', GROUNDS[bg]);
+const ink = bg === 'rock' ? '#faf9f6' : '#2b2420';
+document.body.style.color = ink;
+
+// Names from the spec, so labels say what a player will see.
+const NAMES = {
+  men: { conscript: 'Militia', archer: 'Bowman', ram: 'Battering Ram', catapult: 'Catapult', cavalry: 'Horseman', pikeman: 'Pikeman', knight: 'Knight', bard: 'Bard', keep: 'the Castle', barracks: 'Barracks', tower: 'Watch Tower', mine: 'Gold Mine', special: 'Market' },
+  elves: { conscript: 'Glade Guard', archer: 'Longbow', ram: 'Root Ram', catapult: 'Seed Slinger', cavalry: 'Stag Rider', bladedancer: 'Blade Dancer', longshot: 'Longshot', treesinger: 'Treesinger', keep: 'the Great Tree', barracks: 'Bower', tower: 'Lookout Bough', mine: 'Petal Garden', special: 'Moonwell' },
+  dwarves: { conscript: 'Axebeard', archer: 'Crossbeard', ram: 'Iron Goat', catapult: 'Boulder Chucker', cavalry: 'Boar Rider', shieldbeard: 'Shieldbeard', kegrunner: 'Keg Runner', clanker: 'Clanker', keep: 'the Hall Under the Hill', barracks: 'Mead Hall', tower: 'Ballista Post', mine: 'Deep Dig', special: 'Bombard' },
+  orcs: { conscript: 'Grunt', archer: 'Rock Lobber', ram: 'Big Log', catapult: 'Flinger', cavalry: 'Hog Rider', berserker: 'Berserker', goblinstack: 'Three Goblins in a Coat', ogre: 'Ogre', goblin: 'Goblin', keep: 'the Big Hut', barracks: 'Mud Pit', tower: 'Lobber Perch', mine: 'Tooth Quarry', special: 'War Drums' },
+  woodland: { conscript: 'Hedgehog', archer: 'Squirrel', ram: 'Ram', catapult: 'Beaver Flinger', cavalry: 'Fox Rider', bear: 'Bear', skunk: 'Skunk', ent: 'Old Mossy', keep: 'the Great Oak', barracks: 'Burrow', tower: 'Owl Roost', mine: 'Acorn Hoard', special: 'Beehive' },
+  elementals: { conscript: 'Pebble', archer: 'Ember', ram: 'Boulder', catapult: 'Lava Lobber', cavalry: 'Gale', frostling: 'Frostling', magmabrute: 'Magma Brute', stormcaller: 'Stormcaller', keep: 'the Standing Stones', barracks: 'Summoning Ring', tower: 'Flame Pillar', mine: 'Spark Well', special: 'Storm Spire' },
+};
+const nameOf = (f, k) => (NAMES[f] && NAMES[f][k]) || k;
+const COMMON = ['conscript', 'archer', 'cavalry', 'ram', 'catapult'];
+// Units in panel order: the five common ones, then the specials, then anything extra (goblins).
+function unitKeys(f) {
+  const keys = Object.keys((FACTION_ART[f] && FACTION_ART[f].units) || {});
+  return [...COMMON.filter((k) => keys.includes(k)), ...keys.filter((k) => !COMMON.includes(k))];
+}
+const BUILDINGS = ['keep', 'barracks', 'tower', 'mine', 'special'];
+
+// ---------------------------------------------------------------------------------------------------
+// The header
+// ---------------------------------------------------------------------------------------------------
+
+const top = document.getElementById('top');
+const link = (params, text, on) => `<a class="${on ? 'on' : ''}" href="?${new URLSearchParams({ ...Object.fromEntries(q), ...params })}">${text}</a>`;
+top.innerHTML = `<strong>Gallery</strong>
+  <span>${[...FACTIONS, 'all'].map((f) => link({ faction: f }, f, f === faction)).join(' ')}</span>
+  <span>ground: ${Object.keys(GROUNDS).map((g) => link({ bg: g }, g, g === bg)).join(' ')}</span>
+  <span>${link({ box: showBox ? '0' : '1' }, showBox ? 'hide boxes' : 'show boxes', false)}</span>
+  <span>${frozen === null ? 'live' : `frozen at t = ${frozen}`}</span>`;
+
+// ---------------------------------------------------------------------------------------------------
+// Canvases that redraw themselves
+// ---------------------------------------------------------------------------------------------------
+
+const page = document.getElementById('page');
+const painters = [];
+const dpr = window.devicePixelRatio || 1;
+
+function heading(text, level = 2) {
+  const h = document.createElement(level === 2 ? 'h2' : 'h3');
+  h.textContent = text;
+  page.appendChild(h);
+}
+
+// A canvas w x h CSS px. paint(ctx, now) draws it.
+function sheet(w, h, paint) {
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(w * dpr); c.height = Math.ceil(h * dpr);
+  c.style.width = `${w}px`; c.style.height = `${h}px`;
+  page.appendChild(c);
+  const ctx = c.getContext('2d');
+  painters.push((now) => {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    paint(ctx, now);
+  });
+}
+
+function label(ctx, text, x, y, size = 11) {
+  ctx.font = `${size}px Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif`;
+  ctx.fillStyle = ink;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText(text, x, y);
+}
+
+function boxOutline(ctx, x, y, box, s) {
+  if (!showBox) return;
+  ctx.save();
+  ctx.setLineDash([4, 3]);
+  ctx.strokeStyle = 'rgba(43, 36, 32, 0.5)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x - (box.w / 2) * s, y - (box.h - 12) * s, box.w * s, box.h * s);
+  ctx.beginPath(); ctx.moveTo(x - (box.w / 2) * s, y); ctx.lineTo(x + (box.w / 2) * s, y); ctx.stroke();
+  ctx.restore();
+}
+
+// What a unit is doing in the "live" slot: a little idle, a little walk, two swings.
+function liveCycle(now) {
+  const c = now % 5;
+  if (c < 1.6) return ['idle', (c / 1.6) % 1];
+  if (c < 3.2) return ['walk', ((c - 1.6) / 0.55) % 1];
+  return ['attack', ((c - 3.2) / 0.9) % 1];
+}
+
+const clock = (now, period) => ((now / period) % 1 + 1) % 1;
+
+// ---------------------------------------------------------------------------------------------------
+// ?faction=one
+// ---------------------------------------------------------------------------------------------------
+
+function onePage(f) {
+  const units = unitKeys(f).filter((k) => !only || k === only);
+  const S = bigScale;
+  if (units.length) heading(`${f}: units at ${S}x. Top row blue, facing right. Bottom row red, facing left.`);
+  const samples = [
+    ['live', null], ['idle', null],
+    ['walk', 0], ['walk', 0.25], ['walk', 0.5], ['walk', 0.75],
+    ['attack', 0.25], ['attack', 0.375], ['attack', 0.5], ['attack', 0.625], ['attack', 0.75],
+  ];
+  for (const key of units) {
+    const box = unitBox(f, key);
+    heading(`${nameOf(f, key)} (${key}), box ${box.w} x ${box.h}`, 3);
+    const slot = Math.ceil(box.w * S * 0.6);
+    const perRow = Math.max(1, Math.floor((innerWidth - 30) / slot));
+    const lines = Math.ceil(samples.length / perRow);
+    const rowH = box.h * S + 16;
+    sheet(Math.min(innerWidth - 20, perRow * slot + slot * 0.4), rowH * lines * 2, (ctx, now) => {
+      for (let pass = 0; pass < 2; pass++) {
+        const color = pass === 0 ? 0 : 1, facing = pass === 0 ? 1 : -1;
+        samples.forEach(([anim, t], i) => {
+          const col = i % perRow, ln = Math.floor(i / perRow);
+          const x = slot * 0.7 + col * slot, y = (pass * lines + ln) * rowH + (box.h - 12) * S;
+          let a = anim, tt = t, text = anim === 'live' ? 'live' : t === null ? 'idle' : `${anim} ${t}`;
+          if (anim === 'live') [a, tt] = liveCycle(now);
+          if (anim === 'idle') tt = clock(now, 1.6);
+          boxOutline(ctx, x, y, box, S);
+          drawUnit(ctx, f, key, color, a, tt, x, y, { facing, scale: S, time: now });
+          label(ctx, text, x, y + 12 * S - 13);
+        });
+      }
+    });
+  }
+
+  if (only && !units.length && !BUILDINGS.includes(only)) heading(`Nothing called ${only} here.`);
+  if (units.length) heading('True size (1x): idle in blue, walking in red, fighting in gold, purple, teal, and pink. This is how big they are in the game.');
+  const row = units.reduce((sum, k) => sum + Math.max(44, unitBox(f, k).w * 0.8), 0) + 40;
+  if (units.length) sheet(Math.min(innerWidth - 20, row), 380, (ctx, now) => {
+    const lines = [['idle', 0, 1], ['walk', 1, -1], ['attack', 2, 1], ['attack', 3, -1]];
+    lines.forEach(([anim, color, facing], ln) => {
+      let x = 30;
+      units.forEach((key, i) => {
+        const w = Math.max(44, unitBox(f, key).w * 0.8);
+        const y = 78 + ln * 92;
+        const col = anim === 'attack' ? 2 + ((i + ln) % 4) : color;
+        const tt = anim === 'idle' ? clock(now, 1.6) : anim === 'walk' ? clock(now + i * 0.13, 0.55) : clock(now + i * 0.21, 0.9);
+        boxOutline(ctx, x + w / 2, y, unitBox(f, key), 1);
+        drawUnit(ctx, f, key, col, anim, tt, x + w / 2, y, { facing, time: now });
+        x += w;
+      });
+    });
+  });
+
+  if (!only || BUILDINGS.includes(only)) heading('Buildings at 1.5x: built 0.35, built 0.7, finished, finished and hurt (0.7), and just fired (active 1).');
+  for (const kind of BUILDINGS.filter((k) => !only || k === only)) {
+    const box = buildingBox(f, kind);
+    const S2 = only ? bigScale / 2 : 1.5;
+    heading(`${nameOf(f, kind)} (${kind}), box ${box.w} x ${box.h}`, 3);
+    const states = [{ built: 0.35 }, { built: 0.7 }, {}, { hurt: 0.7 }, { active: 1 }];
+    const slot = box.w * S2 + 16;
+    sheet(Math.min(innerWidth - 20, slot * states.length + 10), box.h * S2 + 26, (ctx, now) => {
+      states.forEach((st, i) => {
+        const x = slot / 2 + i * slot, y = (box.h - 12) * S2 + 4;
+        boxOutline(ctx, x, y, box, S2);
+        drawBuilding(ctx, f, kind, i % 2 ? 1 : 0, x, y, { ...st, time: now, scale: S2 });
+        label(ctx, st.built ? `built ${st.built}` : st.hurt ? `hurt ${st.hurt}` : st.active ? 'active 1' : 'finished', x, y + 12 * S2 - 4);
+      });
+    });
+  }
+
+  if (only) return;
+  heading('Icons at 56 px, on a card. Blue, then red.');
+  const keys = [...BUILDINGS, ...units];
+  sheet(Math.min(innerWidth - 20, keys.length * 70 + 20), 180, (ctx) => {
+    for (let pass = 0; pass < 2; pass++) {
+      keys.forEach((key, i) => {
+        const x = 44 + i * 70, y = 40 + pass * 84;
+        ctx.fillStyle = '#faf9f6';
+        ctx.strokeStyle = '#343231';
+        ctx.lineWidth = 3;
+        ctx.fillRect(x - 31, y - 31, 62, 62);
+        ctx.strokeRect(x - 31, y - 31, 62, 62);
+        drawIcon(ctx, f, key, pass, x, y, 56);
+        if (pass === 1) label(ctx, nameOf(f, key), x, y + 36, 10);
+      });
+    }
+  });
+
+  heading('Money and crest: 16, 24, 48, and 96 px.');
+  sheet(700, 120, (ctx) => {
+    let x = 30;
+    for (const s of [16, 24, 48, 96]) { drawCurrency(ctx, f, x + s / 2, 60, s); x += s + 20; }
+    x += 30;
+    for (const s of [16, 24, 48, 96]) { drawCrest(ctx, f, x + s / 2, 60, s); x += s + 20; }
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------
+// ?faction=all
+// ---------------------------------------------------------------------------------------------------
+
+function allPage() {
+  heading('Every faction. Units at 1x, then at 2x, then the buildings at 0.6x.');
+  for (const f of FACTIONS) {
+    const units = unitKeys(f);
+    heading(f, 3);
+    const w1 = units.reduce((s, k) => s + Math.max(40, unitBox(f, k).w * 0.7), 0);
+    const w2 = units.reduce((s, k) => s + Math.max(70, unitBox(f, k).w * 1.4), 0);
+    sheet(Math.min(innerWidth - 20, w1 + w2 + 40), 150, (ctx, now) => {
+      let x = 10;
+      const y = 130;
+      units.forEach((key, i) => {
+        const w = Math.max(40, unitBox(f, key).w * 0.7);
+        drawUnit(ctx, f, key, firstColor, 'idle', clock(now + i * 0.3, 1.6), x + w / 2, y, { time: now });
+        x += w;
+      });
+      x += 20;
+      units.forEach((key, i) => {
+        const w = Math.max(70, unitBox(f, key).w * 1.4);
+        drawUnit(ctx, f, key, firstColor, 'idle', clock(now + i * 0.3, 1.6), x + w / 2, y, { scale: 2, time: now });
+        x += w;
+      });
+    });
+    const w3 = BUILDINGS.reduce((s, k) => s + buildingBox(f, k).w * 0.6 + 8, 0);
+    sheet(Math.min(innerWidth - 20, w3 + 20), 170, (ctx, now) => {
+      let x = 10;
+      for (const kind of BUILDINGS) {
+        const w = buildingBox(f, kind).w * 0.6;
+        drawBuilding(ctx, f, kind, firstColor, x + w / 2, 160, { scale: 0.6, time: now });
+        x += w + 8;
+      }
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------
+
+if (faction === 'all') allPage();
+else onePage(FACTIONS.includes(faction) ? faction : 'men');
+
+const problems = document.getElementById('problems');
+let shown = 0;
+function frame() {
+  const now = frozen === null ? performance.now() / 1000 : frozen;
+  for (const p of painters) p(now);
+  if (artProblems.length !== shown) {
+    for (const text of artProblems.slice(shown)) console.error('[art]', text);
+    shown = artProblems.length;
+    problems.textContent = `Art problems:\n${artProblems.join('\n')}`;
+  }
+  if (frozen === null) requestAnimationFrame(frame);
+}
+frame();
+</script>
+</body>
+</html>

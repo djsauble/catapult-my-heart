@@ -117,6 +117,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     const kind = (seat.kind ?? slot.kind) === 'bot' ? 'bot' : 'human';
     const p = {
       id: i, slot: i, team: slot.team, faction: f.id, kind,
+      difficulty: Object.hasOwn(DIFFICULTY, seat.difficulty ?? '') ? seat.difficulty : game.difficulty,   // each seat may have its own bot level
       name: seat.name || (kind === 'bot' ? `Bot ${i + 1}` : `Player ${i + 1}`),
       color: i,
       alive: true, exiled: false, keep: null, home: null,
@@ -338,14 +339,13 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
   // --------------------------------------------------------------------------------------------
 
   function stepPlayers(dt) {
-    const botIncome = DIFFICULTY[game.difficulty].income;
     for (const p of game.players) {
       if (!p.alive) { p.income = 0; continue; }
       const m = p.mods;
       let rate = RULES.idleIncome * m.idle * (p.exiled ? RULES.exileIncome : 1)
         + p.done.mine * RULES.mineIncome * m.mine
         + m.income;
-      if (p.kind === 'bot') rate *= botIncome;
+      if (p.kind === 'bot') rate *= DIFFICULTY[p.difficulty].income;
       p.income = rate;
       p.gold += rate * dt;
       p.stats.earned += rate * dt;

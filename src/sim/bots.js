@@ -1,0 +1,1301 @@
+// The computer players. Each bot seat gets a brain. A brain looks at the game every so often and
+// plays through game.command, the same way a person does. It builds, recruits, marches, gives
+// orders, points its barracks, uses its action, and picks upgrade cards. It reads the state freely
+// and changes nothing by hand.
+//
+//   import { createBots } from './sim/bots.js';
+//   const bots = createBots(game, { difficulty, tune });  // a brain for every player with kind 'bot'
+//   bots.step(dt);                                        // once after each game.step(dt)
+//   bots.adopt(playerId, { difficulty, style, tune });    // drive any player, a person's seat too. Gives the brain.
+//   bots.release(playerId);                               // stop driving it
+//   bots.brains                                           // Map of playerId -> brain
+//
+// A brain: { id, difficulty, style, plan, notes, k, ... }. plan is a short line of what it is up
+// to ("saving for a mine", "party Y marching on Cowpat Lane"). notes is its diary of big decisions,
+// [{ t, round, text }], for logs. k is how its level plays (see behaviour() below).
+//
+// A brain's level is, first to last: what adopt() was told, what createBots() was told, then the
+// seat's own player.difficulty (which falls back to the game's). The rules pay a bot its income
+// bonus from player.difficulty, so set levels per seat in createGame to keep the two in step.
+// `tune` is optional: numbers laid over k, flat ({ waveGap: 40 }) or per level
+// ({ normal: { waveGap: 40 } }), for balance tools. Nothing in the game needs it.
+//
+// Levels use DIFFICULTY's knobs. `think` is how often a brain looks. `partySize` is how big a
+// wave it waits for. `buildRate` is how keen it is to build. `actionUse` is how keen it is to use
+// its action. `defend` is how quickly it notices trouble at home. Easy is slow, forgetful, and
+// small. Hard is quick, greedy, and picks its fights.
+//
+// Styles (adopt's `style`): 'balanced' (the default), 'rush' (early, small, and often), and
+// 'turtle' (towers, mines, and one big wave late).
+//
+// What a brain does each time it thinks, in order:
+//   1. looks round: its parties, its buildings, the enemy's army, and trouble near its stuff
+//   2. defends: sends the nearest parties home, and buys defenders, when something is attacked
+//   3. picks a target: the weakest enemy keep, the one its friends are already hitting
+//   4. zones: sends party B to take a zone when that looks safe
+//   5. spends: mines, barracks, the special building, towers, then units for its parties
+//   6. marches: a full party goes down a route, in waves you can see coming
+//   7. points its barracks: feeding a party while money is short, down a road when it is not
+//   8. uses its action, where its own units are fighting a crowd
+// In the intermission it picks a card at once.
+//
+// No DOM, no clock, no Math.random. Each brain has its own rng, made from the game's seed and its
+// player id, so the same seed gives the same game.
+import { RULES, FACTIONS, UPGRADES, DIFFICULTY, PARTIES } from './config.js';
+import { makeRng } from './rng.js';
+import { forUnitsNear } from './grid.js';
+
+export const STYLES = {
+  balanced: { wave: 1, first: 1, mines: 1, towers: 0, zones: 1, hold: 1 },
+  rush: { wave: 0.75, first: 0.45, mines: 0.5, towers: 0, zones: 0.6, hold: 0.6 },
+  turtle: { wave: 1.25, first: 1.7, mines: 1.2, towers: 2, zones: 0.8, hold: 1.5 },
+};
+export const STYLE_ORDER = Object.keys(STYLES);
+
+const B = 0, Y = 1, X = 2;          // party indexes
+const HOME_NEAR = 700;              // a party unit this close to home counts as at home
+const NOTES_MAX = 400;
+
+// Things a brain says to itself when it forgets to do anything. For brain.plan.
+const DAYDREAMS = [
+  'staring at a butterfly', 'counting its money twice', 'looking for its other boot',
+  'wondering what the band is like', 'humming the song', 'having a little sit down',
+];
+
+// ------------------------------------------------------------------------------------------------
+// How a level plays, made from DIFFICULTY's knobs and a style.
+// ------------------------------------------------------------------------------------------------
+
+function behaviour(level, style) {
+  const s = STYLES[style] || STYLES.balanced;
+  const skill = (level.buildRate + level.actionUse + level.defend) / 3;   // easy 0.32, normal 0.7, hard 1
+  const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+  return {
+    skill,
+    think: level.think,
+    defend: level.defend,                                 // the chance a think notices trouble at home
+    noticeDelay: 15 * (1 - level.defend),                 // seconds before it even looks: easy 10.5, normal 4.5, hard 0
+    actionUse: level.actionUse,                           // the chance a think remembers the action
+    buildRate: level.buildRate,
+    wave: clamp(Math.round(level.partySize * s.wave), 2, RULES.reserveMax),
+    waveGrow: 0.05 + 0.5 * skill,                         // more units in a wave, round by round
+    firstWave: (70 + 200 * Math.pow(1 - skill, 1.6)) * s.first,   // no march before this: easy 178 s, normal 99, hard 70
+    forget: clamp(0.4 * (1 - skill) - 0.02, 0, 0.5),      // the chance a think does nothing at all
+    maxMines: clamp(Math.round((1 + 4 * level.buildRate) * s.mines), 1, 8),
+    mineEvery: 30 / Math.max(0.2, level.buildRate),       // seconds between the mines it wants
+    waveGap: 20 + 60 * Math.pow(1 - skill, 1.3),          // seconds at least between waves: easy 56, normal 33, hard 20
+    maxBarracks: clamp(Math.round(0.5 + 2.5 * level.buildRate), 1, 4),
+    barracksAt: 35 / Math.max(0.2, level.buildRate),
+    towers: s.towers,
+    zoneFrom: (210 - 160 * skill) / s.zones,              // seconds before it goes after a zone
+    hold: clamp(Math.round(level.partySize * 0.5 * s.hold), 2, 6),   // party B's size at home
+    maxBuys: Math.round(2 + 8 * skill),
+    counters: skill,                                      // how well it answers the enemy's army
+    recall: skill > 0.8,                                  // calls a marching party home when the keep is hurt
+    reinforce: skill > 0.6,
+    push: s.wave >= 1,                                    // gathers both attack parties for one big wave
+    pushRound: Math.round(10.5 - 7.5 * skill),            // from this round on: easy 8, normal 5, hard 3
+    allIn: skill > 0.9,                                   // party B joins a big push when money is no object
+    lateRound: Math.round(9.5 - 2.5 * skill),             // and from this round on, it always does: easy 9, normal 8, hard 7
+    actionMin: 40 + 140 * skill,                          // how big a crowd it waits for, in money: normal 138, hard 180
+    pickSense: 0.35 + 0.65 * skill,                       // the chance it picks a card on purpose
+    margin: 0.9 + 0.5 * skill,                            // how much stronger it wants its defense than the threat
+    towerCap: Math.round(4 * level.buildRate),            // towers it will put up when it has money to spare
+    feed: skill >= 0.5,                                   // lets a barracks fill the next wave
+  };
+}
+
+function tuning(t, difficulty) {
+  if (!t || typeof t !== 'object') return {};
+  const byLevel = Object.keys(t).some((key) => Object.hasOwn(DIFFICULTY, key));
+  return byLevel ? t[difficulty] || {} : t;
+}
+
+// ------------------------------------------------------------------------------------------------
+// What a unit is for, and how good it is.
+// ------------------------------------------------------------------------------------------------
+
+function roleOf(def) {
+  if (def.traits.keg) return 'keg';
+  if (def.tags.includes('support') || def.traits.cheerAura || def.traits.healer) return 'support';
+  if (def.tags.includes('siege')) return 'siege';
+  if (def.range > 0) return 'ranged';
+  return 'front';
+}
+
+const QUALITY = new Map();
+// Fighting worth, before cost: health times harm, square-rooted, with a nod to its tricks.
+function quality(def) {
+  let q = QUALITY.get(def);
+  if (q !== undefined) return q;
+  const tr = def.traits;
+  const role = roleOf(def);
+  if (role === 'support' || role === 'keg') q = 40;
+  else if (role === 'siege') q = tr.buildingsOnly ? 60 : 55;
+  else {
+    q = Math.sqrt(def.hp * Math.max(2, def.dmg / def.cd));
+    if (def.range > 0) q *= 1.3;        // it shoots from behind the line
+    if (tr.splash) q *= 1.25;
+    if (tr.dodge) q *= 1 + tr.dodge * 0.6;
+    if (tr.charge) q *= 1.15;
+    if (tr.berserk) q *= 1.1;
+    if (tr.coat) q *= 1.25;
+    if (tr.chain) q *= 1.3;
+    if (tr.chill) q *= 1.1;
+    if (tr.burnAura) q *= 1.15;
+    if (tr.stink) q *= 2.2;             // weak harm, but the cloud is the point
+    if (def.vsBuildings > 1) q *= 1.1;
+  }
+  QUALITY.set(def, q);
+  return q;
+}
+
+// How much a unit on the map is worth, as money.
+function worth(u) {
+  const cost = u.def.cost || 20;
+  const share = u.maxHp > 0 ? u.hp / u.maxHp : 1;
+  return cost * share * (u.def.tags.includes('support') ? 0.5 : 1);
+}
+
+// How keen a brain is on each upgrade card, before the situation is counted.
+const CARD_TASTE = {
+  u_cavalry: 5, u_ram: 6.5, u_catapult: 5.5,
+  b_blades: 4.5, b_armor: 4.5, b_boots: 2.5, b_income: 5, b_mines: 1, b_towers: 1.5, b_bricks: 1.5,
+  b_bunks: 0.5, b_muster: 3, b_quick: 3, b_loot: 1.5, b_bulk: 4, s_static: 3.5, s_action: 4,
+};
+// Each faction's taste for its own unlocks, statics, and actions, by unit key or building kind.
+const FACTION_TASTE = {
+  elves: { bladedancer: 6.5, longshot: 5, treesinger: 4, special: 4, s_static: 3.5, s_action: 4.5 },
+  dwarves: { shieldbeard: 6, kegrunner: 5.5, clanker: 6.5, special: 4, s_static: 4, s_action: 4 },
+  men: { pikeman: 5, knight: 7, bard: 4.5, special: 6, s_static: 4, s_action: 4.5 },
+  orcs: { berserker: 6, goblinstack: 6, ogre: 6.5, special: 4, s_static: 5, s_action: 3.5 },
+  woodland: { bear: 7, skunk: 4, ent: 6, special: 4, s_static: 4, s_action: 4 },
+  elementals: { frostling: 4.5, magmabrute: 6.5, stormcaller: 6, special: 4.5, s_static: 3, s_action: 5 },
+};
+// Special buildings that want to stand at the front (they fight or help fighters), not the back.
+const FRONT_SPECIAL = { elves: true, dwarves: true, men: false, orcs: true, woodland: true, elementals: true };
+
+// ------------------------------------------------------------------------------------------------
+// The bots
+// ------------------------------------------------------------------------------------------------
+
+export function createBots(game, opts = {}) {
+  const brains = new Map();
+  const isLevel = (d) => typeof d === 'string' && Object.hasOwn(DIFFICULTY, d);
+  const override = isLevel(opts.difficulty) ? opts.difficulty : null;
+  const zoneWay = new Map();   // `${slot}:${zone}` -> road distance from that gate to the zone
+
+  function adopt(playerId, o = {}) {
+    const p = game.players[playerId];
+    if (!p) return null;
+    const difficulty = isLevel(o.difficulty) ? o.difficulty
+      : override || (isLevel(p.difficulty) ? p.difficulty : isLevel(game.difficulty) ? game.difficulty : 'normal');
+    const style = typeof o.style === 'string' && Object.hasOwn(STYLES, o.style) ? o.style : 'balanced';
+    const level = DIFFICULTY[difficulty];
+    // tune: numbers to lay over the behaviour, for balance tools and experiments. Either flat, or
+    // one set for each level: { normal: { waveGap: 40 } }.
+    const k = Object.assign(behaviour(level, style), tuning(opts.tune, difficulty), tuning(o.tune, difficulty));
+    const rng = makeRng(((game.seed >>> 0) * 7919 + (playerId + 1) * 104729 + 17) >>> 0);
+    const brain = {
+      id: playerId, difficulty, style, level, k, rng,
+      plan: 'getting its boots on',
+      notes: [],                               // [{ t, round, text }]: what it decided, for logs
+      t: 0.2 + rng() * k.think,                // seconds until it thinks again (staggered)
+      tasks: ['guard', 'fill', 'fill'],        // what each party is doing
+      orders: [null, null, null],              // the last order each party got: { x, y, t }
+      dutyAt: [0, 0, 0],                       // when each party was last called home to defend
+      fill: Y,                                 // the attack party being filled
+      target: null, targetAt: -99,
+      recent: [],                              // routes marched lately, newest last
+      alarm: false, alarmAt: -99, calmAt: -99, lastThreat: -99, threats: 0, firstSeen: -1,
+      zone: -1, zoneRetry: 0,
+      seen: { total: 0, ranged: 0, mounted: 0, siege: 0, melee: 0, pikes: 0 },
+      waves: 0, lastWave: -99, readySince: -1,
+      refused: {},
+      saving: null,
+    };
+    brains.set(playerId, brain);
+    return brain;
+  }
+
+  function release(playerId) {
+    return brains.delete(playerId);
+  }
+
+  function step(dt) {
+    if (!(dt > 0) || game.phase === 'over') return;
+    for (const b of brains.values()) {
+      const p = game.players[b.id];
+      if (!p || !p.alive) { b.plan = 'gone home for a snack'; continue; }
+      if (game.phase === 'intermission') {
+        if (p.offers && p.offers.length && !p.picked) pickCard(b, p);
+        continue;
+      }
+      if (game.phase !== 'fight') continue;
+      b.t -= dt;
+      if (b.t > 0) continue;
+      b.t += b.k.think * (0.85 + 0.3 * b.rng());
+      if (b.t < 0.05) b.t = 0.05;
+      think(b, p);
+    }
+  }
+
+  // ----------------------------------------------------------------------------------------------
+  // Little helpers
+  // ----------------------------------------------------------------------------------------------
+
+  function note(b, text) {
+    b.notes.push({ t: game.time, round: game.round, text });
+    if (b.notes.length > NOTES_MAX) b.notes.splice(0, b.notes.length - NOTES_MAX / 2);
+  }
+
+  // Every command goes through here, so a brain can count what it was told no.
+  function send(b, cmd) {
+    const res = game.command(b.id, cmd);
+    if (!res.ok) b.refused[res.reason] = (b.refused[res.reason] || 0) + 1;
+    return res.ok;
+  }
+
+  const gateOf = (keep) => game.nav.nodes.get(game.map.slots[keep.slot].node);
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+  function zoneDistance(slot, zi) {
+    const key = `${slot}:${zi}`;
+    let d = zoneWay.get(key);
+    if (d === undefined) {
+      const gate = game.nav.nodes.get(game.map.slots[slot].node);
+      const z = game.zones[zi];
+      d = game.nav.path(gate, z).length;
+      zoneWay.set(key, d);
+    }
+    return d;
+  }
+
+  // ----------------------------------------------------------------------------------------------
+  // 1. Looking round
+  // ----------------------------------------------------------------------------------------------
+
+  function see(b, p) {
+    const team = p.team;
+    const home = game.buildingById(p.home);
+    const S = {
+      p, team, home, time: game.time,
+      keep: p.keep !== null ? game.buildingById(p.keep) : null,
+      parties: [0, 1, 2].map(() => ({ units: [], value: 0, x: 0, y: 0, near: 0, nearValue: 0, engaged: 0, sieging: 0 })),
+      buildings: [], foeBuildings: [], engaged: [], foes: [],
+      threat: { value: 0, n: 0, x: 0, y: 0, siege: 0, asset: null, keep: false, far: false },
+      comp: { total: 0, ranged: 0, mounted: 0, siege: 0, melee: 0, pikes: 0 },
+      front: { x: 0, y: -1 },
+      spots: null,
+      zoneSafe: new Map(),
+    };
+    for (const bd of game.buildings) {
+      if (bd.dead) continue;
+      if (bd.owner === p.id) S.buildings.push(bd);
+      else if (bd.team !== team) S.foeBuildings.push(bd);
+    }
+    // Trouble near home also counts at a host's keep while on the couch.
+    const assets = S.buildings.slice();
+    if (home && home.owner !== p.id) assets.push(home);
+
+    // Which way the enemy is: toward the nearest enemy keep.
+    if (home) {
+      let best = null, bestD = Infinity;
+      for (const q of game.players) {
+        if (!q.alive || q.team === team || q.keep === null) continue;
+        const k = game.buildingById(q.keep);
+        if (!k) continue;
+        const d = dist(k, home);
+        if (d < bestD) { bestD = d; best = k; }
+      }
+      if (best) { const d = bestD || 1; S.front = { x: (best.x - home.x) / d, y: (best.y - home.y) / d }; }
+    }
+
+    const near = [];   // [unit, the asset it is nearest, its worth] for enemies near our stuff
+    for (const u of game.units) {
+      if (u.dead) continue;
+      if (u.team === team) {
+        if (u.owner !== p.id) continue;
+        if (u.party !== null) {
+          const sp = S.parties[u.party];
+          const v = worth(u);
+          sp.units.push(u);
+          sp.value += v;
+          sp.x += u.x; sp.y += u.y;
+          if (u.tgt) sp.engaged++;
+          if (u.sieging) sp.sieging++;
+          // At home means holding near the keep, not just walking out of the gate on a march.
+          if (home && u.job !== 'march' && dist(u, home) < HOME_NEAR) { sp.near++; sp.nearValue += v; }
+        }
+        if (u.tgt && u.tgt.team !== team) S.engaged.push(u);
+        continue;
+      }
+      S.foes.push(u);
+      const c = S.comp, def = u.def;
+      c.total++;
+      if (def.tags.includes('mounted')) c.mounted++;
+      if (def.tags.includes('siege')) c.siege++;
+      else if (def.range > 0) c.ranged++;
+      else c.melee++;
+      if (def.traits.bonus && def.traits.bonus.mounted) c.pikes++;
+      // Is it near something of ours?
+      let at = null, nd = Infinity;
+      for (const a of assets) {
+        const d = Math.hypot(u.x - a.x, u.y - a.y) - a.radius;
+        const reach = a.kind === 'keep' ? 330 : 250;
+        if (d < reach && d < nd) { nd = d; at = a; }
+      }
+      if (at) near.push([u, at, worth(u) * (def.tags.includes('siege') ? 1.5 : 1)]);
+    }
+    for (const sp of S.parties) if (sp.units.length) { sp.x /= sp.units.length; sp.y /= sp.units.length; }
+    if (near.length) troubleAt(S, near);
+
+    // Remember what the enemy fields, slowly, so one odd unit does not change everything.
+    const c = S.comp, m = b.seen;
+    if (c.total > 0) {
+      const w = 0.35;
+      for (const key of ['ranged', 'mounted', 'siege', 'melee', 'pikes']) m[key] = m[key] * (1 - w) + (c[key] / c.total) * w;
+      m.total = m.total * (1 - w) + c.total * w;
+    }
+
+    // Zones of ours that are safe to build in.
+    for (const z of game.zones) {
+      if (z.owner !== p.id || z.home === p.id) continue;
+      let danger = 0;
+      for (const u of S.foes) if (Math.hypot(u.x - z.x, u.y - z.y) < z.r + 260) danger += worth(u);
+      const guarded = b.zone === z.index && b.tasks[B] === 'zone' && S.parties[B].units.length >= 2;
+      let tower = false;
+      for (const bd of S.buildings) if (bd.zone === z.index && bd.kind === 'tower' && bd.built >= 1) tower = true;
+      let behind = false;
+      if (home) {
+        const mineD = dist(z, home);
+        behind = true;
+        for (const q of game.players) {
+          if (!q.alive || q.team === team || q.keep === null) continue;
+          const k = game.buildingById(q.keep);
+          if (k && dist(z, k) < mineD * 1.4) behind = false;
+        }
+      }
+      S.zoneSafe.set(z.index, danger < 50 && (guarded || tower || behind));
+    }
+    return S;
+  }
+
+  // One spot of trouble at a time: the keep if it is under real attack, else wherever is busiest.
+  // Fills S.threat with the worth, count, and middle of the enemies there, and what they are near.
+  function troubleAt(S, near) {
+    const by = new Map();
+    for (const [, a, v] of near) by.set(a, (by.get(a) || 0) + v);
+    let main = null, mainV = 0, total = 0;
+    for (const [a, v] of by) {
+      total += v;
+      if (v > mainV) { mainV = v; main = a; }
+    }
+    for (const [a, v] of by) if (a.kind === 'keep' && v >= total * 0.3) main = a;
+    const T = S.threat;
+    let tx = 0, ty = 0;
+    for (const [u, a, v] of near) {
+      if (a !== main && Math.hypot(a.x - main.x, a.y - main.y) > 600) continue;
+      T.value += v; T.n++;
+      tx += u.x * v; ty += u.y * v;
+      if (u.def.tags.includes('siege')) T.siege++;
+      if (a.kind === 'keep') T.keep = true;
+    }
+    T.asset = main;
+    T.x = tx / T.value; T.y = ty / T.value;
+    T.far = S.home ? Math.hypot(main.x - S.home.x, main.y - S.home.y) > 1400 : false;
+  }
+
+  // ----------------------------------------------------------------------------------------------
+  // The think
+  // ----------------------------------------------------------------------------------------------
+
+  function think(b, p) {
+    const S = see(b, p);
+    if (!S.home) { b.plan = 'looking for a couch'; return; }
+    if (b.k.forget > 0 && b.rng() < b.k.forget) {
+      b.plan = DAYDREAMS[b.rng.int(DAYDREAMS.length)];
+      return;
+    }
+    b.saving = null;
+    b.why = null;
+    // A party that marched and has all gone home for snacks is back to filling up.
+    for (let i = 0; i < 3; i++) {
+      if (b.tasks[i] === 'march' && p.parties[i].state === 'home') b.tasks[i] = i === B ? 'guard' : 'fill';
+    }
+    defend(b, S);
+    chooseTarget(b, S);
+    zones(b, S);
+    spend(b, S);
+    army(b, S);
+    barracks(b, S);
+    action(b, S);
+    b.plan = planText(b, S);
+  }
+
+  function planText(b, S) {
+    if (b.busy) return b.why || 'defending its keep';
+    if (b.why) return b.why;
+    if (b.saving) return `saving for ${b.saving}`;
+    const party = S.p.parties[b.fill];
+    const have = party.reserve.length + S.parties[b.fill].near;
+    return `filling party ${PARTIES[b.fill].name} (${have} of ${waveSize(b)})`;
+  }
+
+  // ----------------------------------------------------------------------------------------------
+  // 2. Defending
+  // ----------------------------------------------------------------------------------------------
+
+  function defend(b, S) {
+    const T = S.threat;
+    const now = S.time;
+    b.busy = false;   // true when home needs more than the keep and towers can give
+    if (T.value <= 0 || !T.asset) {
+      b.firstSeen = -1;
+      if (b.alarm && now - b.lastThreat > 7) {
+        b.alarm = false;
+        b.calmAt = now;
+        for (let i = 0; i < 3; i++) if (b.tasks[i] === 'defend') b.tasks[i] = i === B ? 'guard' : 'fill';
+        note(b, 'all quiet at home again');
+      }
+      return;
+    }
+    b.lastThreat = now;
+    if (!b.alarm) {
+      // A slow brain takes a moment to look round, the way a person busy elsewhere would.
+      if (b.firstSeen < 0) b.firstSeen = now;
+      if (now - b.firstSeen < b.k.noticeDelay) return;
+      if (b.rng() > b.k.defend) return;
+      b.alarm = true;
+      b.alarmAt = now;
+      b.threats++;
+      note(b, `trouble at its ${T.asset.kind === 'keep' ? 'keep' : T.asset.kind}: ${T.n} of them`);
+    }
+
+    // What already stands in the way: our units near the trouble, friends' too, and anything that shoots.
+    let mine = 0, onDuty = 0;
+    forUnitsNear(game, T.x, T.y, 420, (u) => {
+      if (u.team !== S.team) return;
+      const v = worth(u);
+      mine += v;
+      if (u.owner === S.p.id && u.party !== null && b.tasks[u.party] === 'defend') onDuty += v;
+    });
+    for (const bd of S.buildings) {
+      if (bd.built < 1 || !bd.def.shoots) continue;
+      if (Math.hypot(bd.x - T.x, bd.y - T.y) < (bd.kind === 'keep' ? 300 : 260)) mine += bd.kind === 'keep' ? 160 : 90;
+    }
+    const keepHurt = S.keep ? 1 - S.keep.hp / S.keep.maxHp : 0;
+    const small = !T.keep && T.value < 45 && T.asset.hp > T.asset.maxHp * 0.6;
+    // Parties on duty go back to their own work once the keep, the towers, and everyone else can
+    // manage without them, even if a few visitors are still about.
+    // Duty also runs out after a while, unless it is the keep itself that is in trouble: a brain
+    // that only ever defends never wins, and the game never ends.
+    const release = small || T.value * b.k.margin <= mine - onDuty;
+    for (let i = 0; i < 3; i++) {
+      if (b.tasks[i] !== 'defend') continue;
+      if (release || (now - b.dutyAt[i] > 45 && !(T.keep && T.siege > 0))) b.tasks[i] = i === B ? 'guard' : 'fill';
+    }
+    let need = T.value * b.k.margin - mine;
+    if (T.keep && T.siege > 0) need = Math.max(need, T.value * 0.6);
+    // One lost wanderer poking a mine is not worth calling anybody home for.
+    if (small) need = 0;
+    if (need <= 0) { b.why = 'watching the keep shoot at visitors'; return; }
+    b.busy = true;
+
+    const point = defensePoint(S, T);
+    // Who can come: parties at home first, party B before the others.
+    const order = [B, b.fill, b.fill === Y ? X : Y];
+    const sendList = [];
+    for (const i of order) {
+      if (need <= 0) break;
+      const party = S.p.parties[i];
+      const sp = S.parties[i];
+      const reserve = reserveValue(S.p, party);
+      let value;
+      if (party.state === 'marching') {
+        // A party out on a march only turns back when the keep is in real danger, and it is not far.
+        if (!(b.k.recall && T.keep && keepHurt > 0.35 && sp.units.length && dist(sp, S.home) < 1800)) continue;
+        value = sp.value + reserve;
+      } else if (T.far && i !== B) {
+        continue;   // the parties at home stay home for trouble far away; party B and new recruits go
+      } else if (i !== B && b.tasks[i] !== 'defend' && party.reserve.length + sp.near >= waveSize(b) && !(T.keep && (T.siege > 0 || keepHurt > 0.15))) {
+        continue;   // a full wave is about to march; it stays on task unless the keep itself is hurting
+      } else if (i === B && b.tasks[B] === 'zone') {
+        // Party B leaves its zone for the keep, or for trouble close by.
+        const z = game.zones[b.zone];
+        if (!T.keep && !(z && Math.hypot(z.x - T.x, z.y - T.y) < 900)) continue;
+        value = sp.value + reserve;
+      } else {
+        value = sp.nearValue + reserve + 0.5 * (sp.value - sp.nearValue);
+        if (value <= 0) continue;
+      }
+      sendList.push(i);
+      need -= value;
+    }
+    // Still short: buy defenders, at the gate, right now.
+    let primary = sendList.length ? sendList[0] : B;
+    if (need > 0) {
+      const bought = buyDefenders(b, S, primary, need);
+      if (bought > 0 && !sendList.includes(primary)) sendList.push(primary);
+    }
+    for (const i of sendList) {
+      if (b.tasks[i] !== 'defend') {
+        note(b, `party ${PARTIES[i].name} comes home to defend`);
+        b.dutyAt[i] = now;
+      }
+      b.tasks[i] = 'defend';
+      giveOrder(b, S, i, point, 140);
+    }
+    b.why = sendList.length ? `defending with party ${sendList.map((i) => PARTIES[i].name).join(' and ')}` : 'defending its keep';
+  }
+
+  function reserveValue(p, party) {
+    const units = FACTIONS[p.faction].units;
+    let v = 0;
+    for (const key of party.reserve) v += units[key].cost;
+    return v;
+  }
+
+  // Where to meet trouble: between the thing under attack and the attackers, nearer the attackers.
+  function defensePoint(S, T) {
+    const a = T.asset;
+    const dx = T.x - a.x, dy = T.y - a.y;
+    const d = Math.hypot(dx, dy) || 1;
+    const step = Math.min(d, a.kind === 'keep' ? 200 : 120);
+    return { x: a.x + (dx / d) * step, y: a.y + (dy / d) * step };
+  }
+
+  function buyDefenders(b, S, i, need) {
+    const p = S.p;
+    let bought = 0, guard = 0;
+    while (need > 0 && guard++ < 12) {
+      const pick = chooseUnit(b, S, i, 'defend');
+      if (!pick) break;
+      if (p.gold + 1e-9 < pick.cost) break;
+      if (!send(b, { type: 'recruit', unit: pick.key, party: i })) break;
+      need -= pick.cost;
+      bought++;
+    }
+    return bought;
+  }
+
+  // Sends party i to hold (x, y), unless it was just told the same thing and has nobody new to bring.
+  function giveOrder(b, S, i, at, slack = 120) {
+    const p = S.p;
+    const party = p.parties[i];
+    const sp = S.parties[i];
+    if (!party.reserve.length && !sp.units.length) return false;
+    const last = b.orders[i];
+    const waiting = party.reserve.length - Math.max(0, party.muster);
+    if (last && party.state === 'holding' && Math.hypot(last.x - at.x, last.y - at.y) < slack && waiting <= 0) return false;
+    if (last && game.time - last.t < 4 && Math.hypot(last.x - at.x, last.y - at.y) < slack * 2 && waiting <= 1) return false;
+    if (!send(b, { type: 'order', party: i, x: at.x, y: at.y })) return false;
+    b.orders[i] = { x: at.x, y: at.y, t: game.time };
+    return true;
+  }
+
+  // ----------------------------------------------------------------------------------------------
+  // 3. Choosing whom to attack
+  // ----------------------------------------------------------------------------------------------
+
+  function chooseTarget(b, S) {
+    const targets = game.targetsFor(b.id);
+    if (!targets.length) { b.target = null; return; }
+    const still = targets.includes(b.target);
+    if (still && (targets.length === 1 || S.time - b.targetAt < 30)) return;
+    // Ganging up: units of our side already marching on each keep.
+    const pressure = new Map();
+    for (const u of game.units) {
+      if (u.dead || u.team !== S.team || !u.goal || u.job !== 'march') continue;
+      pressure.set(u.goal.owner, (pressure.get(u.goal.owner) || 0) + 1);
+    }
+    // Friends who are bots say whom they are after, too.
+    const friends = new Map();
+    for (const o of brains.values()) {
+      if (o === b || o.target === null || game.players[o.id].team !== S.team || !game.players[o.id].alive) continue;
+      friends.set(o.target, (friends.get(o.target) || 0) + 1);
+    }
+    const routes = game.routesFor(b.id);
+    let best = null, bestS = Infinity;
+    for (const id of targets) {
+      const q = game.players[id];
+      const k = game.buildingById(q.keep);
+      if (!k) continue;
+      let len = Infinity;
+      for (const r of routes) if (r.target === id && r.length < len) len = r.length;
+      if (len === Infinity) len = dist(k, S.home) * 1.3;
+      let score = (k.hp / k.maxHp) * 2 + len / 2500 - Math.min(30, pressure.get(id) || 0) / 15 - 0.5 * (friends.get(id) || 0) + b.rng() * 0.3;
+      if (id === b.target) score -= 0.4;
+      if (q.exiled) score += 0.2;
+      if (score < bestS) { bestS = score; best = id; }
+    }
+    if (best !== null && best !== b.target) note(b, `picks on ${game.players[best].name}`);
+    b.target = best;
+    b.targetAt = S.time;
+  }
+
+  // ----------------------------------------------------------------------------------------------
+  // 4. Zones
+  // ----------------------------------------------------------------------------------------------
+
+  function zones(b, S) {
+    const p = S.p;
+    const sp = S.parties[B];
+    const party = p.parties[B];
+    if (b.tasks[B] === 'march') {
+      // Off with a big push. Back to guard duty once they have all gone home for snacks.
+      if (sp.units.length || party.reserve.length) return;
+      b.tasks[B] = 'guard';
+    }
+    if (b.tasks[B] === 'zone') {
+      const z = game.zones[b.zone];
+      const lost = !z || (z.owner !== null && z.owner !== p.id && game.players[z.owner].team === S.team);
+      let danger = 0;
+      if (z) for (const u of S.foes) if (Math.hypot(u.x - z.x, u.y - z.y) < z.r + 200) danger += worth(u);
+      const wiped = !sp.units.length && !party.reserve.length;
+      if (lost || wiped || danger > (sp.value + 1) * 1.6) {
+        note(b, wiped ? `party B went home from ${z ? z.name : 'the zone'} for snacks` : `party B leaves ${z ? z.name : 'the zone'}`);
+        b.tasks[B] = 'guard';
+        b.zone = -1;
+        b.zoneRetry = S.time + 45;
+        return;
+      }
+      if (z.owner === p.id) b.why = `party B holding ${z.name}`;
+      else b.why = `party B taking ${z.name}`;
+      // Bring out anyone new.
+      if (party.reserve.length >= 2) giveOrder(b, S, B, z, 200);
+      return;
+    }
+    if (b.tasks[B] !== 'guard' || b.busy || S.time < b.k.zoneFrom || S.time < b.zoneRetry) return;
+    const size = sp.units.length + party.reserve.length;
+    if (size < Math.max(2, b.k.hold)) return;
+    const strength = sp.value + reserveValue(p, party);
+    let best = null, bestS = Infinity;
+    for (const z of game.zones) {
+      if (z.home !== null) continue;
+      if (z.owner !== null && game.players[z.owner].team === S.team) continue;
+      let danger = 0;
+      for (const u of S.foes) if (Math.hypot(u.x - z.x, u.y - z.y) < z.r + 300) danger += worth(u);
+      let towers = 0;
+      for (const bd of S.foeBuildings) if (bd.zone === z.index) towers += bd.def.shoots ? 2 : 1;
+      if (danger > strength * 0.6) continue;
+      if (towers > 0 && (size < 5 || towers > 2)) continue;
+      const score = zoneDistance(S.home.slot, z.index) + danger * 4 + towers * 400 + b.rng() * 200;
+      if (score < bestS) { bestS = score; best = z; }
+    }
+    if (!best) return;
+    if (giveOrder(b, S, B, best, 100)) {
+      b.tasks[B] = 'zone';
+      b.zone = best.index;
+      note(b, `party B sets off to take ${best.name}`);
+      b.why = `party B taking ${best.name}`;
+    }
+  }
+
+  // ----------------------------------------------------------------------------------------------
+  // 5. Spending
+  // ----------------------------------------------------------------------------------------------
+
+  function spend(b, S) {
+    const p = S.p;
+    let buys = 0;
+    shopping: while (buys < b.k.maxBuys) {
+      for (const want of wants(b, S)) {
+        if (p.gold + 1e-9 < want.cost) {
+          if (want.save) { b.saving = want.label; return; }
+          continue;   // not worth the wait: see what else is on the list
+        }
+        let ok;
+        if (want.kind === 'build') {
+          ok = send(b, { type: 'build', kind: want.key, spot: want.spot });
+          if (ok) { S.spots = null; note(b, `builds a ${want.key}${want.zoneName ? ` in ${want.zoneName}` : ''}`); }
+        } else ok = send(b, { type: 'recruit', unit: want.key, party: want.party });
+        if (!ok) return;
+        buys++;
+        continue shopping;   // something changed: read the list again from the top
+      }
+      return;
+    }
+  }
+
+  // What it wants, most wanted first: { kind, key, spot | party, cost, save, label }.
+  function* wants(b, S) {
+    const p = S.p, k = b.k, t = S.time;
+    const owned = p.owned;
+
+    // The special building comes first once it is unlocked: it is the faction's pride and joy, and
+    // a spot that comes free should go to it before anything else.
+    if (p.unlocked.special && owned.special < 1 && owned.mine >= 1 && !b.busy) {
+      const w = buildWant(b, S, 'special', true);
+      if (w) yield w;
+    }
+    // Mines, on a schedule. Early ones are worth saving for.
+    const zonesHeld = countSafeZones(S);
+    const wantMines = Math.min(k.maxMines + zonesHeld, 1 + Math.floor(t / k.mineEvery));
+    if (owned.mine < wantMines && !b.busy) {
+      const w = buildWant(b, S, 'mine', t < 400 || owned.mine < 2);
+      if (w) yield w;
+    }
+    // Barracks.
+    const wantBarracks = t < k.barracksAt ? 0 : Math.min(k.maxBarracks, 1 + Math.floor((t - k.barracksAt) / (260 / Math.max(0.3, b.k.buildRate))));
+    if (owned.barracks < wantBarracks && !b.busy) {
+      const w = buildWant(b, S, 'barracks', true);
+      if (w) yield w;
+    }
+    // A Market pays for a second one.
+    if (p.unlocked.special) {
+      const wantSpecial = p.faction === 'men' && t > 500 ? 2 : 1;
+      if (owned.special < wantSpecial && !b.busy) {
+        const w = buildWant(b, S, 'special', true);
+        if (w) yield w;
+      }
+    }
+    // A tower for a zone we hold, and towers at home when we keep being visited.
+    const zoneTower = towerWantedInZone(b, S);
+    if (zoneTower) yield zoneTower;
+    const homeTowers = Math.min(k.towerCap, k.towers + (t > 240 && b.k.buildRate >= 0.6 ? 1 : 0) + Math.min(2, Math.floor(b.threats / 3)));
+    if (homeTowersOwned(S) < homeTowers) {
+      const w = buildWant(b, S, 'tower', !b.busy);
+      if (w) yield w;
+    }
+
+    // Units: party B first, up to its size, while it guards or holds a zone.
+    const party = p.parties[B];
+    const sizeB = S.parties[B].units.length + party.reserve.length;
+    if ((b.tasks[B] === 'guard' || b.tasks[B] === 'zone') && sizeB < b.k.hold) {
+      const w = unitWant(b, S, B, 'hold');
+      if (w) yield w;
+    }
+    // Then the party being filled for the next wave, then the one after it.
+    const target = waveSize(b);
+    for (const i of [b.fill, b.fill === Y ? X : Y]) {
+      const fp = p.parties[i];
+      const have = fp.reserve.length + S.parties[i].near;
+      if (have < target && fp.reserve.length < RULES.reserveMax) {
+        const w = unitWant(b, S, i, 'attack');
+        if (w) yield w;
+      }
+    }
+    // Rich, and nothing left to recruit: more buildings, wherever there is room. Barracks first
+    // when the parties are full, since their troops need no room in them.
+    const rich = 260 + 30 * game.round;
+    if (p.gold > rich) {
+      const capped = p.pop >= p.popCap - 2;
+      const kinds = capped ? ['barracks', 'tower', 'mine'] : ['tower', 'mine', 'barracks'];
+      for (const kind of kinds) {
+        if (kind === 'mine' && (owned.mine >= k.maxMines + zonesHeld + 2 || p.gold > 900)) continue;
+        if (kind === 'barracks' && owned.barracks >= k.maxBarracks + (capped ? 3 : 1)) continue;
+        if (kind === 'tower' && owned.tower >= k.towerCap + 2 * zonesHeld + k.towers) continue;
+        const w = buildWant(b, S, kind, false, capped);
+        if (w) yield w;
+      }
+      // Or a bigger next wave, for a brain that thinks that far ahead.
+      if (b.k.skill < 0.5) return;
+      for (const i of [b.fill, b.fill === Y ? X : Y, B]) {
+        if (p.parties[i].reserve.length >= RULES.reserveMax) continue;
+        const w = unitWant(b, S, i, i === B ? 'hold' : 'attack');
+        if (w && w.cost <= p.gold) yield w;
+      }
+    }
+  }
+
+  function countSafeZones(S) {
+    let n = 0;
+    for (const safe of S.zoneSafe.values()) if (safe) n++;
+    return n;
+  }
+
+  function homeTowersOwned(S) {
+    let n = 0;
+    for (const bd of S.buildings) if (bd.kind === 'tower' && game.zones[bd.zone] && game.zones[bd.zone].home === S.p.id) n++;
+    return n;
+  }
+
+  function towerWantedInZone(b, S) {
+    if (b.k.buildRate < 0.5) return null;
+    for (const [zi, safe] of S.zoneSafe) {
+      if (!safe) continue;
+      let has = false;
+      for (const bd of S.buildings) if (bd.zone === zi && bd.kind === 'tower') has = true;
+      if (has) continue;
+      const spot = bestSpot(b, S, 'tower', zi);
+      if (spot < 0) continue;
+      const cost = game.costOf(S.p.id, 'tower');
+      return { kind: 'build', key: 'tower', spot, cost, save: true, label: 'a tower', zoneName: game.zones[zi].name };
+    }
+    return null;
+  }
+
+  function buildWant(b, S, kind, save, anywhere = false) {
+    if (!S.p.unlocked[kind]) return null;
+    const spot = bestSpot(b, S, kind, -1, anywhere);
+    if (spot < 0) return null;
+    const cost = game.costOf(S.p.id, kind);
+    if (!Number.isFinite(cost)) return null;
+    const zone = game.zones[game.spots[spot].zone];
+    const label = kind === 'special' ? FACTIONS[S.p.faction].buildings.special.name : `a ${kind}`;
+    return { kind: 'build', key: kind, spot, cost, save, label, zoneName: zone.home === S.p.id ? null : zone.name };
+  }
+
+  // The best free spot for a building, or -1. onlyZone limits it to one zone.
+  function bestSpot(b, S, kind, onlyZone, anywhere = false) {
+    if (!S.spots) {
+      S.spots = [];
+      for (const s of game.spots) if (game.canBuild(S.p.id, s.index)) S.spots.push(s);
+    }
+    const home = S.home;
+    const front = S.front;
+    const toFront = kind === 'tower' || (kind === 'special' && FRONT_SPECIAL[S.p.faction]);
+    // Mines may fill all but one spot at home, so a barracks, the special, or a tower can follow.
+    let homeMinesFull = false;
+    if (kind === 'mine') {
+      let mines = 0, spots = 0;
+      for (const z of game.zones) if (z.home === S.p.id) spots += z.spots.length;
+      for (const bd of S.buildings) if (bd.kind === 'mine' && game.zones[bd.zone] && game.zones[bd.zone].home === S.p.id) mines++;
+      homeMinesFull = mines >= spots - 1;
+    }
+    let best = -1, bestS = Infinity;
+    for (const s of S.spots) {
+      if (onlyZone >= 0 && s.zone !== onlyZone) continue;
+      const z = game.zones[s.zone];
+      const homeZone = z.home === S.p.id;
+      if (homeZone && homeMinesFull) continue;
+      if (!homeZone && onlyZone < 0) {
+        if (!S.zoneSafe.get(s.zone)) continue;
+        if (kind === 'barracks' && !anywhere) continue;
+      }
+      const proj = (s.x - home.x) * front.x + (s.y - home.y) * front.y;
+      let score = toFront ? -proj : kind === 'barracks' ? -proj * 0.4 : proj;
+      if (!homeZone) score += kind === 'mine' || kind === 'special' ? 200 : 0;
+      if (score < bestS) { bestS = score; best = s.index; }
+    }
+    return best;
+  }
+
+  // How big a wave it waits for. It grows as the game goes on.
+  function waveSize(b) {
+    return Math.min(RULES.reserveMax, Math.round(b.k.wave + (game.round - 1) * b.k.waveGrow));
+  }
+
+  function unitWant(b, S, i, mix) {
+    const pick = chooseUnit(b, S, i, mix);
+    if (!pick) return null;
+    const income = Math.max(1, S.p.income);
+    // Worth a short wait, so it does not spend everything on the cheapest thing every time.
+    const save = pick.cost - S.p.gold < income * 8;
+    return { kind: 'unit', key: pick.key, party: i, cost: pick.cost, save, label: `a ${FACTIONS[S.p.faction].units[pick.key].name}` };
+  }
+
+  // Which unit to add to party i. mix: 'attack', 'hold', or 'defend'. Gives { key, cost } or null.
+  function chooseUnit(b, S, i, mix) {
+    const p = S.p;
+    const f = FACTIONS[p.faction];
+    const party = p.parties[i];
+    if (party.reserve.length >= RULES.reserveMax) return null;
+    const have = { front: 0, ranged: 0, siege: 0, support: 0, keg: 0, all: 0 };
+    const count = (key) => {
+      const def = f.units[key];
+      const role = roleOf(def);
+      have[role] += def.pop || 1;
+      have.all += def.pop || 1;
+    };
+    for (const key of party.reserve) count(key);
+    for (const u of S.parties[i].units) if (u.def.buyable) count(u.type);
+
+    const E = b.seen;
+    const skill = b.k.counters;
+    const siegeOpen = f.unitOrder.some((key) => p.unlocked[key] && roleOf(f.units[key]) === 'siege');
+    let share;
+    if (mix === 'attack') share = siegeOpen ? { front: 0.5, ranged: 0.28, siege: 0.22 } : { front: 0.58, ranged: 0.42, siege: 0 };
+    else if (mix === 'hold') share = { front: 0.55, ranged: 0.45, siege: 0 };
+    else share = { front: 0.65, ranged: 0.35, siege: 0 };
+    // Answer what the enemy fields: riders want more stabbing and fewer bows; bows want more riders.
+    share.front += skill * (0.15 * E.mounted + 0.1 * E.ranged);
+    share.ranged -= skill * 0.15 * E.mounted;
+    if (mix === 'attack' && siegeOpen) {
+      let towers = 0;
+      for (const bd of S.foeBuildings) if (bd.def.shoots && bd.kind !== 'keep') towers++;
+      share.siege += Math.min(0.12, towers * 0.03) + Math.min(0.08, (game.round - 1) * 0.015);
+    }
+
+    const popRoom = p.popCap - p.pop;
+    const tight = popRoom < 8 && p.gold > 150;
+    const kegMax = mix === 'attack' ? (b.k.skill > 0.8 ? 3 : 2) : 0;
+    let best = null, bestS = -Infinity;
+    for (const key of f.unitOrder) {
+      const def = f.units[key];
+      if (!def.buyable || !p.unlocked[key]) continue;
+      if (p.pop + def.pop > p.popCap) continue;
+      const role = roleOf(def);
+      let need;
+      if (role === 'support') {
+        if (have.support >= 1 || have.all < 3 || mix === 'defend') continue;
+        need = 0.25;
+      } else if (role === 'keg') {
+        if (have.keg >= kegMax || have.all < 3) continue;
+        need = 0.2;
+      } else {
+        if (share[role] <= 0) continue;
+        need = share[role] - (have.all > 0 ? have[role] / have.all : 0);
+      }
+      if (def.traits.stink && have.ranged >= 2) need -= 0.3;
+      const cost = game.costOf(p.id, key);
+      if (!Number.isFinite(cost) || cost <= 0) continue;
+      const q = quality(def) * counter(def, E, skill);
+      const per = tight ? Math.pow(def.pop || 1, 0.8) * Math.pow(cost, 0.2) : Math.pow(cost, 0.85) * Math.pow(def.pop || 1, 0.15);
+      const score = (1 + 4 * need) * (q / per) * (0.85 + 0.3 * b.rng());
+      if (score > bestS) { bestS = score; best = { key, cost }; }
+    }
+    return best;
+  }
+
+  // How much better a unit is against what the enemy fields.
+  function counter(def, E, skill) {
+    let m = 1;
+    const tr = def.traits;
+    if (def.tags.includes('mounted')) m *= 1 + 1.4 * (E.ranged + E.siege) - 1.2 * E.pikes;
+    if (tr.bonus && tr.bonus.mounted) m *= 1 + 2.5 * E.mounted;
+    if (tr.resist && tr.resist.shot) m *= 1 + (1 - tr.resist.shot) * 1.5 * E.ranged;
+    if (tr.splash) m *= 1 + 0.4 * Math.min(1, E.total / 15);
+    if (def.range > 0 && !def.tags.includes('siege')) m *= 1 - 0.6 * E.mounted;
+    m = Math.max(0.3, m);
+    return 1 + (m - 1) * skill;
+  }
+
+  // ----------------------------------------------------------------------------------------------
+  // 6. Marching
+  // ----------------------------------------------------------------------------------------------
+
+  function army(b, S) {
+    const p = S.p;
+    // Party B guards the gate when it has nothing better to do.
+    if (b.tasks[B] === 'guard' && !b.busy) {
+      const sp = S.parties[B], party = p.parties[B];
+      if (sp.units.length + party.reserve.length > 0) {
+        const gate = gateOf(S.home);
+        const at = { x: gate.x + S.front.x * 60, y: gate.y + S.front.y * 60 };
+        const away = sp.units.length - sp.near;
+        if (party.reserve.length >= 2 || (!sp.units.length && party.reserve.length) || away > 0 || !b.orders[B]
+            || Math.hypot(b.orders[B].x - at.x, b.orders[B].y - at.y) > 150) giveOrder(b, S, B, at, 150);
+      }
+    }
+    if (b.busy || b.target === null) return;
+    if (S.time < b.k.firstWave) { if (!b.why && !b.saving) b.why = 'getting ready'; return; }
+    // A party that came home to defend stays until it is let go. The other one may fill and go instead.
+    const onDuty = (j) => b.tasks[j] === 'defend';
+    if (onDuty(b.fill) && !onDuty(b.fill === Y ? X : Y)) b.fill = b.fill === Y ? X : Y;
+    if (onDuty(b.fill)) return;
+    const since = S.time - b.lastWave;
+    if (since < b.k.waveGap) return;
+
+    const target = waveSize(b);
+    const i = b.fill, other = i === Y ? X : Y;
+    const haveOf = (j) => (onDuty(j) ? 0 : p.parties[j].reserve.length + S.parties[j].near);
+    const have = haveOf(i), haveOther = haveOf(other);
+    const capped = p.pop >= p.popCap - 1;
+    const full = (j, h) => h >= target || p.parties[j].reserve.length >= RULES.reserveMax
+      || (capped && h >= Math.ceil(target * 0.75) && since > b.k.waveGap * 2);
+
+    // A big push: both attack parties together, and party B too for a sharp brain with money to
+    // spare. One crowd at the gate is much harder to stop than two that come one after the other.
+    const rich = p.gold > 500 && capped;
+    if (b.k.push && (game.round >= b.k.pushRound || rich)) {
+      if (!full(i, have)) return;
+      const ready = full(other, haveOther) || (since > b.k.waveGap * 3 && haveOther >= Math.ceil(target * 0.5));
+      // Help a wave already knocking on a keep, rather than wait.
+      const helping = b.k.reinforce && S.parties[other].sieging >= 3;
+      if (!ready && !helping) { b.why = `gathering a big wave (${have} and ${haveOther})`; return; }
+      const route = chooseRoute(b, S);
+      if (!route) return;
+      const sent = [];
+      if (marchParty(b, S, i, route)) sent.push(i);
+      if (ready && haveOther > 0 && marchParty(b, S, other, route)) sent.push(other);
+      const sb = S.parties[B], pb = p.parties[B];
+      // Late in the game everybody goes, so the last rounds settle something.
+      const allIn = (b.k.allIn && rich && game.round >= b.k.pushRound + 1) || game.round >= b.k.lateRound;
+      if (allIn && b.tasks[B] !== 'defend' && sb.units.length + pb.reserve.length >= 3
+          && marchParty(b, S, B, route)) sent.push(B);
+      if (!sent.length) return;
+      // The wave is who leaves home together. Anyone already out on the road just changes course.
+      const total = sent.reduce((n, j) => n + p.parties[j].reserve.length + S.parties[j].near, 0);
+      waveSent(b, S, sent, route, total);
+      return;
+    }
+
+    let go = full(i, have);
+    // Help a wave that is already knocking on a keep.
+    if (!go && b.k.reinforce && S.parties[other].sieging >= 3 && have >= Math.ceil(target * 0.6)) go = true;
+    if (!go) return;
+    const route = chooseRoute(b, S);
+    if (!route) return;
+    if (!marchParty(b, S, i, route)) return;
+    waveSent(b, S, [i], route, have);
+  }
+
+  function marchParty(b, S, i, route) {
+    if (!S.p.parties[i].reserve.length && !S.parties[i].units.length) return false;
+    if (!send(b, { type: 'march', party: i, route: route.id })) return false;
+    b.tasks[i] = 'march';
+    b.orders[i] = null;
+    return true;
+  }
+
+  function waveSent(b, S, sent, route, total) {
+    b.waves++;
+    b.lastWave = S.time;
+    b.recent.push(route.id);
+    if (b.recent.length > 3) b.recent.shift();
+    const names = sent.map((j) => PARTIES[j].name).join(' and ');
+    note(b, `part${sent.length > 1 ? 'ies' : 'y'} ${names} march${sent.length > 1 ? '' : 'es'} on ${route.name} with ${total} (wave ${b.waves})`);
+    b.why = `part${sent.length > 1 ? 'ies' : 'y'} ${names} marching on ${route.name}`;
+    // The other attack party fills next.
+    const last = sent.includes(Y) && sent.includes(X) ? b.fill : sent[0];
+    b.fill = last === Y ? X : Y;
+    for (const j of [Y, X]) if (!sent.includes(j) && b.tasks[j] !== 'defend') b.tasks[j] = 'fill';
+  }
+
+  function chooseRoute(b, S) {
+    const all = game.routesFor(b.id);
+    if (!all.length) return null;
+    let list = all.filter((r) => r.target === b.target);
+    if (!list.length) list = all;
+    let best = null, bestS = Infinity;
+    for (const r of list) {
+      let score = r.length / 1000 + b.rng() * 0.9;
+      // Fresh roads, please: the same one three times running is dull for everyone.
+      for (let k = 0; k < b.recent.length; k++) if (b.recent[k] === r.id) score += 0.5 + 0.4 * k;
+      score += towersAlong(S, r) * 0.6;
+      // A road past a zone we hold is a friendly road.
+      for (const z of game.zones) {
+        if (z.owner !== S.p.id || z.home !== null) continue;
+        if (r.nodes && nearRoute(r, z, z.r + 80)) score -= 0.6;
+      }
+      if (score < bestS) { bestS = score; best = r; }
+    }
+    return best;
+  }
+
+  function nearRoute(r, at, within) {
+    const pts = r.points;
+    for (let i = 0; i < pts.length; i += 4) if (Math.hypot(pts[i].x - at.x, pts[i].y - at.y) < within) return true;
+    return false;
+  }
+
+  function towersAlong(S, r) {
+    let n = 0;
+    for (const bd of S.foeBuildings) {
+      if (!bd.def.shoots || bd.kind === 'keep') continue;
+      if (nearRoute(r, bd, 300)) n++;
+    }
+    return n;
+  }
+
+  // ----------------------------------------------------------------------------------------------
+  // 7. Barracks
+  // ----------------------------------------------------------------------------------------------
+
+  function barracks(b, S) {
+    const p = S.p;
+    let n = 0;
+    for (const bd of S.buildings) {
+      if (bd.kind !== 'barracks' || bd.built < 1) continue;
+      n++;
+      // While money is short and there is room, fill the next wave for free. Otherwise send them down a road.
+      const feed = b.k.feed && p.gold < 160 && p.pop <= p.popCap - 4 && (n % 2 === 1 || b.k.skill < 0.8) && !b.busy;
+      const a = bd.assign;
+      if (feed) {
+        if (a && a.mode === 'party' && a.party === b.fill) continue;
+        if (a && a.mode === 'party' && p.pop > p.popCap - 7) continue;   // close enough, leave it be
+        send(b, { type: 'assign', building: bd.id, mode: 'party', party: b.fill });
+      } else {
+        const to = b.target;
+        if (to === null) continue;
+        if (a && a.mode === 'route' && (a.target === to || game.targetsFor(b.id).includes(a.target))) {
+          if (a.target === to || b.k.skill < 0.8) continue;
+        }
+        if (a && a.mode === 'party' && p.pop <= p.popCap - 4 && p.gold < 260) continue;
+        send(b, { type: 'assign', building: bd.id, mode: 'route', target: to });
+      }
+    }
+  }
+
+  // ----------------------------------------------------------------------------------------------
+  // 8. The action
+  // ----------------------------------------------------------------------------------------------
+
+  function action(b, S) {
+    const p = S.p;
+    const a = p.action;
+    if (a.cooldown > 0) { b.readySince = -1; return; }
+    if (b.readySince < 0) b.readySince = S.time;
+    if (b.rng() > b.k.actionUse) return;   // did not think of it this time
+    const id = a.id;
+    if (id === 'frenzy') {
+      let fighting = 0;
+      for (const u of S.engaged) if (u.tgt) fighting++;
+      const want = Math.round(2 + 7 * b.k.skill);
+      if (fighting < want) return;
+      if (send(b, { type: 'action', x: S.home.x, y: S.home.y })) {
+        note(b, `goes into a Frenzy with ${fighting} fighting`);
+        b.why = 'in a Frenzy';
+      }
+      return;
+    }
+    const spot = actionSpot(b, S, id);
+    if (!spot) return;
+    if (send(b, { type: 'action', x: spot.x, y: spot.y })) {
+      note(b, `uses ${FACTIONS[p.faction].action.name} on ${spot.what}`);
+      b.why = `used ${FACTIONS[p.faction].action.name}`;
+    }
+  }
+
+  // Where to aim an action: the crowd of enemies its own units are fighting, or a building it is
+  // knocking on. Gives { x, y, what } or null.
+  function actionSpot(b, S, id) {
+    const p = S.p;
+    const fa = FACTIONS[p.faction].action;
+    const r = (p.action.radius || fa.radius || 120) * 0.9;
+    const buildingHit = id === 'quake' ? (p.action.strong ? fa.strongBuildingDmg : fa.buildingDmg)
+      : id === 'meteor' ? fa.dmg * fa.buildingMult : 0;
+    // Candidate middles: enemies our units fight, and enemies fighting our units.
+    const seen = new Set();
+    const middles = [];
+    for (const u of S.engaged) {
+      const t = u.tgt;
+      if (!t || t.dead || seen.has(t.id)) continue;
+      seen.add(t.id);
+      middles.push(t);
+      if (middles.length > 40) break;
+    }
+    if (S.threat.value > 0) for (const u of S.foes) {
+      if (middles.length > 60) break;
+      if (!seen.has(u.id) && u.tgt && u.tgt.team === S.team) { seen.add(u.id); middles.push(u); }
+    }
+    if (!middles.length) return null;
+    const easy = b.k.skill < 0.5;
+    let best = null, bestS = 0;
+    const scored = [];
+    for (const m of middles) {
+      let score = 0, sx = 0, sy = 0, n = 0;
+      forUnitsNear(game, m.x, m.y, r, (u) => {
+        if (u.team === S.team) return;
+        const v = worth(u);
+        score += v; sx += u.x * v; sy += u.y * v; n++;
+      });
+      if (score <= 0) continue;
+      let x = sx / score, y = sy / score;
+      // Buildings in the blast, when it hurts them.
+      if (buildingHit > 0) {
+        for (const bd of S.foeBuildings) {
+          if (Math.hypot(bd.x - x, bd.y - y) - bd.radius > r) continue;
+          score += blastWorth(bd, buildingHit);
+        }
+      }
+      if (id === 'call') {
+        // Call to Arms needs something of ours within its reach of the spot.
+        if (!ownNear(S, x, y, (p.action.reach || 350) - 20)) { x = m.x; y = m.y; if (!ownNear(S, x, y, (p.action.reach || 350) - 20)) continue; }
+        score = score * 0.6 + n * 25;
+      }
+      scored.push({ x, y, score, n });
+      if (score > bestS) { bestS = score; best = { x, y, n }; }
+    }
+    // Sieging: a building with our units round it, for the actions that hurt buildings or bring help.
+    if (buildingHit > 0 || id === 'call') {
+      for (const bd of S.foeBuildings) {
+        let ours = 0, cx = 0, cy = 0;
+        for (const u of S.engaged) if (u.tgt === bd) { ours++; cx += u.x; cy += u.y; }
+        if (ours < 3) continue;
+        const score = id === 'call' ? 120 + ours * 10 : blastWorth(bd, buildingHit) * 1.2;
+        let x = bd.x, y = bd.y;
+        if (id === 'call') {
+          // Halfway between the building and our crowd, so the Militia land on our side of it.
+          x = (bd.x + cx / ours) / 2; y = (bd.y + cy / ours) / 2;
+          if (!ownNear(S, x, y, (p.action.reach || 350) - 20)) continue;
+        }
+        scored.push({ x, y, score, n: 0 });
+        if (score > bestS) { bestS = score; best = { x, y, n: 0 }; }
+      }
+    }
+    if (!best) return null;
+    if (easy && scored.length) {
+      // An easy brain fires at the first thing it sees, which is often not much.
+      const any = scored[b.rng.int(scored.length)];
+      return { x: any.x, y: any.y, what: any.n ? `${any.n} of them` : 'a building' };
+    }
+    // The longer it has been ready, the less fussy it gets: a cooldown spent waiting is wasted.
+    const ready = S.time - (b.readySince >= 0 ? b.readySince : S.time);
+    const fussy = b.k.actionMin * Math.max(0.4, 1 - ready / 60);
+    if (bestS < fussy) return null;
+    return { x: best.x, y: best.y, what: best.n ? `${best.n} of them` : 'a building' };
+  }
+
+  // What a blast on a building is worth, in money: a share of what it cost, and all of it if the
+  // blast knocks it down. A keep counts for little until it is low, and then for a great deal.
+  function blastWorth(bd, hit) {
+    if (bd.kind === 'keep') return bd.hp <= hit * 1.5 ? 600 : Math.min(bd.hp, hit) * (bd.hp < bd.maxHp * 0.3 ? 0.8 : 0.3);
+    const cost = bd.def.cost || 100;
+    return bd.hp <= hit ? cost * 1.5 : (hit / bd.maxHp) * cost;
+  }
+
+  function ownNear(S, x, y, reach) {
+    for (const u of S.engaged) if (Math.hypot(u.x - x, u.y - y) <= reach) return true;
+    for (const sp of S.parties) for (const u of sp.units) if (Math.hypot(u.x - x, u.y - y) <= reach) return true;
+    for (const bd of S.buildings) if (Math.hypot(bd.x - x, bd.y - y) - bd.radius <= reach) return true;
+    return false;
+  }
+
+  // ----------------------------------------------------------------------------------------------
+  // Upgrade cards
+  // ----------------------------------------------------------------------------------------------
+
+  function pickCard(b, p) {
+    const offers = p.offers;
+    let index = 0;
+    if (b.rng() > b.k.pickSense) index = b.rng.int(offers.length);
+    else {
+      let bestS = -Infinity;
+      offers.forEach((id, i) => {
+        const s = cardScore(b, p, id) + b.rng() * 1.6;
+        if (s > bestS) { bestS = s; index = i; }
+      });
+    }
+    if (send(b, { type: 'pick', index })) {
+      const info = game.upgradeInfo(p.id, offers[index]);
+      note(b, `picks ${info && info.name ? info.name : offers[index]}`);
+    }
+  }
+
+  function cardScore(b, p, id) {
+    const up = UPGRADES[id];
+    if (!up) return 0;
+    const taste = FACTION_TASTE[p.faction] || {};
+    const round = game.round;
+    if (up.kind === 'unlock') {
+      const info = game.upgradeInfo(p.id, id);
+      const key = info && info.key;
+      let s = key && taste[key] !== undefined ? taste[key] : CARD_TASTE[id] ?? 4;
+      // No siege yet: knocking down keeps needs some.
+      if ((id === 'u_ram' || id === 'u_catapult') && !p.unlocked.ram && !p.unlocked.catapult) s += 1.5;
+      if (key === 'special' && round > 6) s -= 1;
+      // A building with nowhere to stand is no use at all.
+      if (key === 'special' && !game.spots.some((sp) => game.canBuild(p.id, sp.index))) s -= 4;
+      return s;
+    }
+    let s = taste[id] ?? CARD_TASTE[id] ?? 2;
+    switch (id) {
+      case 'b_income': s += 1.5 - 0.4 * round - Math.min(4, p.gold / 300); break;
+      case 'b_mines': s += 1.2 * p.done.mine - Math.min(4, p.gold / 300); break;
+      case 'b_muster': s += p.pop >= p.popCap - 4 ? 3.5 + Math.min(4, p.gold / 250) : 0; break;
+      case 'b_towers': s += 0.7 * p.done.tower; break;
+      case 'b_bricks': s += 0.2 * (p.done.tower + p.done.mine + p.done.barracks + p.done.special); break;
+      case 'b_bunks': s += 1.5 * p.done.barracks; break;
+      case 'b_blades': case 'b_armor': s += 0.2 * round; break;
+      default: break;
+    }
+    return s;
+  }
+
+  // Every bot seat gets a brain.
+  for (const p of game.players) if (p.kind === 'bot') adopt(p.id);
+  return { step, adopt, release, brains };
+}

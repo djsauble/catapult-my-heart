@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createGame, raze } from '../src/sim/game.js';
+import { createGame, raze, spawnUnit, holdAt } from '../src/sim/game.js';
 import { createBots, STYLES } from '../src/sim/bots.js';
 import { DIFFICULTY, RULES } from '../src/sim/config.js';
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
@@ -276,6 +276,165 @@ test('the runner catches errors instead of falling over', () => {
   const r = playMatch({ map: 'desert', factions: ['men'], drivers: [broken, null], seed: 1, maxMinutes: 1 });
   assert.ok(r.errors.length > 0);
   assert.match(r.errors[0], /deliberate wobble/);
+});
+
+test('a bot at its pop cap still marches, whichever attack party is the full one', () => {
+  // Knights are pop 2, so 12 in one party and 3 in the other fill the cap, and neither can grow.
+  // Rich and capped, the brain wants one big wave of both. It must not wait for it forever.
+  for (const [full, small] of [[1, 2], [2, 1]]) {
+    const game = make('desert', { kinds: ['human', 'bot'], factions: ['men'], difficulty: 'hard', seed: 5 });
+    game.unlock(1, 'all');
+    game.grant(1, 5000);
+    const buy = (unit, party, n) => { for (let k = 0; k < n; k++) assert.ok(game.command(1, { type: 'recruit', unit, party }).ok); };
+    buy('knight', full, 6); buy('conscript', full, 6);
+    buy('conscript', small, 3);
+    buy('knight', 0, 4); buy('conscript', 0, 1);
+    const p = game.players[1];
+    assert.equal(p.pop, p.popCap, 'the cap is reached');
+    const log = watch(game);
+    const bots = createBots(game, { tune: { firstWave: 0 } });
+    run(game, bots, 120);
+    const march = log.find((c) => c.id === 1 && c.type === 'march' && c.ok);
+    assert.ok(march, `with party ${'BYX'[full]} full, it sent nobody in 120 s (plan: ${bots.brains.get(1).plan})`);
+  }
+});
+
+test('with a ram unlocked, a bot still fields catapults, since the two do different jobs', () => {
+  // Everything unlocked and money no object. The brain only fills its parties, against an army it
+  // remembers as a usual mix.
+  const tune = { firstWave: 1e9, zoneFrom: 1e9, wave: 12, waveGrow: 0, hold: 6, maxMines: 1, maxBarracks: 0, towerCap: 0, push: false, feed: false };
+  const army = { total: 15, ranged: 0.35, mounted: 0.04, siege: 0.08, melee: 0.53, pikes: 0.02 };
+  const counts = {};
+  for (const faction of FACTIONS6) {
+    const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', faction], seed: 3 });
+    const bots = createBots(game, { tune });
+    const brain = bots.brains.get(1);
+    game.unlock(1, 'all');
+    game.grant(1, 20000);
+    for (let t = 0; t < 90 && game.phase === 'fight'; t++) { brain.seen = { ...army }; run(game, bots, 1); }
+    counts[faction] = { ram: 0, catapult: 0 };
+    for (const pt of game.players[1].parties) for (const key of pt.reserve) if (key in counts[faction]) counts[faction][key]++;
+  }
+  const total = (key) => Object.values(counts).reduce((n, c) => n + c[key], 0);
+  assert.ok(total('ram') > 0, 'rams are bought');
+  assert.ok(total('catapult') > 0, `catapults are bought too: ${JSON.stringify(counts)}`);
+});
+
+test('a bot does not take an unlock card for a unit it would never buy', () => {
+  // Against an army all of pikes, riders are a poor buy next to Militia, by far more than the dice
+  // in its unit choice can make up. So the card is worth less than a plain boost.
+  for (let seed = 1; seed <= 8; seed++) {
+    const game = make('desert', { kinds: ['human', 'bot'], factions: ['orcs', 'men'], difficulty: 'hard', seed });
+    const bots = createBots(game);
+    bots.brains.get(1).seen = { total: 15, ranged: 0, mounted: 0, siege: 0, melee: 1, pikes: 1 };
+    game.skipTo('intermission');
+    const p = game.players[1];
+    p.offers = ['u_cavalry', 'b_blades', 'b_armor'];
+    bots.step(1 / 30);
+    assert.equal(p.picked, true);
+    assert.ok(!p.unlocked.cavalry, `seed ${seed}: it took riders it would never buy`);
+  }
+});
+
+// A desert game where, after 100 s, a crowd of big orcs stands in front of the bot's keep (seat 1,
+// hard Men) and will not go away. The bot is rich. Gives { game, bots, go }.
+function ogresAtTheGate(seed) {
+  const game = make('desert', { kinds: ['human', 'bot'], factions: ['orcs', 'men'], difficulty: 'hard', seed });
+  const bots = createBots(game);
+  const go = (seconds) => run(game, bots, seconds);
+  go(100);
+  const keep = game.buildingById(game.players[1].keep);
+  for (let k = 0; k < 14; k++) {
+    const x = keep.x - 160 + (k % 7) * 55, y = keep.y + 400 + Math.floor(k / 7) * 50;
+    holdAt(game, spawnUnit(game, 0, 'ogre', x, y), x, y);
+  }
+  game.grant(1, 4000);
+  return { game, bots, go };
+}
+
+test('a bot does not build where an enemy crowd stands', () => {
+  for (const seed of [1, 2, 3]) {
+    const { game, go } = ogresAtTheGate(seed);
+    const bad = [];
+    const command = game.command;
+    game.command = (id, cmd) => {
+      const res = command(id, cmd);
+      if (id === 1 && cmd.type === 'build' && res.ok) {
+        const s = game.spots[cmd.spot];
+        const near = game.units.filter((u) => !u.dead && u.owner === 0 && Math.hypot(u.x - s.x, u.y - s.y) < 350).length;
+        if (near >= 3) bad.push(`${cmd.kind} on spot ${cmd.spot} with ${near} ogres near`);
+      }
+      return res;
+    };
+    go(30);
+    assert.deepEqual(bad, [], `seed ${seed}`);
+  }
+});
+
+test('a party fighting off attackers is not ordered to the same spot again and again', () => {
+  // Each order takes every member off what it is hitting, so new defenders wait and come out together.
+  for (const seed of [1, 2]) {
+    const { game, go } = ogresAtTheGate(seed);
+    const last = new Map();
+    let again = 0;
+    const command = game.command;
+    game.command = (id, cmd) => {
+      if (id !== 1 || cmd.type !== 'order' || cmd.party === null) return command(id, cmd);
+      const fighting = game.units.some((u) => !u.dead && u.owner === 1 && u.party === cmd.party && u.tgt);
+      const res = command(id, cmd);
+      if (res.ok) {
+        const prev = last.get(cmd.party);
+        if (prev && fighting && game.time - prev.t < 6 && Math.hypot(prev.x - cmd.x, prev.y - cmd.y) < 140) again++;
+        last.set(cmd.party, { x: cmd.x, y: cmd.y, t: game.time });
+      }
+      return res;
+    };
+    go(40);
+    assert.equal(again, 0, `seed ${seed}: re-ordered a fighting party to the same spot ${again} times`);
+  }
+});
+
+// A desert game where the bot (seat 1, hard Men) has just taken the middle zone with one lone unit.
+// Nobody guards it and it has no tower, so the brain does not call it safe, but no enemy is near.
+function quietMiddle(seed) {
+  const game = make('desert', { kinds: ['human', 'bot'], factions: ['orcs', 'men'], difficulty: 'hard', seed });
+  const middle = game.zones.find((z) => z.home === null);
+  holdAt(game, spawnUnit(game, 1, 'conscript', middle.x, middle.y), middle.x, middle.y);
+  const bots = createBots(game);
+  const go = (seconds) => run(game, bots, seconds);
+  for (let k = 0; k < 20 && middle.owner !== 1; k++) go(0.5);
+  assert.equal(middle.owner, 1, 'the bot took the middle');
+  return { game, bots, middle, go };
+}
+
+test('a rich bot puts a first tower on a quiet zone it owns, guarded or not', () => {
+  // The tower is what makes a zone safe, so it cannot wait for the zone to be safe first.
+  for (const seed of [1, 2, 3]) {
+    const { game, middle, go } = quietMiddle(seed);
+    game.grant(1, 3000);
+    go(30);
+    const tower = game.buildings.find((bd) => !bd.dead && bd.owner === 1 && bd.kind === 'tower' && bd.zone === middle.index);
+    assert.ok(tower, `seed ${seed}: no tower in ${middle.name}`);
+  }
+});
+
+test('a bot does not take the special building card when the only free spots are where it will not build', () => {
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    const { game, bots, go } = quietMiddle(seed);
+    go(1);
+    // Fill every free spot at home, so only the middle has room.
+    game.grant(1, 5000);
+    for (const s of game.spots) {
+      if (game.zones[s.zone].home === 1 && game.canBuild(1, s.index)) assert.ok(game.command(1, { type: 'build', kind: 'mine', spot: s.index }).ok);
+    }
+    assert.ok(game.spots.some((s) => game.canBuild(1, s.index)), 'free spots in the middle');
+    game.skipTo('intermission');
+    const p = game.players[1];
+    p.offers = ['u_building', 'b_blades', 'b_armor'];
+    bots.step(1 / 30);
+    assert.equal(p.picked, true);
+    assert.ok(!p.unlocked.special, `seed ${seed}: it took a building with nowhere it would put it`);
+  }
 });
 
 test('bots.js keeps the rules clean: no clock, no Math.random, no DOM', () => {

@@ -131,7 +131,8 @@ function quality(def) {
   const tr = def.traits;
   const role = roleOf(def);
   if (role === 'support' || role === 'keg') q = 40;
-  else if (role === 'siege') q = tr.buildingsOnly ? 60 : 55;
+  // A ram only knocks on buildings. A catapult fights units too, so it is rated like any fighter.
+  else if (role === 'siege' && tr.buildingsOnly) q = 60;
   else {
     q = Math.sqrt(def.hp * Math.max(2, def.dmg / def.cd));
     if (def.range > 0) q *= 1.3;        // it shoots from behind the line
@@ -148,6 +149,11 @@ function quality(def) {
   }
   QUALITY.set(def, q);
   return q;
+}
+
+// What a unit costs, for the worth it brings: money, or pop once the cap is close.
+function priceOf(def, cost, tight) {
+  return tight ? Math.pow(def.pop || 1, 0.8) * Math.pow(cost, 0.2) : Math.pow(cost, 0.85) * Math.pow(def.pop || 1, 0.15);
 }
 
 // How much a unit on the map is worth, as money.
@@ -208,7 +214,7 @@ export function createBots(game, opts = {}) {
       target: null, targetAt: -99,
       recent: [],                              // routes marched lately, newest last
       alarm: false, alarmAt: -99, calmAt: -99, lastThreat: -99, threats: 0, firstSeen: -1,
-      zone: -1, zoneRetry: 0,
+      zone: -1, zoneRetry: 0, zoneSafe: null,
       seen: { total: 0, ranged: 0, mounted: 0, siege: 0, melee: 0, pikes: 0 },
       waves: 0, lastWave: -99, readySince: -1,
       refused: {},
@@ -288,6 +294,8 @@ export function createBots(game, opts = {}) {
       front: { x: 0, y: -1 },
       spots: null,
       zoneSafe: new Map(),
+      zoneQuiet: new Map(),   // zones of ours with no enemy near
+      crowd: new Map(),       // spot index -> worth of the enemies near it
     };
     for (const bd of game.buildings) {
       if (bd.dead) continue;
@@ -377,6 +385,7 @@ export function createBots(game, opts = {}) {
         }
       }
       S.zoneSafe.set(z.index, danger < 50 && (guarded || tower || behind));
+      S.zoneQuiet.set(z.index, danger < 50);
     }
     return S;
   }
@@ -412,6 +421,7 @@ export function createBots(game, opts = {}) {
 
   function think(b, p) {
     const S = see(b, p);
+    b.zoneSafe = S.zoneSafe;   // kept for picking cards, when it does not look round
     if (!S.home) { b.plan = 'looking for a couch'; return; }
     if (b.k.forget > 0 && b.rng() < b.k.forget) {
       b.plan = DAYDREAMS[b.rng.int(DAYDREAMS.length)];
@@ -589,6 +599,10 @@ export function createBots(game, opts = {}) {
     const waiting = party.reserve.length - Math.max(0, party.muster);
     if (last && party.state === 'holding' && Math.hypot(last.x - at.x, last.y - at.y) < slack && waiting <= 0) return false;
     if (last && game.time - last.t < 4 && Math.hypot(last.x - at.x, last.y - at.y) < slack * 2 && waiting <= 1) return false;
+    // An order takes everyone off what they are hitting. So while a party fights near the spot, new
+    // recruits wait at the gate a few seconds and come out together.
+    if (last && party.state === 'holding' && sp.engaged > 0 && Math.hypot(last.x - at.x, last.y - at.y) < slack
+        && game.time - last.t < 6) return false;
     if (!send(b, { type: 'order', party: i, x: at.x, y: at.y })) return false;
     b.orders[i] = { x: at.x, y: at.y, t: game.time };
     return true;
@@ -813,15 +827,20 @@ export function createBots(game, opts = {}) {
 
   function towerWantedInZone(b, S) {
     if (b.k.buildRate < 0.5) return null;
-    for (const [zi, safe] of S.zoneSafe) {
-      if (!safe) continue;
-      let has = false;
-      for (const bd of S.buildings) if (bd.zone === zi && bd.kind === 'tower') has = true;
-      if (has) continue;
-      const spot = bestSpot(b, S, 'tower', zi);
-      if (spot < 0) continue;
-      const cost = game.costOf(S.p.id, 'tower');
-      return { kind: 'build', key: 'tower', spot, cost, save: true, label: 'a tower', zoneName: game.zones[zi].name };
+    // Safe zones first. Then a quiet zone with nobody guarding it may have its first tower too,
+    // since the tower is what makes it safe. That one is bought only with money to spare.
+    for (const pass of [true, false]) {
+      for (const [zi, safe] of S.zoneSafe) {
+        if (safe !== pass || !S.zoneQuiet.get(zi)) continue;
+        let has = false;
+        for (const bd of S.buildings) if (bd.zone === zi && bd.kind === 'tower') has = true;
+        if (has) continue;
+        const spot = bestSpot(b, S, 'tower', zi);
+        if (spot < 0) continue;
+        const cost = game.costOf(S.p.id, 'tower');
+        if (!safe && S.p.gold + 1e-9 < cost) continue;
+        return { kind: 'build', key: 'tower', spot, cost, save: safe, label: 'a tower', zoneName: game.zones[zi].name };
+      }
     }
     return null;
   }
@@ -867,9 +886,25 @@ export function createBots(game, opts = {}) {
       const proj = (s.x - home.x) * front.x + (s.y - home.y) * front.y;
       let score = toFront ? -proj : kind === 'barracks' ? -proj * 0.4 : proj;
       if (!homeZone) score += kind === 'mine' || kind === 'special' ? 200 : 0;
-      if (score < bestS) { bestS = score; best = s.index; }
+      // Not where enemies stand. A new building starts weak, so it would only fall again and pay
+      // them for it.
+      if (score < bestS && !crowded(S, s)) { bestS = score; best = s.index; }
     }
     return best;
+  }
+
+  // True when more than a few enemies stand near a spot. Counted once a think.
+  function crowded(S, s) {
+    let v = S.crowd.get(s.index);
+    if (v === undefined) {
+      v = 0;
+      for (const u of S.foes) {
+        const dx = u.x - s.x, dy = u.y - s.y;
+        if (dx * dx + dy * dy < 350 * 350) v += worth(u);
+      }
+      S.crowd.set(s.index, v);
+    }
+    return v > 75;
   }
 
   // How big a wave it waits for. It grows as the game goes on.
@@ -893,18 +928,21 @@ export function createBots(game, opts = {}) {
     const party = p.parties[i];
     if (party.reserve.length >= RULES.reserveMax) return null;
     const have = { front: 0, ranged: 0, siege: 0, support: 0, keg: 0, all: 0 };
+    const kind = {};   // pop of each unit key
     const count = (key) => {
       const def = f.units[key];
       const role = roleOf(def);
       have[role] += def.pop || 1;
       have.all += def.pop || 1;
+      kind[key] = (kind[key] || 0) + (def.pop || 1);
     };
     for (const key of party.reserve) count(key);
     for (const u of S.parties[i].units) if (u.def.buyable) count(u.type);
 
     const E = b.seen;
     const skill = b.k.counters;
-    const siegeOpen = f.unitOrder.some((key) => p.unlocked[key] && roleOf(f.units[key]) === 'siege');
+    const siegeKinds = f.unitOrder.filter((key) => p.unlocked[key] && roleOf(f.units[key]) === 'siege').length;
+    const siegeOpen = siegeKinds > 0;
     let share;
     if (mix === 'attack') share = siegeOpen ? { front: 0.5, ranged: 0.28, siege: 0.22 } : { front: 0.58, ranged: 0.42, siege: 0 };
     else if (mix === 'hold') share = { front: 0.55, ranged: 0.45, siege: 0 };
@@ -934,6 +972,11 @@ export function createBots(game, opts = {}) {
       } else if (role === 'keg') {
         if (have.keg >= kegMax || have.all < 3) continue;
         need = 0.2;
+      } else if (role === 'siege') {
+        if (share.siege <= 0) continue;
+        // A ram knocks on doors and a catapult lobs from afar. They do different jobs, so each
+        // kind gets its own share, or the cheaper one would win every time.
+        need = share.siege / siegeKinds - (have.all > 0 ? (kind[key] || 0) / have.all : 0);
       } else {
         if (share[role] <= 0) continue;
         need = share[role] - (have.all > 0 ? have[role] / have.all : 0);
@@ -942,8 +985,7 @@ export function createBots(game, opts = {}) {
       const cost = game.costOf(p.id, key);
       if (!Number.isFinite(cost) || cost <= 0) continue;
       const q = quality(def) * counter(def, E, skill);
-      const per = tight ? Math.pow(def.pop || 1, 0.8) * Math.pow(cost, 0.2) : Math.pow(cost, 0.85) * Math.pow(def.pop || 1, 0.15);
-      const score = (1 + 4 * need) * (q / per) * (0.85 + 0.3 * b.rng());
+      const score = (1 + 4 * need) * (q / priceOf(def, cost, tight)) * (0.85 + 0.3 * b.rng());
       if (score > bestS) { bestS = score; best = { key, cost }; }
     }
     return best;
@@ -989,19 +1031,25 @@ export function createBots(game, opts = {}) {
     if (since < b.k.waveGap) return;
 
     const target = waveSize(b);
-    const i = b.fill, other = i === Y ? X : Y;
+    let i = b.fill, other = i === Y ? X : Y;
     const haveOf = (j) => (onDuty(j) ? 0 : p.parties[j].reserve.length + S.parties[j].near);
-    const have = haveOf(i), haveOther = haveOf(other);
+    let have = haveOf(i), haveOther = haveOf(other);
     const capped = p.pop >= p.popCap - 1;
     const full = (j, h) => h >= target || p.parties[j].reserve.length >= RULES.reserveMax
       || (capped && h >= Math.ceil(target * 0.75) && since > b.k.waveGap * 2);
+    // The cap counts pop, not heads. At the cap the party being filled may never fill, because the
+    // other one holds all the room. Then the one that is ready goes first.
+    if (capped && !full(i, have) && !onDuty(other) && full(other, haveOther)) {
+      [i, other, have, haveOther] = [other, i, haveOther, have];
+    }
 
     // A big push: both attack parties together, and party B too for a sharp brain with money to
     // spare. One crowd at the gate is much harder to stop than two that come one after the other.
     const rich = p.gold > 500 && capped;
     if (b.k.push && (game.round >= b.k.pushRound || rich)) {
       if (!full(i, have)) return;
-      const ready = full(other, haveOther) || (since > b.k.waveGap * 3 && haveOther >= Math.ceil(target * 0.5));
+      // At the cap the other party cannot grow, so waiting longer for it gains nothing.
+      const ready = full(other, haveOther) || (since > b.k.waveGap * 3 && (capped || haveOther >= Math.ceil(target * 0.5)));
       // Help a wave already knocking on a keep, rather than wait.
       const helping = b.k.reinforce && S.parties[other].sieging >= 3;
       if (!ready && !helping) { b.why = `gathering a big wave (${have} and ${haveOther})`; return; }
@@ -1277,8 +1325,12 @@ export function createBots(game, opts = {}) {
       // No siege yet: knocking down keeps needs some.
       if ((id === 'u_ram' || id === 'u_catapult') && !p.unlocked.ram && !p.unlocked.catapult) s += 1.5;
       if (key === 'special' && round > 6) s -= 1;
-      // A building with nowhere to stand is no use at all.
-      if (key === 'special' && !game.spots.some((sp) => game.canBuild(p.id, sp.index))) s -= 4;
+      // A building with nowhere to stand is no use at all. Like bestSpot, count only a free spot at
+      // home or in a zone it last thought safe.
+      if (key === 'special' && !game.spots.some((sp) => game.canBuild(p.id, sp.index)
+        && (game.zones[sp.zone].home === p.id || (b.zoneSafe && b.zoneSafe.get(sp.zone))))) s -= 4;
+      // Nor is a unit it would never buy.
+      if (key && key !== 'special' && outclassed(b, p, key)) s -= 4;
       return s;
     }
     let s = taste[id] ?? CARD_TASTE[id] ?? 2;
@@ -1293,6 +1345,23 @@ export function createBots(game, opts = {}) {
       default: break;
     }
     return s;
+  }
+
+  // True when chooseUnit would never buy this unit: for the same job, a unit already unlocked beats
+  // it by more than chooseUnit's dice (0.85 to 1.15) can make up, with money to spare and with the
+  // cap close. Siege, support, and kegs are bought by their own shares, so they never lose this way.
+  function outclassed(b, p, key) {
+    const f = FACTIONS[p.faction];
+    const def = f.units[key];
+    if (!def || !def.buyable) return false;
+    const role = roleOf(def);
+    if (role !== 'front' && role !== 'ranged') return false;
+    const value = (k, tight) => {
+      const d = f.units[k];
+      return (quality(d) * counter(d, b.seen, b.k.counters)) / priceOf(d, game.costOf(p.id, k), tight);
+    };
+    return [false, true].every((tight) => f.unitOrder.some((k) => k !== key && p.unlocked[k] && f.units[k].buyable
+      && roleOf(f.units[k]) === role && value(k, tight) > value(key, tight) * (1.15 / 0.85)));
   }
 
   // Every bot seat gets a brain.

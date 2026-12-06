@@ -4,7 +4,7 @@
 
 When a change the user asked for is finished, commit it to `main` and push it to `origin` right away. Do not ask first. A push to `main` is what publishes the game.
 
-- Run `npm test` before committing. If a test fails, do not commit or push. Say what failed.
+- Run `npm test` before committing. For a change to anything a player sees, hears, or presses, run `npm run check` instead: the tests, then the smoke test in headless Chrome. If either fails, do not commit or push. Say what failed.
 - Make one commit for each piece of work, with a message in the style of the log: "Add ...", "Fix ...".
 - Never force-push. If the push is rejected, stop and say so.
 

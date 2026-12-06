@@ -9,6 +9,7 @@
     "test": "node --test",
     "balance": "node tools/balance.mjs",
     "shot": "node tools/shot.mjs",
-    "smoke": "node tools/smoke.mjs"
+    "smoke": "node tools/smoke.mjs",
+    "check": "node --test && node tools/smoke.mjs"
   }
 }

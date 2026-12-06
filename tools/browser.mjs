@@ -14,6 +14,9 @@
 //   await page.close();
 //
 // Many copies can run at once: each has its own server port, Chrome port, and Chrome profile.
+// By default Chrome lets sound start with no key press, and page.eval counts as a press, so tests
+// can hear the band. To see what a family sees, where sound waits for a real key or click:
+//   openPage({ autoplay: false, gesture: false })
 // A fake gamepad: page.eval(`navigator.getGamepads = () => [{ connected: true, index: 0, id: 'fake',
 //   mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }]`)
 
@@ -44,14 +47,16 @@ function keyInfo(code) {
   return { key: code, vk: 0 };
 }
 
-export async function openPage({ width = 1600, height = 900, mute = true, scale = 1 } = {}) {
+// autoplay: false keeps Chrome's own rule that sound waits for a key press or a click.
+// gesture: false stops page.eval from counting as one.
+export async function openPage({ width = 1600, height = 900, mute = true, scale = 1, autoplay = true, gesture = true } = {}) {
   if (!CHROME) throw new Error('Cannot find Google Chrome. Set CHROME to its path.');
   const { server, port } = await serve(0);
   const profile = await mkdtemp(join(tmpdir(), 'catapult-chrome-'));
   const chrome = spawn(CHROME, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, `--window-size=${width},${height}`,
     '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--hide-scrollbars',
-    '--autoplay-policy=no-user-gesture-required', ...(mute ? ['--mute-audio'] : []), 'about:blank',
+    ...(autoplay ? ['--autoplay-policy=no-user-gesture-required'] : []), ...(mute ? ['--mute-audio'] : []), 'about:blank',
   ], { stdio: 'ignore' });
 
   let closed = false;
@@ -131,7 +136,7 @@ export async function openPage({ width = 1600, height = 900, mute = true, scale 
         await sleep(wait);
       },
       async eval(expression) {
-        const out = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true });
+        const out = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: gesture });
         if (out.exceptionDetails) {
           const e = out.exceptionDetails;
           throw new Error(`In the page: ${(e.exception && (e.exception.description || e.exception.value)) || e.text}`);

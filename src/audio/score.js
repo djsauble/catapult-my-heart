@@ -329,6 +329,14 @@ export function compileSong(track) {
     }
   }
 
+  // 6b. A featured part plays whatever the heat. A cowbell solo is no solo without the cowbell.
+  // `feature` names a layer (or a list of them), on the song or on one section.
+  for (const inst of instances) {
+    const featured = [].concat(track.feature || [], inst.sec.feature || []);
+    if (!featured.length) continue;
+    for (let s = inst.start; s < inst.end; s++) for (const ev of events[s]) if (featured.includes(ev.layer)) ev.feature = true;
+  }
+
   // 7. Where the key changes.
   const keyChanges = [];
   for (let i = 1; i < bars.length; i++) {

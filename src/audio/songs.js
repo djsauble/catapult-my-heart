@@ -16,6 +16,8 @@
 //   phrases              melodies (see theory.js for how notes are written). A sung phrase has
 //                        a lyric line, with | between the syllables inside a word.
 //   followsIntensity     true if the fight's heat brings the layers in and out
+//   feature              a layer (or a list) that plays whatever the heat, on the song or on one
+//                        section, because that part is the joke. Spoken lines always play.
 //
 // Steps are sixteenth notes. A bar is 16 steps unless its section says otherwise.
 
@@ -344,7 +346,7 @@ const meadow = {
       bars: 8, chords: ['ii', 'V', 'I', 'vi'], drums: 'bubbleVerse', drop: [6], fill: 'fill', bass: 'half', pad: 'hold',
       vocal: [[0, 'b1'], [2, 'b2'], [4, 'b3'], [6, 'b4']],
     },
-    turnaround: { bars: 2, chords: ['IV', 'V'], drums: 'cowbellSolo', crash: false, bass: 'sheepish', vocal: [[1.5, 'mooq']] },
+    turnaround: { bars: 2, chords: ['IV', 'V'], drums: 'cowbellSolo', crash: false, bass: 'sheepish', vocal: [[1.5, 'mooq']], feature: 'cowbell' },
   },
   form: ['intro', 'verse', 'chorus', 'verse2', 'chorus', 'bridge', { s: 'chorus', shift: 1 }, 'turnaround'],
   loop: 1,
@@ -433,6 +435,7 @@ const snow = {
   blurb: 'A power ballad. The drummer was asked to stop. He did, eventually.',
   bpm: 72, key: 'Bb', mode: 'major',
   followsIntensity: true,
+  feature: 'bells',   // it is snowing, so the sleigh bells never stop
   patch: { lead: 'saw', pad: 'strings', bass: 'sub' },
   mix: { level: 1, reverb: 0.38, echo: 0.22 },
   sections: {
@@ -557,7 +560,7 @@ const shop = {
     count: { bars: 1, chords: ['Imaj7'], drums: 'countIn', crash: false },
     a: {
       bars: 8, chords: ['ii7', 'V7', 'Imaj7', 'vi7', 'ii7', 'V7', 'Imaj7', 'Imaj7'], drums: 'bossa', crash: false,
-      bass: 'bossa', pad: 'bossa', lead: [[0, 'tuneA']],
+      bass: 'bossa', pad: 'bossa', lead: [[0, 'tuneA']], vocal: [[0, 'm0']],
     },
     a2: {
       bars: 8, chords: ['ii7', 'V7', 'Imaj7', 'vi7', 'ii7', 'V7', 'Imaj7', 'Imaj7'], drums: 'bossa', crash: false,
@@ -579,6 +582,7 @@ const shop = {
       "6:6 5:2 4:4 6:4 7:6 5:2 2':4 1':4 7:16 r:16",
     tuneB: "3':6 1':2 6:4 r:4 2':6 7:2 5:4 r:4 1':6 6:2 3:4 r:4 6:6 1':2 2':8 " +
       "1':6 6:2 4:4 r:4 2':6 7:2 5:4 4:4 3:16 r:8 5:2 6 7 1'",
+    m0: { line: 'Hel|lo. You have reached the band.', spoken: true, notes: '5:2 5:4 5:2 5 5 5 3:6 r:8' },
     m1: { line: 'Your siege is im|por|tant to us.', spoken: true, notes: '5:2 5:4 5:2 5:2 5 5 5 3:6 r:10' },
     m2: { line: 'Please con|tin|ue to hold.', spoken: true, notes: '5:4 5:2 5 5 5 3:10 r:10' },
     m3: { line: 'You are cal|ler num|ber four hun|dred.', spoken: true, notes: '5:2 5 5 5 5 5 5:4 5:2 3:6 r:8' },

@@ -96,14 +96,14 @@ export const SFX = {
     return 0.17;
   },
   ui_back: (e, out, t) => {
-    tone(e, out, t, { type: 'triangle', f: 760, dur: 0.07, vol: 0.25 });
-    tone(e, out, t + 0.055, { type: 'triangle', f: 500, dur: 0.1, vol: 0.25 });
+    tone(e, out, t, { type: 'triangle', f: 760, dur: 0.07, vol: 0.36 });
+    tone(e, out, t + 0.055, { type: 'triangle', f: 500, dur: 0.1, vol: 0.36 });
     return 0.16;
   },
-  // Eh-eh. Not like that.
+  // Eh-eh. Not like that. Pitched above the band's bass, so it is not lost in it.
   denied: (e, out, t) => {
-    tone(e, out, t, { type: 'square', f: 196, dur: 0.09, vol: 0.2, filter: ['lowpass', 1300] });
-    tone(e, out, t + 0.12, { type: 'square', f: 185, to: 165, dur: 0.13, vol: 0.2, filter: ['lowpass', 1300] });
+    tone(e, out, t, { type: 'square', f: 392, dur: 0.09, vol: 0.2, filter: ['lowpass', 2400] });
+    tone(e, out, t + 0.12, { type: 'square', f: 370, to: 330, dur: 0.13, vol: 0.2, filter: ['lowpass', 2400] });
     return 0.26;
   },
   coin: (e, out, t, o) => {
@@ -117,15 +117,37 @@ export const SFX = {
     return 0.65;
   },
   recruit: (e, out, t, o) => {
-    // Hup.
-    singer(e, out, t, { midi: 50 + Math.round((r(o) - 1) * 40), vel: 0.3, vowels: ['uh'], onset: 'h', spoken: true }, 0.13);
+    // Hah. Up where the band is not, so a new recruit is heard over it.
+    singer(e, out, t, { midi: 57 + Math.round((r(o) - 1) * 40), vel: 0.42, vowels: ['a'], onset: 'h', spoken: true }, 0.13);
     return 0.2;
   },
   order: (e, out, t) => { tone(e, out, t, { f: 2100, to: 2700, dur: 0.14, vol: 0.26, a: 0.02 }); return 0.16; },
+  // The count of three before a game: the cowbell nobody asked for, once a second.
+  // Pitched up where the title song is thin, so it is heard over it.
+  count: (e, out, t) => {
+    tone(e, out, t, { type: 'square', f: 1180, dur: 0.24, vol: 0.3, filter: ['bandpass', 2600, 0.9] });
+    tone(e, out, t, { type: 'square', f: 1770, dur: 0.24, vol: 0.3, filter: ['bandpass', 2600, 0.9] });
+    hiss(e, out, t, { type: 'highpass', f: 5000, dur: 0.03, vol: 0.14 });
+    return 0.26;
+  },
+  // Your faction's big trick is back: two bright notes going up, like a toaster that is done.
+  ready: (e, out, t) => {
+    bell(e, out, t, 1175, { dur: 0.35, vol: 0.2 });
+    bell(e, out, t + 0.11, 1760, { dur: 0.55, vol: 0.24 });
+    tone(e, out, t + 0.11, { type: 'triangle', f: 880, dur: 0.3, vol: 0.12 });
+    return 0.66;
+  },
+  // Ding-dong, softly: a building of yours is being knocked about.
   alert: (e, out, t) => {
-    // Ding-dong, ding-dong: something of yours needs you.
-    [[0, 880], [0.17, 660], [0.36, 880], [0.53, 660]].forEach(([dt, f]) => bell(e, out, t + dt, f, { dur: 0.4, vol: 0.2 }));
-    return 0.95;
+    [[0, 880], [0.17, 660]].forEach(([dt, f]) => bell(e, out, t + dt, f, { dur: 0.4, vol: 0.16 }));
+    return 0.6;
+  },
+  // Your keep is under attack. A big bell, ding-dong twice, and somebody inside saying "Help."
+  alert_keep: (e, out, t) => {
+    bell(e, out, t, 220, { dur: 1.2, vol: 0.22 });
+    [[0, 988], [0.16, 740], [0.34, 988], [0.5, 740]].forEach(([dt, f]) => bell(e, out, t + dt, f, { dur: 0.4, vol: 0.22 }));
+    singer(e, out, t + 0.82, { midi: 62, from: 66, vel: 0.4, vowels: ['e'], onset: 'h', spoken: true }, 0.24);
+    return 1.2;
   },
 
   // ---- Building
@@ -440,9 +462,9 @@ export const SFX = {
     return 1.1;
   },
   act_tangle: (e, out, t) => {
-    const creak = tone(e, out, t, { type: 'sawtooth', f: 85, to: 60, dur: 0.6, vol: 0.18, filter: ['lowpass', 520] });
+    const creak = tone(e, out, t, { type: 'sawtooth', f: 85, to: 60, dur: 0.6, vol: 0.45, filter: ['lowpass', 1100] });
     wobble(e, creak.frequency, t, t + 0.6, 19, 14, 'square');
-    const fl = hiss(e, out, t + 0.1, { f: 3200, q: 1, dur: 0.65, a: 0.1, vol: 0.16 });
+    const fl = hiss(e, out, t + 0.1, { f: 3200, q: 1, dur: 0.65, a: 0.1, vol: 0.3 });
     wobble(e, fl.frequency, t + 0.1, t + 0.75, 28, 900);
     return 0.8;
   },
@@ -468,10 +490,10 @@ export const SFX = {
   horn_elves: (e, out, t) => {
     const notes = [76, 79, 81, 83, 86, 88];
     notes.forEach((m, i) => {
-      tone(e, out, t + i * 0.07, { f: midiToFreq(m), dur: 0.09, vol: 0.16, a: 0.01 });
-      hiss(e, out, t + i * 0.07, { f: midiToFreq(m) * 2, q: 4, dur: 0.06, vol: 0.03 });
+      tone(e, out, t + i * 0.07, { f: midiToFreq(m), dur: 0.09, vol: 0.3, a: 0.01 });
+      hiss(e, out, t + i * 0.07, { f: midiToFreq(m) * 2, q: 4, dur: 0.06, vol: 0.05 });
     });
-    for (let i = 0; i < 6; i++) tone(e, out, t + 0.42 + i * 0.05, { f: midiToFreq(i % 2 ? 90 : 88), dur: 0.06, vol: 0.14, a: 0.005 });
+    for (let i = 0; i < 6; i++) tone(e, out, t + 0.42 + i * 0.05, { f: midiToFreq(i % 2 ? 90 : 88), dur: 0.06, vol: 0.26, a: 0.005 });
     return 0.75;
   },
   // Dwarves: a tuba. BWOMP. BWOMP. BWAAAMP, with a little burp at the end.
@@ -491,8 +513,8 @@ export const SFX = {
   },
   // Orcs: a kazoo. Nobody knows where they got it.
   horn_orcs: (e, out, t) => {
-    buzz(e, out, t, { f: 220, dur: 0.38, vol: 0.28, band: [1150, 2.2], vib: 40, vibRate: 7 });
-    buzz(e, out, t + 0.4, { f: 294, to: 300, dur: 0.5, vol: 0.3, band: [1150, 2.2], vib: 55, vibRate: 7.5 });
+    buzz(e, out, t, { f: 220, dur: 0.38, vol: 0.4, band: [1150, 2.2], vib: 40, vibRate: 7 });
+    buzz(e, out, t + 0.4, { f: 294, to: 300, dur: 0.5, vol: 0.4, band: [1150, 2.2], vib: 55, vibRate: 7.5 });
     return 0.92;
   },
   // Woodland Creatures: a bicycle horn. Honk honk.
@@ -513,8 +535,8 @@ export const SFX = {
     wobble(e, o.frequency, t, t + 0.9, 6, 16);
     const g = ctx.createGain();
     g.gain.setValueAtTime(EPS, t);
-    g.gain.linearRampToValueAtTime(0.22, t + 0.15);
-    g.gain.setValueAtTime(0.22, t + 0.7);
+    g.gain.linearRampToValueAtTime(0.13, t + 0.15);
+    g.gain.setValueAtTime(0.13, t + 0.7);
     g.gain.linearRampToValueAtTime(EPS, t + 0.9);
     o.connect(g).connect(out);
     o.start(t);

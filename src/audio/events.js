@@ -95,9 +95,13 @@ export const SFX_RULES = {
   ui_pick: { gap: 0.03, max: 2, level: 2 },
   ui_back: { gap: 0.03, max: 2, level: 2 },
   denied: { gap: 0.15, max: 1, level: 2 },
-  alert: { gap: 1.5, max: 1, level: 2 },
+  // Alarms nag if they ring every second. One every few seconds is plenty to say "look".
+  alert: { gap: 4, max: 1, level: 2 },
+  alert_keep: { gap: 4, max: 1, level: 2 },
   recruit: { gap: 0.05, max: 2, level: 2 },
   order: { gap: 0.1, max: 1, level: 2 },
+  ready: { gap: 1, max: 1, level: 2 },
+  count: { gap: 0.5, max: 1, level: 2 },
   upgrade: { gap: 0.2, max: 2, level: 2 },
   round_end: { gap: 1, max: 1, level: 2 },
   round_start: { gap: 1, max: 1, level: 2 },
@@ -134,8 +138,11 @@ export const SILENT = {
 // The sound (or sounds) for one event. Each is { name, volume, where } where `where` is
 // 'world' (heard only near a human's window), 'near' (hushed, not skipped, when nobody can see
 // it), or 'ui' (always heard). An empty list means silence, on purpose.
+// A person's own news also says `who`: the player it is for, so it can come from their side of
+// the room (audio.onEvents' panFor).
 export function soundsFor(ev, look = lookups(null)) {
   const one = (name, volume = 1, where = 'world') => [{ name, volume, where }];
+  const mine = (name, volume, who) => [{ name, volume, where: 'ui', who }];
   switch (ev.type) {
     case 'spawn': return [];
     case 'attack': {
@@ -162,25 +169,26 @@ export function soundsFor(ev, look = lookups(null)) {
       if (ev.retired) return one('poof_home', 0.55);
       return one(BIG_UNITS.has(ev.unitType) ? 'poof_big' : 'poof', 0.8);
     }
-    case 'build': return one('hammer', 0.8, look.human(ev.owner) ? 'ui' : 'world');
-    case 'built': return one('built', 0.8, look.human(ev.owner) ? 'ui' : 'world');
+    case 'build': return look.human(ev.owner) ? mine('hammer', 0.8, ev.owner) : one('hammer', 0.8);
+    case 'built': return look.human(ev.owner) ? mine('built', 0.8, ev.owner) : one('built', 0.8);
     case 'razed': {
       const mine = look.human(ev.owner) || look.human(ev.by);
       return one(ev.kind === 'keep' ? 'keep_fall' : 'crumble', 1, ev.kind === 'keep' || mine ? 'ui' : 'near');
     }
-    case 'bounty': return look.human(ev.player) ? one('coin', 0.8, 'ui') : [];
+    case 'bounty': return look.human(ev.player) ? mine('coin', 0.8, ev.player) : [];
     case 'captured': return one('capture', 0.9, look.human(ev.player) || look.human(ev.from) ? 'ui' : 'near');
     case 'recruit': {
       if (!look.human(ev.player)) return [];
       // A barracks feeding a party says hup every few seconds. Keep that one soft, and local.
-      return ev.building != null ? one('recruit', 0.35, 'world') : one('recruit', 0.7, 'ui');
+      // Your own recruit is the only sound a new unit makes, so it speaks up.
+      return ev.building != null ? one('recruit', 0.35, 'world') : mine('recruit', 1, ev.player);
     }
     case 'march': {
       const faction = ev.faction || look.faction(ev.player);
       const name = FACTION_IDS.includes(faction) ? `horn_${faction}` : 'horn';
       return one(name, 0.85, look.human(ev.player) ? 'ui' : 'near');
     }
-    case 'order': return look.human(ev.player) ? one('order', 0.6, 'ui') : [];
+    case 'order': return look.human(ev.player) ? mine('order', 0.6, ev.player) : [];
     case 'action': return one(ACTION_SOUND[ev.id] || 'act_storm', 1, look.human(ev.player) ? 'ui' : 'near');
     case 'boom': {
       const name = BOOM_SOUND[ev.kind] || 'boom';
@@ -188,14 +196,22 @@ export function soundsFor(ev, look = lookups(null)) {
     }
     case 'zap': return one('zap', 0.6);
     case 'heal': return one('heal', 0.45);
-    case 'alert': return look.human(ev.player) ? one('alert', 0.9, 'ui') : [];
+    case 'alert': {
+      // A keep in trouble is an emergency, and sounds like one. A building gets one soft ding.
+      // A zone is quiet: the little map and the marker in the window already say it, and zones
+      // are fought over all game long.
+      if (!look.human(ev.player)) return [];
+      if (ev.kind === 'keep') return mine('alert_keep', 1, ev.player);
+      if (ev.kind === 'zone') return [];
+      return mine('alert', 0.8, ev.player);
+    }
     case 'round_end': return one('round_end', 1, 'ui');
     case 'round_start': return one('round_start', 1, 'ui');
-    case 'pick': return look.human(ev.player) ? one('upgrade', 0.9, 'ui') : [];
+    case 'pick': return look.human(ev.player) ? mine('upgrade', 0.9, ev.player) : [];
     case 'exiled': return one('exiled', 0.9, 'ui');
     case 'eliminated': return one('eliminated', 0.9, 'ui');
     case 'over': return [];
-    case 'denied': return one('denied', 0.8, 'ui');
+    case 'denied': return mine('denied', 0.8, ev.player);
     default: return [];
   }
 }

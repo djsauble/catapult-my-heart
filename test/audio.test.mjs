@@ -367,7 +367,11 @@ test('the heat of the fight brings the band in, layer by layer, and the cowbell 
     prev = g;
   }
   assert.ok(LAYER_RAMPS.cowbell[0] >= Math.max(...Object.values(LAYER_RAMPS).filter(Boolean).map((r) => r[0])));
-  assert.ok(LAYER_RAMPS.vocal[0] > LAYER_RAMPS.lead[0], 'the singer comes in after the lead');
+  // A calm fight sits at 0.3 (src/main.js). The singer is in by then, because the words are the
+  // jokes. The heat brings in everything else.
+  const calm = layerGains(0.3);
+  assert.equal(calm.vocal, 1, 'the singer sings in a calm fight');
+  for (const name of ['lead', 'bells', 'orch', 'cowbell']) assert.ok(calm[name] < 0.5, `${name} waits for the heat`);
   assert.deepEqual(layerGains(7), hot);
   assert.deepEqual(layerGains(-1), cold);
 });
@@ -642,4 +646,206 @@ test('every sound effect builds a graph a browser would accept', () => {
     assert.deepEqual(got.problems, [], name);
     assert.ok(Number.isFinite(got.seconds) && got.seconds > 0 && got.seconds < 3, `${name} says how long it rings: ${got.seconds}`);
   }
+});
+
+// ---------------------------------------------------------------------------------------------------
+// The band in a real game: who sings when it is calm, where a song picks up, and whose alarm is whose.
+// ---------------------------------------------------------------------------------------------------
+
+// A stand-in audio context that accepts anything a recipe asks of it and remembers every node it
+// made. offline: true makes it look like an OfflineAudioContext, so GameAudio starts no timers.
+function standInContext({ offline = true } = {}) {
+  const made = [];
+  const param = () => {
+    const p = { value: 0 };
+    for (const k of ['setValueAtTime', 'linearRampToValueAtTime', 'exponentialRampToValueAtTime', 'setTargetAtTime', 'cancelScheduledValues', 'setValueCurveAtTime']) p[k] = () => p;
+    return p;
+  };
+  const node = (kind) => {
+    const n = { kind, inputs: [], connect(to) { if (to && to.inputs) to.inputs.push(n); return to; }, disconnect() {}, start() {}, stop() {} };
+    made.push(n);
+    return new Proxy(n, { get: (o, k) => (k in o || typeof k !== 'string' ? o[k] : (o[k] = param())) });
+  };
+  class StandIn {}
+  const base = Object.assign(new StandIn(), {
+    currentTime: 0, sampleRate: 8000, state: 'running', made,
+    createBuffer: (ch, len, rate) => ({ length: len, duration: len / rate, numberOfChannels: ch, getChannelData: () => new Float32Array(len) }),
+  });
+  base.destination = node('destination');
+  const ctx = new Proxy(base, { get: (o, k) => (k in o || typeof k !== 'string' || !k.startsWith('create') ? o[k] : () => node(k.slice(6))) });
+  return { ctx, StandIn, made, offline };
+}
+
+// Runs fn with GameAudio believing the stand-in is an offline context.
+function withStandIn(fn) {
+  const s = standInContext();
+  const had = Object.hasOwn(globalThis, 'OfflineAudioContext'), was = globalThis.OfflineAudioContext;
+  globalThis.OfflineAudioContext = s.StandIn;
+  try { return fn(s); } finally { if (had) globalThis.OfflineAudioContext = was; else delete globalThis.OfflineAudioContext; }
+}
+
+test('in a calm fight the singer still sings, and spoken lines and featured parts never wait for the heat', async () => {
+  const { Engine, SongPlayer } = await import('../src/audio/audio.js');
+  const { scoreFor } = await import('../src/audio/score.js');
+  withStandIn(({ ctx }) => {
+    // Plays every step of a song once at an intensity, and counts the notes that went out each way.
+    const play = (id, intensity) => {
+      const stats = { notes: 0, late: 0, behind: 0 };
+      const p = new SongPlayer(new Engine(ctx), TRACKS[id], { at: 0, intensity, stats });
+      const ways = { steady: {}, layer: {} };
+      const steady = p.steady.bind(p);
+      p.steady = (name) => { ways.steady[name] = (ways.steady[name] || 0) + 1; return steady(name); };
+      const sc = scoreFor(TRACKS[id]);
+      const before = stats.notes;
+      for (let abs = 0; abs < sc.totalSteps; abs++) p.playStep(abs);
+      return { ways, notes: stats.notes - before, sc };
+    };
+    const count = (sc, test) => sc.events.reduce((n, list) => n + list.filter(test).length, 0);
+    // Not hot at all: every spoken line of the volcano's breakdown still goes out, and nothing sung.
+    const cold = play('volcano', 0);
+    const spoken = count(cold.sc, (ev) => ev.spoken);
+    assert.ok(spoken > 20, `the volcano has a spoken part (${spoken} syllables)`);
+    assert.equal(cold.ways.steady.vocal, spoken, 'every spoken syllable is played, cold or not');
+    // The meadow's turnaround is the cowbell's solo, and it plays whatever the heat.
+    const meadow = play('meadow', 0);
+    const solo = count(meadow.sc, (ev) => ev.layer === 'cowbell' && ev.feature);
+    assert.ok(solo > 0, 'the cowbell solo is marked as featured');
+    assert.equal(meadow.ways.steady.cowbell, solo);
+    assert.ok(meadow.sc.bars.filter((b) => b.section === 'turnaround').length === 2);
+    // Snow's sleigh bells never stop.
+    const snow = play('snow', 0.3);
+    assert.equal(snow.ways.steady.bells, count(snow.sc, (ev) => ev.layer === 'bells'));
+    // At the calm floor a game sits at, the sung words are heard too.
+    for (const id of MAP_SONGS) {
+      const calm = play(id, 0.3);
+      const sung = count(calm.sc, (ev) => ev.part === 'vocal' && !ev.spoken);
+      assert.ok(sung > 50, `${id} has a singer`);
+      assert.ok(calm.notes >= sung, `${id}: the singer is in at a calm 0.3`);
+    }
+  });
+});
+
+test('a map song picks up where it left off, the hold music too, and a new game starts from the top', async () => {
+  const { resumeStep, picksUp } = await import('../src/audio/audio.js');
+  const { scoreFor } = await import('../src/audio/score.js');
+  for (const id of MAP_SONGS) assert.ok(picksUp(id), id);
+  assert.ok(picksUp('shop'));
+  for (const id of ['title', 'win', 'lose', null, 'polka']) assert.ok(!picksUp(id), String(id));
+  const snow = scoreFor(TRACKS.snow);
+  assert.equal(resumeStep(snow, 0), 0);
+  assert.equal(resumeStep(snow, -3), 0);
+  // Mid-bar: the top of the next bar. Barely into one: the top of that one.
+  const bar = snow.bars[5];
+  assert.equal(resumeStep(snow, bar.start + 7.5), bar.start + bar.steps);
+  assert.equal(resumeStep(snow, bar.start + 0.5), bar.start);
+  // Past the end of the song: it loops, like the song does.
+  const last = snow.bars[snow.bars.length - 1];
+  assert.equal(resumeStep(snow, last.start + 9), snow.loopStep);
+  assert.equal(resumeStep(snow, snow.totalSteps + 3.5), resumeStep(snow, snow.loopStep + 3.5));
+
+  withStandIn(({ ctx }) => {
+    const a = new GameAudio();
+    a.init(ctx);
+    const step = () => a.player.stepAt(ctx.currentTime);
+    a.setMusic('snow');
+    ctx.currentTime = 118;                       // most of round 1
+    const where = step();
+    a.setMusic('shop');                          // the upgrade cards
+    assert.ok(Math.abs(a.places.snow - where) < 1e-9, 'the snow song remembers its place');
+    ctx.currentTime = 124;
+    a.setMusic('snow');                          // round 2
+    const from = step();
+    assert.ok(from >= where && from - where <= snow.bars[snow.barOf[Math.floor(where)]].steps, `round 2 picks up near step ${where.toFixed(0)}, at ${from}`);
+    assert.equal(snow.bars[snow.barOf[from]].start, from, 'at the top of a bar');
+    // Two rounds in, snow's key change has come round. From the top, a round never reached it.
+    const change = snow.keyChanges[0].step;
+    assert.ok(change * snow.stepDur > 120, 'the key change is past the first round');
+    ctx.currentTime = 124 + (change - from) * snow.stepDur + 1;
+    assert.ok(step() > change, 'and the second round gets there');
+    // The hold music runs on from one intermission to the next.
+    const shopWas = a.places.shop;
+    a.setMusic('shop');
+    assert.ok(step() > shopWas - 1 && shopWas > 0);
+    // A win means the game is over: every place is forgotten, and the next game starts at the top.
+    a.setMusic('win');
+    assert.deepEqual(a.places, {});
+    ctx.currentTime += 10;
+    a.setMusic('snow');
+    assert.ok(Math.abs(step()) < 1e-9);
+    a.setMusic('title');
+    a.setMusic('snow');
+    assert.ok(Math.abs(step()) < 1e-9, 'the title song forgets too');
+    a.dispose();
+  });
+});
+
+test('the hold music says hello straight after its count-in, so a quick pick still hears a line', () => {
+  const shop = scores.shop;
+  const first = shop.lyrics[0];
+  assert.ok(first.spoken);
+  assert.ok(first.start * shop.stepDur < 4, `the first line starts at ${(first.start * shop.stepDur).toFixed(1)} s`);
+});
+
+test('a keep in trouble sounds like an emergency, a building gets a ding, and a zone is quiet', () => {
+  const look = lookups({ players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'human' }, { faction: 'elves', kind: 'bot' }] });
+  const alert = (kind, player = 1) => soundsFor({ type: 'alert', player, kind, x: 1, y: 1 }, look);
+  assert.equal(alert('keep')[0].name, 'alert_keep');
+  assert.equal(alert('building')[0].name, 'alert');
+  assert.deepEqual(alert('zone'), []);
+  assert.deepEqual(alert('keep', 2), [], "a bot's alarm is not for us");
+  assert.notEqual(SFX.alert_keep, SFX.alert);
+  for (const name of ['alert', 'alert_keep']) {
+    assert.ok(SFX_RULES[name].gap >= 4, `${name} does not nag`);
+    assert.equal(SFX_RULES[name].level, 2, `${name} always gets through`);
+  }
+  const keep = pretendAudio().play('alert_keep'), ding = pretendAudio().play('alert');
+  assert.ok(keep.loudness > ding.loudness, 'the keep is the louder of the two');
+  assert.ok(ding.seconds < keep.seconds, 'and the longer');
+  // A person's own news says whose it is, so it can come from their side of the room.
+  for (const [ev, who] of [
+    [{ type: 'alert', player: 1, kind: 'keep' }, 1], [{ type: 'alert', player: 0, kind: 'building' }, 0],
+    [{ type: 'denied', player: 1, reason: 'gold' }, 1], [{ type: 'built', owner: 0, kind: 'mine', building: 4 }, 0],
+    [{ type: 'recruit', player: 1, party: 0, unit: 'archer' }, 1], [{ type: 'pick', player: 0, upgrade: 'b_armor' }, 0],
+  ]) assert.equal(soundsFor({ x: 1, y: 1, ...ev }, look)[0].who, who, ev.type);
+  // Big news for the room stays in the middle.
+  assert.equal(soundsFor({ type: 'round_start', round: 2 }, look)[0].who, undefined);
+  assert.equal(soundsFor({ type: 'recruit', player: 1, party: 0, unit: 'archer' }, look)[0].volume, 1, 'your own recruit speaks up');
+});
+
+test('each person hears their own news from their side of the room', () => {
+  withStandIn(({ ctx, made }) => {
+    const a = new GameAudio();
+    a.init(ctx);
+    const game = { players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'human' }] };
+    const pans = () => made.filter((n) => n.kind === 'StereoPanner').map((n) => n.pan.value);
+    a.onEvents([{ type: 'denied', player: 0, reason: 'gold' }], { game, panFor: (id) => (id === 0 ? -0.6 : 0.6) });
+    a.onEvents([{ type: 'alert', player: 1, kind: 'keep', x: 1, y: 1 }], { game, panFor: (id) => (id === 0 ? -0.6 : 0.6) });
+    assert.deepEqual(pans(), [-0.6, 0.6]);
+    a.dispose();
+  });
+});
+
+test('the band says when it is waiting for a key or a click, and sleeps while the page is hidden', async () => {
+  const a = new GameAudio();
+  assert.equal(a.waiting, false, 'with no Web Audio at all, there is nothing to wait for');
+  let resumed = 0, suspended = 0;
+  a.ctx = {
+    state: 'suspended',
+    resume() { resumed++; this.state = 'running'; return Promise.resolve(); },
+    suspend() { suspended++; this.state = 'suspended'; return Promise.resolve(); },
+  };
+  assert.equal(a.waiting, true, 'a context the browser has not let start is waiting');
+  a.setOptions({ music: false, sfx: false });
+  assert.equal(a.waiting, false, 'with the music and the sound both off, nothing is waiting to be heard');
+  a.setOptions({ music: true, sfx: true });
+  assert.equal(await a.resume(), true);
+  assert.equal(a.waiting, false);
+  a.hush(true);
+  assert.equal(a.ctx.state, 'suspended');
+  assert.equal(suspended, 1);
+  assert.equal(a.waiting, false, 'asleep on purpose is not waiting');
+  assert.equal(await a.resume(), false, 'a key press while hidden does not wake it');
+  a.hush(false);
+  assert.equal(a.ctx.state, 'running');
+  assert.equal(resumed, 2);
 });

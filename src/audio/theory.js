@@ -232,16 +232,18 @@ export function onsetOf(syl) {
 
 // ---------------------------------------------------------------------------------------------
 // Intensity: how hot the fight is, from 0 to 1, decides which layers of the band play.
-// At 0 it is drums, bass, and pad. At 1 it is everyone, including the singer and the cowbell.
+// At 0 it is drums, bass, and pad. At 1 it is everyone, including the cowbell.
+// The singer is in by 0.3, which is where a calm fight sits (src/main.js), because the words are
+// the jokes. The heat brings in the lead, the bells, the orchestra hits, and the cowbell.
 
 export const LAYERS = ['drums', 'bass', 'pad', 'clap', 'lead', 'bells', 'orch', 'vocal', 'cowbell'];
 export const LAYER_RAMPS = {
   drums: null, bass: null, pad: null,      // always on
   clap: [0.08, 0.3],
+  vocal: [0.1, 0.3],
   lead: [0.22, 0.45],
   bells: [0.3, 0.5],
   orch: [0.35, 0.55],
-  vocal: [0.5, 0.72],
   cowbell: [0.72, 0.92],                    // nobody asked for it, and it comes last
 };
 

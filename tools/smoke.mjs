@@ -2,20 +2,28 @@
 // the game itself. It presses real keys, clicks a real mouse, and pushes fake gamepads.
 //
 //   npm run smoke
-//   node tools/smoke.mjs [--out shots] [--only title,keys,pad,four,three,cards,demos] [--speed 20]
+//   node tools/smoke.mjs [--out shots] [--only title,keys,pad,four,three,cards,couch,demos] [--speed 20] [--at-once 3]
 //
 // Each check prints one line, ok or FAIL. A screenshot of each step goes in --out (shots/ by
 // default, which git ignores). The exit code is 1 if any check failed or any page had an error.
 //
+// It looks as well as counts. At the main steps it reads the canvas back: every window must show
+// a world (not a blank off-black square, and plenty of colors), and every player's panel must be
+// there in its ink and paper. The title page and the pause and ending cards must be on screen,
+// not hidden or covered. The title walk runs with sound on, and the band must be playing.
+//
 // What it walks:
 //   title    the title page, with a game going on behind it; the keyboard goes from the maps to
-//            the seats, sits down, readies up, waits out the count of three, and plays
+//            the seats, sits down, readies up, waits out the count of three, and plays. Sound on.
 //   keys     ?play=meadow&humans=1&rich=1: the keyboard builds a mine, recruits two into party B,
 //            marches them, sends everyone somewhere, uses the action, and pauses and carries on
 //   pad      ?play=meadow&humans=2: a gamepad does all that as human 2, then wanders off
-//   four     ?play=volcano&humans=4: four windows, and each one follows its own player
+//   four     ?play=volcano&humans=4: four windows, and each one follows its own player. Then two
+//            gamepads drop and come back in the other order, and each child claims their own seat
 //   three    ?play=snow&humans=3: three windows and the whole map in the spare quarter
 //   cards    &round=2: the upgrade cards, and picking one starts the round
+//   couch    Chrome's own sound rule, and only a gamepad: the band waits, and the title page says
+//            a key or a click lets it in
 //   demos    ?demo=<map>&speed=20 on all four maps, to the ending, and then play again
 import { mkdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
@@ -31,6 +39,8 @@ const opt = (name, fallback) => {
 const OUT = resolve(opt('out', fileURLToPath(new URL('../shots', import.meta.url))));
 const ONLY = opt('only', '').split(',').map((s) => s.trim()).filter(Boolean);
 const SPEED = Number(opt('speed', 20)) || 20;
+// How many Chromes the demos may run at once. Three is kind to a shared machine.
+const AT_ONCE = Math.max(1, Math.min(4, Number(opt('at-once', 3)) || 3));
 await mkdir(OUT, { recursive: true });
 
 let failed = 0, passed = 0;
@@ -48,8 +58,8 @@ const padScript = (n) => `
     axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }));
   navigator.getGamepads = () => window.__pads;`;
 
-async function openGame(path, { width = 1600, height = 900, pads = 0 } = {}) {
-  const page = await openPage({ width, height });
+async function openGame(path, { width = 1600, height = 900, pads = 0, autoplay = true, gesture = true } = {}) {
+  const page = await openPage({ width, height, autoplay, gesture });
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: padScript(pads) });
   await page.goto(path, { wait: 300 });
   const g = {
@@ -122,13 +132,100 @@ async function section(name, fn) {
   }
 }
 
+// ---- looking at the screen ------------------------------------------------------------------------
+// The checks above the screen can all pass while the screen is blank. These look at it.
+
+// Reads the canvas back. Every window must show a world, and (hud) every player's panel must be
+// drawn. Returns { problems: [...], seen } where seen says what it found, for the log.
+function looks(g, { hud = true } = {}) {
+  return g.ev(`
+    const c = document.getElementById('view'), r = app.renderer;
+    const k = c.width / (r.width || c.width);
+    const near = (d, i, col, tol) => Math.abs(d[i] - col[0]) <= tol && Math.abs(d[i + 1] - col[1]) <= tol && Math.abs(d[i + 2] - col[2]) <= tol;
+    const OFF_BLACK = [0x34, 0x32, 0x31];
+    const small = document.createElement('canvas');
+    const sc = small.getContext('2d', { willReadFrequently: true });
+    const problems = [], seen = [];
+    const st = r.stats || {};
+    if (st.windows !== app.views.length) problems.push('the renderer drew ' + st.windows + ' windows for ' + app.views.length + ' views');
+    if (!((st.units || 0) + (st.props || 0) > 0)) problems.push('no units and no scenery were drawn');
+    app.views.forEach((v, n) => {
+      const R = v.rect, name = 'window ' + (n + 1);
+      const w = 120, h = Math.max(10, Math.round(120 * R.h / R.w));
+      small.width = w; small.height = h;
+      sc.drawImage(c, R.x * k, R.y * k, R.w * k, R.h * k, 0, 0, w, h);
+      const d = sc.getImageData(0, 0, w, h).data;
+      let blank = 0;
+      const colors = new Set();
+      for (let i = 0; i < d.length; i += 4) { if (near(d, i, OFF_BLACK, 4)) blank++; colors.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]); }
+      const share = blank / (w * h);
+      seen.push(name + ' ' + Math.round(share * 100) + '% blank, ' + colors.size + ' colors');
+      if (share > 0.3) problems.push(name + ' is ' + Math.round(share * 100) + '% blank');
+      if (colors.size < 50) problems.push(name + ' has only ' + colors.size + ' colors');
+      if (!${hud} || v.player === null || app.state === 'title') return;
+      const L = app.hud.layout(v, app.game), p = L && L.panel;
+      if (!p) { problems.push(name + ' has no panel in its layout'); return; }
+      const x = Math.round((R.x + p.x) * k), y = Math.round((R.y + p.y) * k), pw = Math.max(1, Math.round(p.w * k)), ph = Math.max(1, Math.round(p.h * k));
+      const pd = c.getContext('2d').getImageData(x, y, pw, ph).data;
+      let ink = 0, paper = 0;
+      for (let i = 0; i < pd.length; i += 4) {
+        if (0.3 * pd[i] + 0.59 * pd[i + 1] + 0.11 * pd[i + 2] < 90) ink++;
+        if (pd[i] > 230 && pd[i + 1] > 228 && pd[i + 2] > 222) paper++;
+      }
+      const all = pw * ph;
+      seen.push('its panel ' + Math.round(ink / all * 100) + '% ink, ' + (paper / all * 100).toFixed(1) + '% paper');
+      if (ink / all < 0.3) problems.push(name + ': the panel is not there (' + Math.round(ink / all * 100) + '% ink)');
+      if (paper / all < 0.005) problems.push(name + ': the panel has no paper-white edge or words');
+    });
+    return { problems, seen: seen.join('; ') };
+  `);
+}
+async function checkLooks(g, what, opts) {
+  const r = await looks(g, opts);
+  check(r.problems.length === 0, `${what}: the screen shows it (${r.problems.length ? r.problems.join('; ') : r.seen})`);
+}
+
+// A DOM screen (sel: '.lobby' or '.overlay') is really on screen: it has a size, it is visible and
+// not see-through, nothing covers its middle, and it has words in it. inner: the part to measure.
+function shownWhy(g, sel, inner) {
+  return g.ev(`
+    const host = document.querySelector(${JSON.stringify(sel)});
+    if (!host) return 'it is missing';
+    const box = (${JSON.stringify(inner)} && host.querySelector(${JSON.stringify(inner)})) || host;
+    const r = box.getBoundingClientRect(), cs = getComputedStyle(box), hs = getComputedStyle(host);
+    if (!(r.width > 100 && r.height > 60)) return 'it has no size (' + Math.round(r.width) + ' x ' + Math.round(r.height) + ')';
+    if (cs.visibility !== 'visible' || hs.visibility !== 'visible') return 'it is invisible';
+    if (Number(cs.opacity) < 0.9 || Number(hs.opacity) < 0.9) return 'it is see-through';
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    if (!hit || !hit.closest(${JSON.stringify(sel)})) return 'something covers it';
+    if ((box.textContent || '').trim().length < 20) return 'it has no words';
+    return '';
+  `);
+}
+async function checkShown(g, sel, inner, what) {
+  const why = await shownWhy(g, sel, inner);
+  check(!why, `${what} is on screen${why ? ` (${why})` : ''}`);
+}
+
+// The band is playing a song, and notes keep coming.
+async function checkBand(g, track, what) {
+  const ok = await g.until(`return app.audio.trackId === ${JSON.stringify(track)} && app.audio.ctx && app.audio.ctx.state === 'running'`, 3000);
+  const n0 = await g.ev('return app.audio.stats.notes');
+  await g.page.wait(900);
+  const n1 = await g.ev('return app.audio.stats.notes');
+  const now = await g.ev('return app.audio.trackId');
+  check(ok && n1 > n0, `${what}: the band plays ${track} (${now || 'nothing'}, ${n1 - n0} notes in 0.9 s)`);
+}
+
 // ---- the title page -------------------------------------------------------------------------------
 
 await section('title', async (open) => {
-  const g = await open('/index.html?mute=1');
+  // Sound on: this walk listens for the band.
+  const g = await open('/index.html');
   await g.until('return window.app && app.frames > 20');
   check(await g.ev('return app.state') === 'title', 'the page opens on the title page');
   check(await g.ev('return app.lobby.visible && app.lobby.step === "where"'), 'the lobby shows the maps');
+  await checkShown(g, '.lobby', null, 'the title page');
   const t0 = await g.ev('return app.game.time');
   await g.page.wait(800);
   const t1 = await g.ev('return app.game.time');
@@ -137,13 +234,18 @@ await section('title', async (open) => {
   await g.shot('01-title');
   await g.key('ArrowRight');
   check(await g.ev('return app.lobby.mapInFocus') === 'desert', 'the right arrow looks at the next map');
+  await checkBand(g, 'title', 'a key press wakes the band');
+  check(await g.ev('return app.soundWaiting === false'), 'and the band is no longer waiting for a key');
   check(await g.until('return app.game.map.id === "desert"'), 'and the game behind the page moves to it');
+  await g.page.wait(300);
+  await checkLooks(g, 'the game behind the title page', { hud: false });
   await g.key('ArrowLeft');
   await g.key('Enter');
   check(await g.ev('return app.lobby.step') === 'who', 'Enter chooses the map and goes to the seats');
   await g.key('Space');
   check(await g.ev('return app.lobby.state().seats.some((s) => s.device === "kbm")'), 'Space takes a seat');
   await g.shot('02-who');
+  await checkShown(g, '.lobby', null, 'the seats page');
   await g.key('Space');
   check(await g.ev('return app.lobby.state().seats.find((s) => s.device === "kbm").ready'), 'Space again is ready');
   check(await g.until('return app.lobby.state().count !== null', 2000), 'the count of three starts');
@@ -154,11 +256,18 @@ await section('title', async (open) => {
   check(await g.ev('return app.game.players.filter((p) => p.kind === "human").length === 1'), 'one human, and bots in the other seats');
   await g.page.wait(500);
   await g.shot('04-playing');
+  await checkLooks(g, 'the first game');
+  await checkBand(g, 'meadow', 'in the game');
+  check(await g.ev('return app.awake || !navigator.wakeLock'), 'the screen is kept awake in a game');
   await g.key('Escape');
   check(await g.ev('return app.state') === 'paused', 'Esc pauses');
+  await checkShown(g, '.overlay', '.card', 'the pause card');
+  // Give up: Backspace asks "Really?" with No lit, so left to Yes, then Space.
   await g.key('Backspace');
+  await g.key('ArrowLeft');
   await g.key('Space');
   check(await g.until('return app.state === "title" && app.lobby.visible'), 'giving up goes back to the title page');
+  await checkBand(g, 'title', 'back on the title page');
   return g;
 });
 
@@ -205,6 +314,7 @@ await section('keys', async (open) => {
   check(await g.ev('return app.views[0].flags.length > 0'), 'and plants a flag');
   await g.page.wait(600);
   await g.shot('13-keys-ordered');
+  await checkLooks(g, 'the keyboard game');
   // The action.
   await g.ev('app.game.players[0].action.cooldown = 0;');
   p = await g.screenOf(0, keep.x + 120, keep.y - 160);
@@ -221,6 +331,7 @@ await section('keys', async (open) => {
   await g.page.wait(500);
   check(await g.ev('return app.game.time') === tp, 'the world stands still while paused');
   await g.shot('15-keys-paused');
+  await checkShown(g, '.overlay', '.card', 'the pause card');
   await g.key('Escape');
   check(await g.ev('return app.state === "play" && !app.overlays.active'), 'Esc again carries on');
   await g.page.wait(300);
@@ -270,6 +381,7 @@ await section('pad', async (open) => {
   check(await g.ev('const q = app.game.players[1]; return q.stats.actions === 1 && q.action.cooldown > 30'), 'A uses the action (Frenzy)');
   await g.page.wait(400);
   await g.shot('22-pad-action');
+  await checkLooks(g, 'two windows');
   await g.pad(0, 'start');
   check(await g.ev('return app.state') === 'paused', 'Start pauses');
   await g.shot('23-pad-paused');
@@ -310,6 +422,26 @@ await section('four', async (open) => {
   check(moved[0] && moved.filter(Boolean).length === 1, 'the keyboard moves only window 1');
   await g.page.wait(300);
   await g.shot('30-four');
+  await checkLooks(g, 'four windows');
+  // Gamepads 1 and 2 both drop, and come back the other way round. A number alone must not put
+  // anybody back in a seat: each child claims their own with a press, as the card asks.
+  await g.ev('window.__gone = [window.__pads[0], window.__pads[1]]; window.__pads[0] = null; window.__pads[1] = null;');
+  check(await g.until('return app.state === "paused" && app.match.humans.filter((h) => h.gone).length === 2', 2000), 'two gamepads go missing, and their seats wait');
+  await g.ev('const [a, b] = window.__gone; b.index = 0; a.index = 1; window.__pads[0] = b; window.__pads[1] = a;');
+  await g.frames(3);
+  check(await g.ev('return app.match.humans.filter((h) => h.gone).length') === 2, 'they come back under each other\'s numbers, and nobody is seated by number');
+  await g.pad(1, 'a');   // the child from seat 2, on what is now gamepad 2
+  check(await g.ev('return app.match.humans[1].device === "pad1" && app.match.humans[2].gone && app.state === "paused"'), 'the first press claims the first seat that waits, and the card asks for the next');
+  await g.pad(1, 'start');
+  check(await g.ev('return app.state') === 'paused', 'a gamepad cannot carry on while a seat still waits');
+  await g.pad(0, 'a');
+  check(await g.ev('return app.match.humans[2].device === "pad0" && !app.match.humans.some((h) => h.gone)'), 'the second press claims the second seat');
+  if (await g.ev('return app.state') === 'paused') await g.pad(0, 'start');
+  const was = await g.ev('return app.views.map((v) => v.cam.x)');
+  await g.stick(1, [1, 0, 0, 0], 250);
+  const now = await g.ev('return app.views.map((v) => v.cam.x)');
+  const shifted = now.map((x, k) => Math.abs(x - was[k]) > 30);
+  check(shifted[1] && shifted.filter(Boolean).length === 1, 'and each child drives their own window again');
   return g;
 });
 
@@ -323,6 +455,7 @@ await section('three', async (open) => {
   check(!!ov && ov.w > 300 && ov.h > 200, `the spare quarter shows the whole map (${ov ? `${ov.x},${ov.y} ${ov.w}x${ov.h}` : 'none'})`);
   await g.page.wait(300);
   await g.shot('40-three');
+  await checkLooks(g, 'three windows');
   return g;
 });
 
@@ -334,6 +467,7 @@ await section('cards', async (open) => {
   check(await g.ev('return app.game.phase === "intermission" && app.game.players[0].offers.length === 3'), 'round=2 opens on three upgrade cards');
   await g.page.wait(300);
   await g.shot('50-cards');
+  await checkLooks(g, 'the upgrade cards', { hud: false });
   await g.key('ArrowRight');
   check(await g.ev('return app.views[0].pickIndex') === 1, 'the right arrow lights the second card');
   const want = await g.ev('return app.game.players[0].offers[1]');
@@ -345,15 +479,36 @@ await section('cards', async (open) => {
   check(await g.until('return app.game.phase === "fight" && app.game.round === 2', 3000), 'and round 2 starts');
   await g.page.wait(300);
   await g.shot('51-round2');
+  await checkLooks(g, 'round 2');
+  return g;
+});
+
+// ---- a couch with only gamepads, and the browser's own rule about sound ----------------------------
+
+await section('couch', async (open) => {
+  // Chrome lets sound start only after a key press, a click, or a tap. A gamepad button does not count.
+  const g = await open('/index.html', { pads: 1, autoplay: false, gesture: false });
+  await g.until('return window.app && app.frames > 20');
+  await g.pad(0, 'right');
+  await g.pad(0, 'left');
+  check(await g.ev('return app.state === "title" && app.soundWaiting === true'), 'gamepad presses alone leave the band waiting');
+  const note = await g.ev(`return import('./src/words.js').then((w) => { const line = w.LOBBY && w.LOBBY.bandAsleep; return { line: line || '', shown: !!line && document.querySelector('.lobby').textContent.includes(line) }; })`);
+  check(note.shown, `and the title page says what lets the band in ("${note.line}")`);
+  await g.shot('70-couch-waiting');
+  await g.key('KeyM');
+  check(await g.until('return app.soundWaiting === false', 3000), 'one key press lets the band in');
   return g;
 });
 
 // ---- bots on their own, to the end, on every map ---------------------------------------------------
 
 if (!ONLY.length || ONLY.includes('demos')) {
-  console.log('\n-- demos (four at once; this takes a minute or two)');
+  console.log(`\n-- demos (${AT_ONCE} at once; this takes a minute or two)`);
   const maps = ['meadow', 'desert', 'snow', 'volcano'];
-  const results = await Promise.all(maps.map(async (map, k) => {
+  // A few at a time: each worker takes the next map until none are left.
+  const results = [];
+  let nextMap = 0;
+  const demo = async (map, k) => {
     const lines = [];
     const note = (ok, what) => lines.push([ok, what]);
     let g = null;
@@ -366,6 +521,8 @@ if (!ONLY.length || ONLY.includes('demos')) {
         `team ${end.outcome ? end.outcome.team : '-'} (${end.winners.join(', ') || 'nobody'}), round ${end.round}, ${(end.time / 60).toFixed(1)} minutes of fighting`);
       await g.page.wait(400);
       await g.shot(`6${k}-demo-${map}-ending`);
+      const why = await shownWhy(g, '.overlay', '.card');
+      note(!why, `${map}: the ending card is on screen${why ? ` (${why})` : ''}`);
       const seed = await g.ev('return app.config.seed');
       await g.page.wait(900);   // the ending ignores buttons for a moment
       await g.key('Enter');
@@ -373,6 +530,8 @@ if (!ONLY.length || ONLY.includes('demos')) {
       note(again, `${map}: play again starts a new game with the same seats`);
       await g.page.wait(500);
       await g.shot(`6${k}-demo-${map}-again`);
+      const seen = await looks(g, { hud: false });
+      note(!seen.problems.length, `${map}: the new game shows on screen (${seen.problems.join('; ') || seen.seen})`);
     } catch (err) {
       note(false, `${map}: ${String(err && err.message || err).split('\n')[0]}`);
     }
@@ -381,6 +540,9 @@ if (!ONLY.length || ONLY.includes('demos')) {
       await g.page.close();
     }
     return lines;
+  };
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, maps.length) }, async () => {
+    while (nextMap < maps.length) { const k = nextMap++; results[k] = await demo(maps[k], k); }
   }));
   for (const lines of results) for (const [ok, what] of lines) check(ok, what);
 }

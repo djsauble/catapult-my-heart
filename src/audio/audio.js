@@ -7,9 +7,14 @@
 //   audio.setMusic('meadow');             // a key of TRACKS, or null for quiet
 //   audio.setIntensity(0.7);              // how hot the fight is, 0 to 1
 //   audio.sfx('coin', { volume, pan });
-//   audio.onEvents(game.takeEvents(), { audible: (x, y) => true, game });
+//   audio.onEvents(game.takeEvents(), { audible: (x, y) => true, game, panFor: (playerId) => 0 });
 //   audio.setOptions({ music: true, sfx: true });
 //   audio.nowPlaying();                   // { title, artist, lyric, lit, next, track, section }
+//   audio.waiting                         // true while the browser has not let the sound start yet
+//   audio.hush(true) / audio.hush(false)  // asleep while the page is hidden, and awake again
+//
+// The map songs and the hold music pick up where they left off when they come back. Any other
+// song (the title, a win, a loss, or quiet) starts the next game's songs from the top.
 //
 // For checking with no ears: audio.renderTo(new OfflineAudioContext(2, 44100 * 30, 44100), 'meadow', 30)
 // gives back a promise of the rendered AudioBuffer, the same every time.
@@ -114,40 +119,51 @@ export class Engine {
 // One song, playing. It owns a gain for each layer, so the intensity can fade layers in and out.
 
 export class SongPlayer {
-  constructor(engine, track, { at = engine.ctx.currentTime, intensity = 1, stats = null, only = null } = {}) {
+  // from: the step of the score to begin at (a bar's first step), so a song can pick up where it was.
+  constructor(engine, track, { at = engine.ctx.currentTime, intensity = 1, stats = null, only = null, from = 0 } = {}) {
     const { ctx } = engine;
     this.engine = engine;
     this.only = only;        // a list of layers to solo, for measuring one part of the band
     this.track = track;
     this.score = scoreFor(track);
-    this.start = at;
-    this.next = 0;           // the next step, counted from the start, still to be scheduled
+    this.next = Math.max(0, Math.floor(from) || 0);   // the next step, counted from the start, still to be scheduled
+    this.start = at - this.next * this.score.stepDur;
     this.stats = stats;
     this.muted = false;
     this.out = gainNode(ctx, (track.mix && track.mix.level) ?? 1);
     this.out.connect(engine.music);
-    const reverb = (track.mix && track.mix.reverb) ?? 0.2;
-    const echo = (track.mix && track.mix.echo) ?? 0.1;
+    this.reverb = (track.mix && track.mix.reverb) ?? 0.2;
+    this.echo = (track.mix && track.mix.echo) ?? 0.1;
     this.layers = {};
+    this.steadyLayers = {};
     this.sends = [];
-    for (const name of LAYERS) {
-      const g = gainNode(ctx, 0);
-      g.connect(this.out);
-      if (reverb && REVERB_SEND[name]) {
-        const send = gainNode(ctx, reverb * REVERB_SEND[name]);
-        g.connect(send).connect(engine.reverbIn);
-        this.sends.push(send);
-      }
-      if (echo && ECHO_SEND[name]) {
-        const send = gainNode(ctx, echo * ECHO_SEND[name]);
-        g.connect(send).connect(engine.echoIn);
-        this.sends.push(send);
-      }
-      this.layers[name] = g;
-    }
+    for (const name of LAYERS) this.layers[name] = this.wire(gainNode(ctx, 0), name);
     engine.echo.delayTime.setValueAtTime(this.score.stepDur * 3, Math.max(at, ctx.currentTime));
     this.gains = {};
     this.setIntensity(intensity, true);
+  }
+
+  // Joins a layer's gain to the song's output, and to the hall and the echo as that layer likes.
+  wire(g, name) {
+    const { engine } = this;
+    g.connect(this.out);
+    if (this.reverb && REVERB_SEND[name]) {
+      const send = gainNode(engine.ctx, this.reverb * REVERB_SEND[name]);
+      g.connect(send).connect(engine.reverbIn);
+      this.sends.push(send);
+    }
+    if (this.echo && ECHO_SEND[name]) {
+      const send = gainNode(engine.ctx, this.echo * ECHO_SEND[name]);
+      g.connect(send).connect(engine.echoIn);
+      this.sends.push(send);
+    }
+    return g;
+  }
+
+  // A second way out for a layer, at its full level whatever the heat. Spoken lines and featured
+  // parts go this way. Made the first time it is needed.
+  steady(name) {
+    return this.steadyLayers[name] || (this.steadyLayers[name] = this.wire(gainNode(this.engine.ctx, LAYER_LEVELS[name] ?? 1), name));
   }
 
   setIntensity(x, now = false) {
@@ -187,6 +203,13 @@ export class SongPlayer {
     if (this.muted || this.stopped) return;
     const events = score.events[songStep(score, abs)];
     for (const ev of events) {
+      if (ev.spoken || ev.feature) {
+        // These do not wait for the fight to heat up. They are the jokes.
+        if (this.only && !this.only.includes(ev.layer)) continue;
+        playEvent(this.engine, this.steady(ev.layer), t, ev, ev.dur * sd);
+        if (this.stats) this.stats.notes++;
+        continue;
+      }
       const g = this.gains[ev.layer];
       if (!(g > 0.01)) continue;
       let note = ev;
@@ -217,11 +240,27 @@ export class SongPlayer {
   disconnect() {
     this.out.disconnect();
     for (const g of Object.values(this.layers)) g.disconnect();
+    for (const g of Object.values(this.steadyLayers)) g.disconnect();
     for (const s of this.sends) s.disconnect();
   }
 }
 
 // ---------------------------------------------------------------------------------------------
+// Songs that pick up where they left off when they come back: the map songs and the hold music.
+// Round after round, a family hears the whole song, key changes and all, and not the same two
+// minutes ten times. Any other song means a new game, so the places are forgotten.
+
+export const picksUp = (id) => !!id && !!TRACKS[id] && (!!TRACKS[id].followsIntensity || id === 'shop');
+
+// The step to begin at, for a song stopped `place` steps in: the top of the next bar, or of the
+// bar it was in if it had barely started it.
+export function resumeStep(score, place) {
+  if (!(place > 0)) return 0;
+  const s = songStep(score, place);
+  const bar = score.bars[score.barOf[s]];
+  const next = place - Math.floor(place) + s - bar.start <= 1 ? bar.start : bar.start + bar.steps;
+  return next >= score.totalSteps ? score.loopStep : next;
+}
 
 export class GameAudio {
   constructor({ seed = 1 } = {}) {
@@ -230,6 +269,8 @@ export class GameAudio {
     this.engine = null;
     this.player = null;
     this.trackId = null;
+    this.places = {};          // track id -> steps in, for songs that pick up where they left off
+    this.hushed = false;       // put to sleep by hush(), for a hidden page
     this.intensity = 1;
     this.options = { music: true, sfx: true };
     this.throttle = new Throttle();
@@ -261,8 +302,30 @@ export class GameAudio {
   resume() {
     if (!this.ctx) this.init();
     if (!this.ctx || this.offline) return Promise.resolve(!!this.ctx);
+    if (this.hushed) return Promise.resolve(false);
     if (this.ctx.state === 'running') return Promise.resolve(true);
     return this.ctx.resume().then(() => { this._tick(); return true; }, () => false);
+  }
+
+  // True while there is sound to hear but the browser has not let it start yet. Browsers wait for
+  // a key press, a click, or a tap. A gamepad button does not count, so on a couch with only
+  // gamepads the band waits for somebody to touch the keyboard or the mouse. The title page says so.
+  get waiting() {
+    if (this.offline || this.hushed) return false;
+    if (!this.options.music && !this.options.sfx) return false;
+    if (!this.ctx) return !!(globalThis.AudioContext || globalThis.webkitAudioContext);
+    return this.ctx.state !== 'running';
+  }
+
+  // Puts the band to sleep while the page is hidden, and wakes it after. hush(true) then hush(false).
+  // Waking needs no new key press: the page already had one.
+  hush(on) {
+    on = !!on;
+    if (on === this.hushed) return;
+    this.hushed = on;
+    if (!this.ctx || this.offline) return;
+    if (on && this.ctx.state === 'running') this.ctx.suspend().catch(() => {});
+    else if (!on && this.ctx.state === 'suspended') this.ctx.resume().then(() => this._tick(), () => {});
   }
 
   setMusic(id) {
@@ -323,7 +386,9 @@ export class GameAudio {
   // see that spot: true, false, or a number from 0 to 1. Pass the game, too, so march horns know
   // whose faction is marching, and so bots do not set off the alarms meant for people.
   // `at` plays them at a set time on the audio clock instead of now (for offline renders).
-  onEvents(events, { audible = null, game = null, at } = {}) {
+  // panFor(playerId) gives a pan from -1 to 1 for that person's own news (their alarm, their
+  // refusal, their recruit), so on a couch each person hears their trouble on their own side.
+  onEvents(events, { audible = null, game = null, at, panFor = null } = {}) {
     if (!this.ctx || !this.options.sfx || !events || !events.length) return;
     const look = lookups(game);
     for (const ev of events) {
@@ -341,6 +406,10 @@ export class GameAudio {
           } else volume *= level;
         }
         if (s.where === 'world') pan = (this.rand() - 0.5) * 0.5;
+        if (s.who != null && panFor) {
+          const p = Number(panFor(s.who));
+          if (Number.isFinite(p)) pan = p;
+        }
         this.sfx(s.name, { volume, pan, at });
       }
     }
@@ -410,14 +479,17 @@ export class GameAudio {
     const now = this.ctx.currentTime;
     const old = this.player;
     if (old) {
+      if (picksUp(old.track.id)) this.places[old.track.id] = old.stepAt(now);
       const quick = id === 'win' || id === 'lose';
       old.stop(now, quick ? 0.12 : 0.4);
       if (!this.offline) setTimeout(() => old.disconnect(), 2500);
     }
+    if (!picksUp(id)) this.places = {};
     this.player = null;
     if (!id) return;
     const at = this.offline ? now : now + (old ? 0.18 : 0.06);
-    this.player = new SongPlayer(this.engine, TRACKS[id], { at, intensity: this.intensity, stats: this.stats });
+    const from = resumeStep(scoreFor(TRACKS[id]), this.places[id]);
+    this.player = new SongPlayer(this.engine, TRACKS[id], { at, intensity: this.intensity, stats: this.stats, from });
     this.player.muted = !this.options.music;
     this.stats.tracks++;
     if (!this.offline) this._tick();

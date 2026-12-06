@@ -164,7 +164,7 @@
 
   // ---- Sound effects, in groups
   const GROUPS = [
-    ['Buttons and menus', ['ui_move', 'ui_pick', 'ui_back', 'denied', 'coin', 'upgrade', 'recruit', 'order', 'alert']],
+    ['Buttons and menus', ['ui_move', 'ui_pick', 'ui_back', 'denied', 'count', 'ready', 'coin', 'upgrade', 'recruit', 'order', 'alert', 'alert_keep']],
     ['Fighting', ['swing', 'thwack', 'bonk', 'thunk', 'twang', 'crossbow', 'toss', 'launch', 'cannon', 'bardnote', 'pop',
       'fwoosh', 'ice', 'tink', 'zap', 'sizzle', 'stink', 'wheee', 'boing', 'dodge', 'heal', 'poof', 'poof_big']],
     ['Buildings', ['hammer', 'built', 'thud', 'clonk', 'crumble', 'keep_fall']],
@@ -257,9 +257,12 @@
     return { units, events, played: a.throttle.played, skipped: a.throttle.skipped, ...m };
   }
 
-  async function measureAll({ seconds = 30 } = {}) {
+  // Every song with the whole band in, and then the songs that follow the fight at a calm 0.3,
+  // where a game sits when nothing much is happening. The singer is in by then.
+  async function measureAll({ seconds = 30, calm = 0.3 } = {}) {
     const out = [];
     for (const id of TRACK_ORDER) out.push(await measureTrack(id, { seconds }));
+    for (const id of TRACK_ORDER) if (TRACKS[id].followsIntensity) out.push(await measureTrack(id, { seconds, intensity: calm }));
     return out;
   }
 
@@ -316,13 +319,13 @@
         .map((h) => make('th', { textContent: h }))));
       for (const m of songs) {
         t.append(make('tr', {}, [
-          cell(TRACKS[m.id].title), cell(round(m.peak, 3), m.peak >= 1), cell(round(m.rmsDb)),
+          cell(m.intensity < 1 ? `${TRACKS[m.id].title} (calm)` : TRACKS[m.id].title), cell(round(m.peak, 3), m.peak >= 1), cell(round(m.rmsDb)),
           cell(round(m.windowRmsDb.min)), cell(round(m.windowRmsDb.max)), cell(m.silentWindows, m.silentWindows > 0),
           cell(m.dc.toExponential(1), Math.abs(m.dc) > 0.005),
           cell(`${Math.round(m.bands.bass * 100)}%`), cell(`${Math.round(m.bands.mids * 100)}%`), cell(`${Math.round(m.bands.highs * 100)}%`),
         ]));
       }
-      $('report').append(make('h3', { textContent: 'Songs, 30 seconds each' }), t);
+      $('report').append(make('h3', { textContent: 'Songs, 30 seconds each. Calm means a quiet fight.' }), t);
       const s = make('table');
       s.append(make('tr', {}, ['Sound', 'Peak', 'RMS dB', 'Rings for (s)'].map((h) => make('th', { textContent: h }))));
       for (const name of SFX_NAMES) {

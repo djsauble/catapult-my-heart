@@ -22,8 +22,8 @@
 //            gamepads drop and come back in the other order, and each child claims their own seat
 //   three    ?play=snow&humans=3: three windows and the whole map in the spare quarter
 //   cards    &round=2: the upgrade cards, and picking one starts the round
-//   couch    Chrome's own sound rule, and only a gamepad: the band waits, and the title page says
-//            a key or a click lets it in
+//   couch    Chrome's own sound rule, and only a gamepad (a PlayStation one): the band waits, the
+//            title page says a key or a click lets it in, and it names the pad's own buttons
 //   demos    ?demo=<map>&speed=20 on all four maps, to the ending, and then play again
 import { mkdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
@@ -53,14 +53,16 @@ function check(ok, what) {
 // ---- a page with the game in it, and fake gamepads ------------------------------------------------
 
 const BTN = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, back: 8, start: 9, l3: 10, r3: 11, up: 12, down: 13, left: 14, right: 15 };
-const padScript = (n) => `
-  window.__pads = Array.from({ length: ${n} }, (_, i) => ({ connected: true, index: i, id: 'fake pad ' + i, mapping: 'standard',
+// ids: what each pad says it is (src/input.js reads a PlayStation or Switch pad from it).
+const padScript = (n, ids = []) => `
+  const ids = ${JSON.stringify(ids)};
+  window.__pads = Array.from({ length: ${n} }, (_, i) => ({ connected: true, index: i, id: ids[i] || 'fake pad ' + i, mapping: 'standard',
     axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }));
   navigator.getGamepads = () => window.__pads;`;
 
-async function openGame(path, { width = 1600, height = 900, pads = 0, autoplay = true, gesture = true } = {}) {
+async function openGame(path, { width = 1600, height = 900, pads = 0, ids = [], autoplay = true, gesture = true } = {}) {
   const page = await openPage({ width, height, autoplay, gesture });
-  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: padScript(pads) });
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: padScript(pads, ids) });
   await page.goto(path, { wait: 300 });
   const g = {
     page,
@@ -384,6 +386,8 @@ await section('pad', async (open) => {
   await checkLooks(g, 'two windows');
   await g.pad(0, 'start');
   check(await g.ev('return app.state') === 'paused', 'Start pauses');
+  const keys = await g.ev('return [...document.querySelectorAll(".pause-card .actions kbd")].map((k) => k.textContent).join(" ")');
+  check(keys === 'Start B', `and the pause card names the gamepad's own buttons, not keys (${keys})`);
   await g.shot('23-pad-paused');
   await g.pad(0, 'start');
   check(await g.ev('return app.state') === 'play', 'Start again carries on');
@@ -487,10 +491,12 @@ await section('cards', async (open) => {
 
 await section('couch', async (open) => {
   // Chrome lets sound start only after a key press, a click, or a tap. A gamepad button does not count.
-  const g = await open('/index.html', { pads: 1, autoplay: false, gesture: false });
+  const g = await open('/index.html', { pads: 1, ids: ['DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)'], autoplay: false, gesture: false });
   await g.until('return window.app && app.frames > 20');
   await g.pad(0, 'right');
   await g.pad(0, 'left');
+  const named = await g.ev('return [...document.querySelectorAll(".lobby .hintbar kbd")].map((k) => k.textContent).join(" ")');
+  check(/^Cross /.test(named) && !/\bA\b/.test(named), `the title page names a PlayStation pad's buttons (${named})`);
   check(await g.ev('return app.state === "title" && app.soundWaiting === true'), 'gamepad presses alone leave the band waiting');
   const note = await g.ev(`return import('./src/words.js').then((w) => { const line = w.LOBBY && w.LOBBY.bandAsleep; return { line: line || '', shown: !!line && document.querySelector('.lobby').textContent.includes(line) }; })`);
   check(note.shown, `and the title page says what lets the band in ("${note.line}")`);
@@ -523,6 +529,8 @@ if (!ONLY.length || ONLY.includes('demos')) {
       await g.shot(`6${k}-demo-${map}-ending`);
       const why = await shownWhy(g, '.overlay', '.card');
       note(!why, `${map}: the ending card is on screen${why ? ` (${why})` : ''}`);
+      const fit = await g.ev('const c = document.querySelector(".overlay .card"); return { s: c.scrollHeight, c: c.clientHeight }');
+      note(fit.s <= fit.c + 1, `${map}: the ending card fits a 960 x 540 window with no scrolling (${fit.s} of ${fit.c} px)`);
       const seed = await g.ev('return app.config.seed');
       await g.page.wait(900);   // the ending ignores buttons for a moment
       await g.key('Enter');

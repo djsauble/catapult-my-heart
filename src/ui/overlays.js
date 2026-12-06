@@ -17,6 +17,10 @@
 //   overlays.hide()    overlays.active      // null | 'pause' | 'ending'
 //   overlays.trouble(error)                 // shows an error in a corner. It never stops the game, and goes by itself.
 //
+// The words name the buttons of whoever is driving: on the pause card, whoever paused, and then
+// whoever presses something on it, by their own pad's names, or the keys for the keyboard. The
+// ending is for the whole room: the buttons of the last gamepad pressed, and the keys.
+//
 // On both screens, up and down (or left and right) move the lit button, and A, RT, Space, or Enter
 // press it. Nothing else answers to A, so a child mashing A only ever presses what is lit.
 // Pause: Start or Esc carries on (onResume). B or Backspace asks "Really give up?", which starts
@@ -28,11 +32,11 @@
 //
 // Extras, for tools and tests: overlays.element, overlays.awards(game, humans) (the prizes it would give).
 
-import { PLAYER_COLORS, FACTIONS } from '../sim/config.js';
+import { PLAYER_COLORS, FACTIONS, RULES } from '../sim/config.js';
 import { deviceKind, deviceName } from '../input.js';
 import { makeRng } from '../sim/rng.js';
 import { PAUSE, ENDINGS, AWARDS, TURNED_UP, LOBBY, listOf } from '../words.js';
-import { el, keyed, nowPlayingPanel, controlsTable, clickWatcher, pictures, fullScreen } from './lobby.js';
+import { el, keyed, padWords, padWatcher, nowPlayingPanel, controlsTable, clickWatcher, pictures, fullScreen } from './lobby.js';
 
 const GUARD = 0.8;   // seconds the ending ignores buttons
 const MAX_AWARDS = 4, MIN_AWARDS = 3;
@@ -70,7 +74,7 @@ export function describeEnding(game, humans = null) {
     }
   }
 
-  const rounds = game.rounds || 10;
+  const rounds = game.rounds || RULES.rounds;
   let how;
   if (outcome.kind === 'conquest') how = ENDINGS.how.conquest;
   else if (outcome.kind === 'time') how = ENDINGS.how.time(rounds);
@@ -84,8 +88,9 @@ export function describeEnding(game, humans = null) {
 }
 
 // The silly prizes. Each goes to the one player who is clearly best at it. Every human gets one if
-// there is one to be had (proudest first), and then the rest are filled in a seeded order so the
-// same game always gives the same prizes. A human with none at the end gets one for turning up.
+// there is one to be had (proudest first), and a human with none gets one for turning up, before
+// any bot gets a prize: with many bots, they would fill the slots first. Then the rest are filled
+// in a seeded order so the same game always gives the same prizes.
 export function pickAwards(game, humans = null) {
   const players = game.players || [];
   const H = humans && humans.length ? humans : players.filter((p) => p.kind === 'human').map((p) => p.id);
@@ -107,13 +112,14 @@ export function pickAwards(game, humans = null) {
     const r = results.find((x) => x.player === id && !chosen.includes(x));
     if (r && chosen.length < MAX_AWARDS) take(r);
   }
+  // A person still empty-handed gets a prize for turning up.
+  for (const id of H) if (!has.has(id) && players[id] && chosen.length < MAX_AWARDS) take({ award: TURNED_UP, rank: AWARDS.length, player: id, value: 1 });
   const rng = makeRng(((game.seed || 1) * 2654435761) >>> 0);
   const rest = rng.shuffle(results.filter((r) => !chosen.includes(r)));
   for (const r of rest) if (chosen.length < MAX_AWARDS && !has.has(r.player)) take(r);
   for (const r of rest) if (chosen.length < MIN_AWARDS && !chosen.includes(r)) take(r);
-  // Anyone still empty-handed gets a prize for turning up.
-  for (const id of H) if (!has.has(id) && players[id] && chosen.length < MAX_AWARDS) take({ award: TURNED_UP, rank: AWARDS.length, player: id, value: 1 });
-  return chosen;
+  // Prizes for turning up are shown last, as the smallest.
+  return [...chosen.filter((r) => r.award !== TURNED_UP), ...chosen.filter((r) => r.award === TURNED_UP)];
 }
 
 const firstFrame = (error) => {
@@ -142,6 +148,7 @@ export function createOverlays(root, options = {}) {
   const S = {
     active: null,
     device: 'kbm', kind: 'kbm',
+    driver: 'kbm',       // whoever pressed something on the pause card last (at first, whoever paused)
     lost: false,         // the device that paused went missing, and the card says so
     watching: false,     // nobody is playing, so the card offers "Stop watching"
     hidden: false,       // the game paused itself because the page was hidden
@@ -156,6 +163,7 @@ export function createOverlays(root, options = {}) {
     dirty: false,
   };
   let now = null;
+  const pads = padWatcher();   // which gamepads are about, and what their buttons are called
   fullScreen.listen(() => { S.refused = false; if (S.active) S.dirty = true; });
 
   // The buttons on each screen, in order, for up and down.
@@ -203,36 +211,39 @@ export function createOverlays(root, options = {}) {
 
   // The lit button gets a lime ring. Music and sound say On or Off in words: lime means lit, and
   // only lit, so a switch that is on never looks like the one you are on.
-  const btn = (act, label, keys, i) => el('button', {
+  // how: whose buttons the keys name (see buttonsFor in lobby.js).
+  const btn = (act, label, keys, i, how) => el('button', {
     type: 'button', 'data-act': act,
     className: `btn${S.focus === i ? ' is-focus' : ''}`,
     'aria-pressed': act === 'music' || act === 'sfx' ? String(!!settings[act]) : act === 'full' ? String(fullScreen.on) : null,
-  }, el('span', { text: label }), keys ? el('span', { className: 'btn-keys' }, keyed(keys)) : null);
+  }, el('span', { text: label }), keys ? el('span', { className: 'btn-keys' }, keyed(keys, how)) : null);
 
   function renderPause() {
-    const kind = S.kind;
+    // The card speaks to whoever is driving it, in their own buttons.
+    const how = pads.of(S.driver);
+    const kind = deviceKind(S.driver);
     const panel = nowPlayingPanel(audio, 'now ink');
     now = panel;
     const onOff = (v) => (v ? LOBBY.on : LOBBY.off);
     const at = (act) => (S.confirm ? -1 : PAUSE_ITEMS.indexOf(act));
     const side = [panel.panel,
       el('section', {}, el('h3', { text: PAUSE.settings }),
-        el('div', { className: 'row', style: 'margin-top: 0.4rem' },
+        el('div', { className: 'row switches', style: 'margin-top: 0.4rem' },
           btn('music', `${LOBBY.music}: ${onOff(settings.music)}`, null, at('music')),
           btn('sfx', `${LOBBY.sound}: ${onOff(settings.sfx)}`, null, at('sfx')),
-          PAUSE_ITEMS.includes('full') ? btn('full', `${LOBBY.fullScreen}: ${onOff(fullScreen.on)}`, LOBBY.fullKeys, at('full')) : null))];
+          PAUSE_ITEMS.includes('full') ? btn('full', `${LOBBY.fullScreen}: ${onOff(fullScreen.on)}`, LOBBY.fullKeys, at('full'), how) : null))];
     if (S.confirm) {
       // While the question is up, its own line says what the buttons do, and the usual hint goes.
       side.push(el('div', { className: 'really' },
         el('h2', { text: PAUSE.really }),
-        el('p', {}, keyed(PAUSE.reallyKeys[kind])),
+        el('p', {}, keyed(PAUSE.reallyKeys[kind], how)),
         el('div', { className: 'row' }, btn('yes', PAUSE.yes, null, 0), btn('no', PAUSE.no, null, 1))));
     } else {
       side.push(el('div', { className: 'actions' },
         // While a seat waits for a gamepad, only the keyboard may carry on without it.
-        btn('resume', PAUSE.resume, S.lost ? PAUSE.lostKeys : PAUSE.resumeKeys[kind], 0),
-        btn('quit', S.watching ? PAUSE.stop : PAUSE.quit, PAUSE.quitKeys[kind], at('quit'))));
-      side.push(el('p', { className: 'hint' }, keyed(S.refused ? LOBBY.fullRefused : PAUSE.moveHint[kind])));
+        btn('resume', PAUSE.resume, S.lost ? PAUSE.lostKeys : PAUSE.resumeKeys[kind], 0, how),
+        btn('quit', S.watching ? PAUSE.stop : PAUSE.quit, PAUSE.quitKeys[kind], at('quit'), how)));
+      side.push(el('p', { className: 'hint' }, keyed(S.refused ? LOBBY.fullRefused : PAUSE.moveHint[kind], how)));
     }
     // The side of whoever paused, and what its two knacks do.
     if (S.mine && !S.watching && !S.confirm) {
@@ -240,17 +251,18 @@ export function createOverlays(root, options = {}) {
       side.push(el('section', { className: 'yours' },
         el('h3', { text: PAUSE.yours(S.mine.color, f.name) }),
         el('p', {}, el('b', { text: `${PAUSE.always} ` }), `${f.static.name}. ${f.static.desc || ''}`),
-        el('p', {}, el('b', { text: `${PAUSE.action[kind] || PAUSE.action.pad} ` }), `${f.action.name}. ${f.action.desc || ''}`)));
+        el('p', {}, el('b', { text: `${padWords(PAUSE.action[kind] || PAUSE.action.pad, how.style)} ` }), `${f.action.name}. ${f.action.desc || ''}`)));
     }
     const name = deviceName(S.device);
     const others = S.waiting.filter((c) => c !== S.color);
-    const who = S.lost ? `${PAUSE.lost(name, kind, S.color)}${others.length ? ` ${PAUSE.alsoWaiting(listOf(others), others.length)}` : ''}`
+    // Who paused, which is not always who is driving now.
+    const who = S.lost ? `${PAUSE.lost(name, S.kind, S.color)}${others.length ? ` ${PAUSE.alsoWaiting(listOf(others), others.length)}` : ''}`
       : S.hidden ? PAUSE.hidden
-        : S.watching ? PAUSE.watchingWho : S.mine && S.mine.color ? PAUSE.whoColor(S.mine.color) : PAUSE.who(name, kind);
+        : S.watching ? PAUSE.watchingWho : S.mine && S.mine.color ? PAUSE.whoColor(S.mine.color) : PAUSE.who(name, S.kind);
     return el('div', { className: 'card pause-card', role: 'dialog', 'aria-label': PAUSE.title },
       el('header', {}, el('h1', { text: PAUSE.title }), el('p', { className: 'who', text: `${who} ${PAUSE.quip}` })),
       el('div', { className: 'cols' },
-        el('section', {}, el('h3', { text: PAUSE.controls, style: 'margin-bottom: 0.4rem' }), controlsTable([kind], { menu: false })),
+        el('section', {}, el('h3', { text: PAUSE.controls, style: 'margin-bottom: 0.4rem' }), controlsTable([kind], { menu: false, style: how.style })),
         el('div', { className: 'side' }, side)));
   }
 
@@ -263,6 +275,7 @@ export function createOverlays(root, options = {}) {
 
   function renderEnding() {
     now = null;
+    const how = pads.room();   // everyone's buttons, by the last gamepad's names
     const game = S.game;
     const d = describeEnding(game, S.humans);
     const won = new Set(d.winners);
@@ -294,9 +307,9 @@ export function createOverlays(root, options = {}) {
       // The keys that press the lit button show on the lit one. B always goes back, so Back
       // shows its own keys while it is not lit.
       el('footer', { className: 'actions' },
-        btn('again', ENDINGS.again, S.focus === 0 ? ENDINGS.againKeys : null, 0),
-        btn('quit', ENDINGS.title, S.focus === 1 ? ENDINGS.againKeys : ENDINGS.titleKeys, 1),
-        el('p', { className: 'hint' }, keyed(ENDINGS.moveHint))));
+        btn('again', ENDINGS.again, S.focus === 0 ? ENDINGS.againKeys : null, 0, how),
+        btn('quit', ENDINGS.title, S.focus === 1 ? ENDINGS.againKeys : ENDINGS.titleKeys, 1, how),
+        el('p', { className: 'hint' }, keyed(ENDINGS.moveHint, how))));
   }
 
   function render() {
@@ -305,13 +318,24 @@ export function createOverlays(root, options = {}) {
     if (!S.active) return;
     host.setAttribute('data-screen', S.active);
     host.append(S.active === 'pause' ? renderPause() : renderEnding());
+    // A card a little too tall for the window (three winners named in a long line, say) is drawn
+    // snug: a smaller title, and less air between the parts. Then nothing has to scroll.
+    const card = host.querySelector('.card');
+    if (card && card.scrollHeight > card.clientHeight + 1) card.classList.add('is-snug');
   }
+  // A new window size may fit the card differently.
+  if (typeof window !== 'undefined') window.addEventListener('resize', () => { if (S.active) S.dirty = true; });
 
   // ---- Buttons
 
   function handle(st, clicked) {
     const p = st.pressed || {};
     const nav = st.nav || {};
+    // On the pause card, whoever presses something is driving now, and the card names their buttons.
+    if (S.active === 'pause' && st.id !== S.driver && (Object.values(p).some(Boolean) || Object.values(nav).some(Boolean))) {
+      S.driver = st.id;
+      S.dirty = true;
+    }
     const rt = p.rt && !(st.id === 'kbm' && clicked);
     const list = items();
     const move = (dir) => {
@@ -349,6 +373,7 @@ export function createOverlays(root, options = {}) {
     if (!S.active) return;
     dt = Math.min(0.25, Math.max(0, Number(dt) || 0));
     if (S.guard > 0) S.guard -= dt;
+    if (pads.see(states)) S.dirty = true;
     if (S.fresh) {
       S.fresh = false;
     } else {
@@ -378,6 +403,8 @@ export function createOverlays(root, options = {}) {
     S.color = color || null;
     S.waiting = Array.isArray(waiting) ? waiting.filter(Boolean) : [];
     S.kind = deviceKind(S.device);
+    S.driver = S.device;
+    pads.reset();
     S.confirm = false;
     S.focus = 0;
     S.fresh = true;
@@ -392,6 +419,7 @@ export function createOverlays(root, options = {}) {
     S.game = game;
     S.devices = devices && typeof devices === 'object' ? devices : null;
     S.humans = humans && humans.length ? [...humans] : (game.players || []).filter((p) => p.kind === 'human').map((p) => p.id);
+    pads.reset();
     S.confirm = false;
     S.focus = 0;
     S.fresh = true;

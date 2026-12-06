@@ -19,10 +19,12 @@
   color-scheme: dark;
 }
 
-/* The pages are laid out to fit about 80rem across and 45rem down. Never under 14px, though: from
-   a couch, small words are no words. On a 4:3 window that floor wins, the pages get a little
-   narrower than planned, and the seats on the title page squeeze up to fit (see lobby.js). */
-html { font-size: clamp(14px, min(2.2vh, 1.24vw), 30px); }
+/* The pages are laid out to fit about 80rem across and 45rem down. Never under 14px on a window
+   that is tall enough, though: from a couch, small words are no words. On a 4:3 window that floor
+   wins, the pages get a little narrower than planned, and the seats on the title page squeeze up
+   to fit (see lobby.js). A short window (under about 640px, like 960 x 540) is a small window on
+   a desk, not a TV: there the page shrinks with it, so nothing has to scroll. */
+html { font-size: clamp(max(10px, min(14px, 2.2vh)), min(2.2vh, 1.24vw), 30px); }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ink); color: var(--paper); font-family: var(--serif); }
 body { line-height: 1.3; -webkit-font-smoothing: antialiased; }
 
@@ -247,16 +249,22 @@ body { line-height: 1.3; -webkit-font-smoothing: antialiased; }
 .overlay .card { background: var(--paper); color: var(--ink); border: var(--thick) solid var(--ink); outline: var(--thick) solid var(--paper);
   max-height: 100%; overflow: hidden; display: flex; flex-direction: column; }
 
-.pause-card { width: min(66rem, 100%); padding: 1.3rem 1.6rem 1.4rem; gap: 1rem; }
-.pause-card h1 { font-size: 3.4rem; }
+.pause-card { width: min(66rem, 100%); padding: 1.2rem 1.6rem 1.3rem; gap: 0.9rem; }
+.pause-card h1 { font-size: 3rem; }
 .pause-card .who { font-size: 1.2rem; margin-top: 0.2rem; }
 .pause-card .cols { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 1.4rem; }
 .pause-card .ctl-table { font-size: 0.92rem; }
 .pause-card .ctl-table td { padding-top: 0.2rem; padding-bottom: 0.2rem; }
+/* One column of buttons here, so what they do gets the room, and fewer rows wrap. */
+.pause-card .ctl-table th:first-child { width: 56%; }
 #ui .pause-card .karaoke { white-space: normal; min-height: 2.5em; font-size: 1.35rem; }
 #ui .btn .btn-keys { font-weight: normal; font-size: 0.9rem; white-space: nowrap; }
-.pause-card .side { display: flex; flex-direction: column; gap: 1rem; }
+.pause-card .side { display: flex; flex-direction: column; gap: 0.85rem; }
 .pause-card .row { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+/* Music, sound, and full screen sit on one row, so a long first line above never pushes the
+   card past the bottom of the window. */
+.pause-card .row.switches { gap: 0.45rem; }
+#ui .pause-card .switches .btn { padding: 0.3rem 0.6rem; min-height: 2.3rem; gap: 0.4rem; white-space: nowrap; }
 .pause-card .actions { display: flex; flex-direction: column; gap: 0.6rem; align-items: stretch; }
 .pause-card .actions .btn { justify-content: space-between; font-size: 1.15rem; }
 .pause-card .really { padding: 0.8rem 1rem; background: var(--ink); color: var(--paper); outline: 0.35rem solid var(--lime); }
@@ -266,8 +274,8 @@ body { line-height: 1.3; -webkit-font-smoothing: antialiased; }
 .pause-card h3 { font-size: 1.25rem; }
 .pause-card .yours p { margin-top: 0.25rem; font-size: 0.95rem; }
 
-/* Six players and a long winners' line can be taller than a small window: then the card scrolls,
-   so the buttons are never cut off. */
+/* Six players, four prizes, and a long winners' line fit a 16 by 9 window from 960 x 540 up. A
+   window shorter than that may still scroll the card, so the buttons are never cut off. */
 .ending-card { width: min(76rem, 100%); padding: 1.2rem 1.6rem 1.3rem; gap: 0.9rem; overflow-y: auto; }
 .ending-card > * { flex-shrink: 0; }
 .ending-card h1 { font-size: 3.1rem; }
@@ -292,6 +300,13 @@ body { line-height: 1.3; -webkit-font-smoothing: antialiased; }
 .award p { font-size: 0.92rem; margin-top: 0.2rem; }
 .ending-card .actions, .pause-card .bottom { display: flex; flex-wrap: wrap; gap: 0.8rem; align-items: center; }
 .ending-card .actions .btn { font-size: 1.2rem; }
+
+/* A card that would not fit is drawn snug (overlays.js measures it): a smaller title, and less
+   air between the parts. */
+.overlay .card.is-snug { gap: 0.6rem; padding-top: 0.9rem; padding-bottom: 1rem; }
+.ending-card.is-snug h1 { font-size: 2.3rem; }
+.ending-card.is-snug .how { margin-top: 0.2rem; }
+.pause-card.is-snug h1 { font-size: 2.4rem; }
 
 /* ---------------------------------------------------------------------------------------------
    Trouble: a small box for errors. It never covers the middle, and it never stops the game.

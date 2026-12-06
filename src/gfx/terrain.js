@@ -1457,6 +1457,19 @@ const THUMB_DOT = {
   charred: { any: '#3a302d' }, firebush: { any: '#b8452b' }, basalt: { any: '#3d3540' },
 };
 
+// The whole map at its own shape, as big as fits in w by h, for the title page. It makes a terrain
+// of its own and lets it go after, so it costs a terrain's making (13 to 30 ms): the title page
+// has a worker do it (src/gfx/thumbs.js), so the page never stops for it.
+export function mapThumbnail(map, w, h, options) {
+  const s = Math.min(w / map.width, h / map.height);
+  const terrain = createTerrain(map, null, options);
+  try {
+    return terrain.thumbnail(Math.round(map.width * s), Math.round(map.height * s));
+  } finally {
+    terrain.dispose();
+  }
+}
+
 // -------------------------------------------------------------------------------------------------
 // The terrain
 // -------------------------------------------------------------------------------------------------

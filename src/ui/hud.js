@@ -13,15 +13,19 @@
 // layout works from a 640 x 360 quarter of a small screen up to a whole 1920 x 1080 one. The design
 // is drawn for a 960 x 540 window; text is never under 10 px, and never under 13 px at 960 wide.
 // A short window (isCompact) gets a compact layout: one row at the top, one strip at the bottom.
+// A narrow one (isNarrow: two players side by side on a 720p screen) gets the compact layout too,
+// with the party badges on a row of their own over the cards, so it can all be drawn bigger.
 //
-// Beyond SPEC2 C.3, layout() also gives: compact (true or false); clear, the band of world between
-// the HUD's top and bottom, { x, y, w, h } (the controller frames home and roads in it); banner,
-// where a picker's banner hangs; and dock, top, money, hint, info, and blocks (where RT does nothing).
+// Beyond SPEC2 C.3, layout() also gives: compact (true or false); narrow (true or false); clear,
+// the band of world between the HUD's top and bottom, { x, y, w, h } (the controller frames home
+// and roads in it); news, where the news toasts hang right now ({ x, y, w, h, n }, or null when
+// none show); banner, where a picker's banner hangs; and dock, top, money, hint, info, and blocks
+// (where RT does nothing).
 //
 // The look is the menus' look, for the in-game parts: flat off-black panels, off-white text and
 // thick plain borders, and lime for whatever is picked. No gradients, no shadows on panels.
 
-import { FACTIONS, PARTIES, PLAYER_COLORS, RULES } from '../sim/config.js';
+import { FACTIONS, PARTIES, PLAYER_COLORS, RULES, UPGRADES } from '../sim/config.js';
 import { drawIcon, drawCurrency, drawCrest } from '../gfx/sprites.js';
 import { drawGlyph, glyphWidth } from './glyphs.js';
 import { hintFor, cardList, colorName, partyLabel, PARTY_BUTTONS } from './controller.js';
@@ -45,7 +49,7 @@ const PARTY_TEXT = ['#ff9488', '#ffd95e', '#8fc3ff'];
 // The HUD's own words. Short and plain, in the copy style. (The rest come from src/words.js.)
 export const HUD_WORDS = {
   round: (n, of) => `Round ${n} of ${of}`,
-  roundShort: (n) => `Round ${n}`,
+  roundShort: (n, of) => `${n} of ${of}`,
   perSecond: (n) => `+${n} a second`,
   room: 'room',
   couch: 'On the couch',
@@ -58,9 +62,8 @@ export const HUD_WORDS = {
   out: (n) => `${n} out`,
   ready: 'Ready',
   roadQuestion: (p) => `Party ${p}: which road?`,
-  barracksQuestion: (name) => `${name}: which keep?`,
+  barracksQuestion: (name) => `${name}: which road?`,
   to: 'to',
-  keepOf: (name) => `${name}'s keep`,
   nobodyYet: 'Nobody in it yet. Recruit first.',
   of: (i, n) => `${i} of ${n}`,
   roundOver: (n) => `Round ${n} is over. Pick one.`,
@@ -89,9 +92,22 @@ const clock = (sec) => {
   return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
 };
 
+// The size the full layout would be drawn at: the 960 x 540 design, fit inside the window.
+const fitScale = (rect) => clamp(Math.min(finite(rect && rect.w, 960) / 960, finite(rect && rect.h, 540) / 540), 0.62, 1.25);
+
+// A window much taller than it is wide, so narrow that the full layout would shrink to fit across
+// it and its words would sit at the floor: two players side by side on a 720p screen (638 x 720).
+// It has height to spare, so it gets the compact layout with the party badges on their own row,
+// sized to its width (about 700 design px across), not to the 960 of the full one.
+export function isNarrow(rect) {
+  const w = finite(rect && rect.w, 960), h = finite(rect && rect.h, 540);
+  return h >= w * 0.9 && fitScale(rect) < 0.75;
+}
+
 // One number for the whole HUD, from the window's size.
 export function hudScale(rect) {
-  return clamp(Math.min(finite(rect && rect.w, 960) / 960, finite(rect && rect.h, 540) / 540), 0.62, 1.25);
+  if (isNarrow(rect)) return clamp(Math.min(finite(rect.w, 960) / 700, finite(rect.h, 540) / 540), 0.62, 1.25);
+  return fitScale(rect);
 }
 
 // A font in CSS px, never under 10.
@@ -123,7 +139,7 @@ function keepOrder(view, game) {
 // laptop-sized screen. Compact puts the money, the round, and the keeps on one short row at the top,
 // and every card, the parties, and the action on one strip at the bottom, so the world gets the middle.
 export function isCompact(rect) {
-  return 268 * hudScale(rect) > 0.32 * finite(rect && rect.h, 540);
+  return isNarrow(rect) || 268 * fitScale(rect) > 0.32 * finite(rect && rect.h, 540);
 }
 
 function layoutFor(view, game) {
@@ -133,6 +149,7 @@ function layoutFor(view, game) {
   const map = game.map;
   const spectator = view.player === null || view.player === undefined || !game.players[view.player];
   const compact = !spectator && isCompact(view.rect);
+  const narrow = compact && isNarrow(view.rect);
 
   // The minimap: top right, the map's own shape.
   const k = Math.min((176 * s) / map.width, (150 * s) / map.height);
@@ -161,8 +178,8 @@ function layoutFor(view, game) {
   const hintH = (compact ? 30 : 32) * s;
   const hint = { x: m, y: H - m - hintH, w: W - 2 * m, h: hintH };
   const out = {
-    scale: s, compact, cards: [], parties: [], action: null, minimap, upgrades: [], panel: null, dock: null,
-    top, money, hint, info: null, blocks: [minimap, top], clear: null, banner: null,
+    scale: s, compact, narrow, cards: [], parties: [], action: null, minimap, upgrades: [], panel: null, dock: null,
+    top, money, hint, info: null, blocks: [minimap, top], clear: null, banner: null, news: null,
   };
   if (spectator) {
     out.hint = null;
@@ -184,12 +201,14 @@ function layoutFor(view, game) {
       last = c.kind;
     }
     panel = { x: m, y: sy, w: x - gap + pad - m, h: sh };
+    // A narrow window has no room for the dock beside the cards, so it sits on a row above them.
     const bw = 84 * s, dg = 4 * s;
-    dock = { x: W - m - (bw * 4 + dg * 3), y: sy, w: bw * 4 + dg * 3, h: sh };
-    out.parties = [0, 1, 2].map((party) => ({ party, x: dock.x + party * (bw + dg), y: sy, w: bw, h: sh }));
-    out.action = { x: dock.x + 3 * (bw + dg), y: sy, w: bw, h: sh };
-    out.info = { x: panel.x, y: sy - 4 * s - 70 * s, w: panel.w, h: 70 * s };
-    out.clear = { x: 0, y: m + 44 * s, w: W, h: sy - 4 * s - (m + 44 * s) };
+    const dy = narrow ? sy - 4 * s - sh : sy;
+    dock = { x: W - m - (bw * 4 + dg * 3), y: dy, w: bw * 4 + dg * 3, h: sh };
+    out.parties = [0, 1, 2].map((party) => ({ party, x: dock.x + party * (bw + dg), y: dy, w: bw, h: sh }));
+    out.action = { x: dock.x + 3 * (bw + dg), y: dy, w: bw, h: sh };
+    out.info = { x: panel.x, y: dy - 4 * s - 70 * s, w: panel.w, h: 70 * s };
+    out.clear = { x: 0, y: m + 44 * s, w: W, h: dy - 4 * s - (m + 44 * s) };
   } else {
     // The panel: the building row over the unit row.
     const cw = 50 * s, ch = 62 * s, gap = 4 * s, pad = 8 * s, rowGap = 6 * s;
@@ -228,7 +247,22 @@ function layoutFor(view, game) {
   out.upgrades = [0, 1, 2].map((index) => ({ index, x: ux + index * (uw + ug), y: uy, w: uw, h: uh }));
 
   out.blocks = [panel, dock, minimap, top, money];
+  out.news = newsColumn(view, game, out);
   return out;
+}
+
+// Where the news toasts hang (drawToasts): a column under the money box, below the couch tag if
+// there is one, one row a toast, at most two in a compact window and three in a full one. Only in
+// a fight, and not while a picker is open: its banner has the reader's attention then, and between
+// rounds the upgrade cards do. null when none show.
+function newsColumn(view, game, L) {
+  if (!L.money || !L.minimap || !L.hint || game.phase !== 'fight' || view.picker) return null;
+  const n = Math.min(L.compact ? 2 : 3, (view.toasts || []).filter((t) => t && t.kind !== 'no').length);
+  if (!n) return null;
+  const s = L.scale, row = 24 * s, gap = 4 * s;
+  const p = game.players[view.player];
+  const x = L.money.x, y = L.money.y + L.money.h + 4 * s + (p && p.exiled ? 30 * s : 0);
+  return { x, y, w: Math.max(1, L.minimap.x - 8 * s - x), h: n * row + (n - 1) * gap, n, row, gap };
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -484,7 +518,7 @@ function boostPicture(ctx, id, faction, color, cx, cy, size) {
       ctx.lineTo(cx + S * 0.16, cy + S * 0.24); ctx.lineTo(cx - S * 0.36, cy + S * 0.24); ctx.closePath();
       fill('#f2e3b6');
       ctx.beginPath(); ctx.arc(cx + S * 0.18, cy + S * 0.04, S * 0.04, 0, Math.PI * 2); fill(PAPER);
-      text(ctx, '-10%', cx - S * 0.1, cy + S * 0.05, `bold ${Math.round(S * 0.18)}px ${SERIF}`, OUTLINE, 'center');
+      text(ctx, `-${Math.round(UPGRADES.b_bulk.amount * 100)}%`, cx - S * 0.1, cy + S * 0.05, `bold ${Math.round(S * 0.18)}px ${SERIF}`, OUTLINE, 'center');
       break;
     case 'b_income': case 'b_loot':
       drawCurrency(ctx, faction, cx - S * 0.14, cy + S * 0.1, S * 0.5);
@@ -587,7 +621,7 @@ function drawAll(ctx, view, game, time, opts, L) {
     drawBanner(ctx, view, game, L, s, p, kind);
   }
   if (phase !== 'over') drawHint(ctx, view, game, L, s, kind);
-  if (phase !== 'over') drawToasts(ctx, view, game, L, s, p);
+  if (phase === 'fight') drawToasts(ctx, view, game, L, s);
   if (phase === 'over') drawEnding(ctx, view, game, s, p);
   // Between rounds a gamepad picks with left and right, and its cursor (left wherever the fight
   // left it) would only sit on a card's name. A mouse that has moved still points and clicks.
@@ -661,7 +695,9 @@ function drawTop(ctx, view, game, L, s) {
     const room = (w) => (r.w - pad * 2 - w - 6 * s - tw - 10 * s - (groups.length - 1) * r.teamGap) / Math.max(1, n);
     let words = round;
     let keepW = Math.min(64 * s, room(widthOf(ctx, words, f)));
-    if (keepW < 34 * s) { words = HUD_WORDS.roundShort(n0); keepW = Math.min(64 * s, room(widthOf(ctx, words, f))); }
+    // Short of room, the round loses its word, so the keep bars stay big enough to read: keep
+    // health decides a game that runs out of rounds.
+    if (keepW < 48 * s) { words = HUD_WORDS.roundShort(n0, game.rounds); keepW = Math.min(64 * s, room(widthOf(ctx, words, f))); }
     const rw = widthOf(ctx, words, f);
     text(ctx, words, r.x + pad, y + 1, f);
     text(ctx, t, r.x + pad + rw + 6 * s, y + 1, f, low ? LIME : MUTED);
@@ -1003,7 +1039,8 @@ function drawInfo(ctx, view, game, L, s, p) {
   if (L.compact && !besides) { note = ''; noteW = 0; besides = true; }
   const extra = (hasPips || note ? 22 * s : 0) + (besides ? 0 : 20 * s);
   const h = pad + 22 * s + lines.length * lineH + extra + pad * 0.6;
-  const box = { x: r.x, y: L.panel.y - (L.compact ? 4 : 6) * s - h, w: r.w, h };
+  const shelf = L.narrow && L.dock ? Math.min(L.panel.y, L.dock.y) : L.panel.y;
+  const box = { x: r.x, y: shelf - (L.compact ? 4 : 6) * s - h, w: r.w, h };
   L.info = box;
   panel(ctx, box, s);
   // Name and cost.
@@ -1175,19 +1212,20 @@ function drawBanner(ctx, view, game, L, s, p, kind) {
     count = pk.routes.length;
     index = pk.index;
   } else {
+    // A barracks picks out of the same roads, and its banner reads the same way.
     const b = game.buildingById(pk.building);
     title = HUD_WORDS.barracksQuestion(b ? f.buildings[b.kind].name : f.buildings.barracks.name);
     const o = pk.options[pk.index];
-    if (o) target = game.players[o.target];
+    if (o) { name = o.name || ''; target = game.players[o.target]; }
     count = pk.options.length;
     index = pk.index;
   }
   const tf = font(19, s, { bold: true }), lf = font(16, s), bf = font(16, s, { bold: true });
   const pad = 12 * s;
-  const second = target ? (pk.kind === 'party' ? [name + ',', HUD_WORDS.to] : []) : [];
+  const second = target && name ? [name + ',', HUD_WORDS.to] : [];
   // People go by their color, as on the keep bars: "to Red", not "to Bot 3".
   const who = target ? colorName(game, target.id) : '';
-  const targetName = target ? (pk.kind === 'party' ? `${who}.` : `${HUD_WORDS.keepOf(who)}.`) : '';
+  const targetName = target ? `${who}.` : '';
   const countStr = count > 1 ? HUD_WORDS.of(index + 1, count) : '';
   const sw = 14 * s;
   const lineW = second.reduce((w, t) => w + widthOf(ctx, t, lf) + 6 * s, 0) + sw + 6 * s + widthOf(ctx, targetName, bf) + (countStr ? 16 * s + widthOf(ctx, countStr, lf) : 0);
@@ -1280,19 +1318,19 @@ function drawHint(ctx, view, game, L, s, kind) {
 
 // ---- toasts ---------------------------------------------------------------------------------------
 
-// News hangs in a column under the money box, newest on top, so the middle of the window (where
-// the keep and the fighting are) stays clear. At most two in a compact window and three in a full
-// one. None while a picker is open: its banner has the reader's attention, and the toasts keep
-// ageing meanwhile. Refusals ('no') are not here: drawHint shows them.
-function drawToasts(ctx, view, game, L, s, p) {
-  const list = (view.toasts || []).filter((t) => t.kind !== 'no');
-  if (!list.length || !L.hint || !L.money || view.picker) return;
+// News hangs in a column under the money box (L.news), newest on top, so the middle of the window
+// (where the keep and the fighting are) stays clear. None while a picker is open, or between
+// rounds over the upgrade cards; the toasts keep ageing meanwhile. Refusals ('no') are not here:
+// drawHint shows them.
+function drawToasts(ctx, view, game, L, s) {
+  const col = L.news;
+  if (!col) return;
+  const list = (view.toasts || []).filter((t) => t && t.kind !== 'no');
   const f = font(16, s, { bold: true });
-  const pad = 10 * s, h = 24 * s, gap = 4 * s;
-  const x = L.money.x;
-  const most = Math.max(1, L.minimap.x - 8 * s - x);
-  let y = L.money.y + L.money.h + 4 * s + (p && p.exiled ? 30 * s : 0);
-  const shown = list.slice(-(L.compact ? 2 : 3)).reverse();
+  const pad = 10 * s, h = col.row, gap = col.gap;
+  const x = col.x, most = col.w;
+  let y = col.y;
+  const shown = list.slice(-col.n).reverse();
   shown.forEach((t, k) => {
     const w = Math.min(most, widthOf(ctx, t.text, f) + pad * 2);
     panel(ctx, { x, y, w, h }, s, { border: k === 0 ? PAPER : 'rgba(250,249,246,0.6)', lw: 2 });

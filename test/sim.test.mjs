@@ -773,6 +773,63 @@ test('a barracks can feed a war party instead', () => {
   assert.ok(b.path.length > 10);
 });
 
+test('a barracks can be given a road, by its id in routesFor, and its troops go down that road', () => {
+  const g = make({ factions: ['elves', 'elves'] });
+  g.grant(0, 500);
+  assert.ok(g.command(0, { type: 'build', kind: 'barracks', spot: 1 }).ok);
+  const b = g.buildings.find((x) => x.kind === 'barracks');
+  const roads = g.routesFor(0);
+  assert.deepEqual(roads.map((r) => r.name), ['the Middle', 'the Long Way']);
+  const side = TINY.nodes.side;
+  const passes = (pts) => pts.some((q) => Math.hypot(q.x - side.x, q.y - side.y) < 40);
+  // A new barracks takes the shortest way, as before.
+  assert.ok(!passes(b.path), 'the short way goes by the middle');
+  // Out they come, down the short way.
+  run(g, 4 + 9 + 1);
+  const first = g.units.find((u) => u.source === b.id);
+  assert.ok(first && !passes(first.path));
+  // Now the long way round: the barracks, and the troop already out, both take it.
+  assert.deepEqual(g.command(0, { type: 'assign', building: b.id, mode: 'route', route: 'r0_1' }), { ok: true });
+  assert.deepEqual(b.assign, { mode: 'route', target: 1, route: 'r0_1' });
+  assert.ok(passes(b.path), 'its line goes by the side');
+  assert.ok(Math.hypot(b.path.at(-1).x - 700, b.path.at(-1).y - 300) < 2, 'and ends at the enemy gate');
+  assert.ok(passes(first.path), 'the troop already out turns onto it');
+  assert.equal(first.goal, keepOf(g, 1));
+  let west = Infinity;
+  run(g, 30, 1 / 60, () => {
+    for (const u of g.units) if (u.source === b.id && u !== first) west = Math.min(west, u.x);
+  });
+  assert.ok(west < 320, `the next troop walks the long way (got as far west as ${west.toFixed(0)})`);
+  // A target alongside must agree with the road. Roads that are not this player's are refused.
+  assert.deepEqual(g.command(0, { type: 'assign', building: b.id, mode: 'route', route: 'r0_0', target: 1 }), { ok: true });
+  assert.deepEqual(b.assign, { mode: 'route', target: 1, route: 'r0_0' });
+  for (const route of ['r1_0', 'nope', 7, '']) {
+    assert.deepEqual(g.command(0, { type: 'assign', building: b.id, mode: 'route', route }), { ok: false, reason: 'bad' }, String(route));
+  }
+  assert.deepEqual(g.command(0, { type: 'assign', building: b.id, mode: 'route', route: 'r0_1', target: 0 }), { ok: false, reason: 'bad' });
+  assert.deepEqual(b.assign, { mode: 'route', target: 1, route: 'r0_0' }, 'a refusal changes nothing');
+  // Told a keep again, it is just a keep: no road.
+  assert.ok(g.command(0, { type: 'assign', building: b.id, mode: 'route', target: 1 }).ok);
+  assert.deepEqual(b.assign, { mode: 'route', target: 1 });
+});
+
+test('a barracks on a road whose keep falls takes the shortest way to the next keep, as one told a keep does', () => {
+  const g = make({ map: FOUR, factions: ['men'], kinds: ['human', 'bot', 'human', 'bot'] });
+  g.grant(0, 500);
+  assert.ok(g.command(0, { type: 'build', kind: 'barracks', spot: 1 }).ok);
+  const b = g.buildings.find((x) => x.kind === 'barracks');
+  const road = g.routesFor(0).find((r) => r.target === 1);
+  assert.ok(g.command(0, { type: 'assign', building: b.id, mode: 'route', route: road.id }).ok);
+  assert.deepEqual(b.assign, { mode: 'route', target: 1, route: road.id });
+  run(g, 5);
+  damage(g, keepOf(g, 1), 1e6, blast(2, 0));
+  assert.deepEqual(b.assign, { mode: 'route', target: 3 });
+  const gate = FOUR.nodes.b3;
+  assert.ok(Math.hypot(b.path.at(-1).x - gate.x, b.path.at(-1).y - gate.y) < 2, 'its line ends at the new gate');
+  assert.ok(!g.routesFor(0).some((r) => r.id === road.id), 'the old road is gone from the list');
+  assert.deepEqual(g.command(0, { type: 'assign', building: b.id, mode: 'route', route: road.id }), { ok: false, reason: 'bad' });
+});
+
 // ------------------------------------------------------------------------------------------------
 // Fighting
 // ------------------------------------------------------------------------------------------------
@@ -843,6 +900,47 @@ test('a melee unit chasing a walker lands its blows, whoever is stepped first, a
       assert.ok(blows >= 4 && blows === swings, `dt 1/${Math.round(1 / dt)}, chaser ${chaserFirst ? 'first' : 'second'}: ${swings} swings, ${blows} blows`);
     }
   }
+});
+
+test('the picture: a unit swings while its blow is coming, and walks on after it rather than sliding in its swing', () => {
+  for (const dt of [1 / 60, 1 / 30]) {
+    const g = make();
+    const route = g.nav.routes[1][0];
+    const walker = spawnUnit(g, 1, 'ram', 700, 500, { points: route.points, cum: route.cum, from: 200, goal: g.slotKeeps[0], lane: 0 });
+    const chaser = spawnUnit(g, 0, 'conscript', 700, 470, { post: { x: 700, y: 470 } });
+    let swingFrames = 0, walkedOn = 0;
+    run(g, 6, dt, () => {
+      for (const u of [walker, chaser]) {
+        if (u.windup >= 0) assert.equal(u.anim, 'attack', 'the blow is coming');
+        if (u.moved && u.windup < 0) assert.notEqual(u.anim, 'attack', 'no sliding in the swing pose');
+      }
+      if (chaser.anim === 'attack') swingFrames++;
+      if (chaser.swing && chaser.windup < 0 && chaser.anim === 'walk') walkedOn++;
+    });
+    assert.ok(swingFrames > 0 && walkedOn > 0, `1/${Math.round(1 / dt)}: ${swingFrames} swing frames, ${walkedOn} walked on after a blow`);
+  }
+});
+
+test('the picture: a unit that stops for a moment keeps walking, and stands once it has stood still a while', () => {
+  const g = make();
+  const u = spawnUnit(g, 0, 'conscript', 700, 1400, {});
+  holdAt(g, u, 700, 950);
+  run(g, 0.5);
+  assert.equal(u.anim, 'walk');
+  const t0 = u.animT;
+  // A short stop (rooted for a tenth of a second): still walking, and the walk carries on.
+  u.status.root = 0.1;
+  run(g, 0.1);
+  assert.equal(u.anim, 'walk');
+  run(g, 0.2);
+  assert.equal(u.anim, 'walk');
+  assert.ok(u.animT > t0 + 0.25, 'the walk was not started again');
+  // A longer one: it stands.
+  u.status.root = 0.5;
+  run(g, 0.1);
+  assert.equal(u.anim, 'walk', 'not yet');
+  run(g, 0.1);
+  assert.equal(u.anim, 'idle', 'stood still for over 0.15 s');
 });
 
 test('a swing that turns on someone new mid-swing needs them close, with no room for their walk', () => {
@@ -927,6 +1025,34 @@ test('keeps and towers shoot at enemies who come near', () => {
   assert.ok(ofType(events, 'hit').some((e) => e.target === u.id && near(e.dmg, 20)));
   assert.equal(keep.target, u.id);
   assert.ok(keep.aim < 0 && keep.aim > -Math.PI, 'it aims up at the unit');
+});
+
+test('tower and keep shots leave from up at the lookout and meet a unit about chest high', () => {
+  const g = make();
+  g.grant(0, 500);
+  g.command(0, { type: 'build', kind: 'tower', spot: 0 });
+  run(g, 4.1);
+  const tower = g.buildings.find((x) => x.kind === 'tower');
+  const keep = keepOf(g, 0);
+  const u = tanky(spawnUnit(g, 1, 'conscript', 600, 1450, { post: { x: 600, y: 1450 } }));
+  u.fights = false;
+  const seen = new Map();
+  run(g, 3, 1 / 60, () => { for (const p of g.projectiles) if (!seen.has(p)) seen.set(p, [p.z]); else seen.get(p).push(p.z); });
+  const shots = [...seen].filter(([p]) => p.aimed === u && p.done);
+  for (const from of [tower, keep]) {
+    const mine = shots.filter(([p]) => p.from === from);
+    assert.ok(mine.length > 1, `the ${from.kind} shot`);
+    for (const [p, zs] of mine) {
+      assert.equal(p.z0, from.kind === 'keep' ? 160 : 115);
+      assert.ok(p.z1 >= 18 && p.z1 <= 24, `ends at ${p.z1}`);
+      assert.ok(zs[0] > p.z0 - 30, 'it starts high');
+      assert.ok(zs.at(-1) < p.z1 + 25 && zs.at(-1) > p.z1 - 1, `and comes down to the chest (last seen at ${zs.at(-1).toFixed(1)})`);
+      // How long it flies is the same as ever: its length over its speed.
+      assert.ok(near(p.dur, Math.max(0.12, Math.hypot(p.fromX - p.toX, p.fromY - p.toY) / PROJECTILES[p.kind].speed), 1));
+    }
+  }
+  // A shot that splashes lands on the ground.
+  assert.ok(g.projectiles.every((p) => p.splash > 0 ? p.z1 === 0 : true));
 });
 
 test('a ram hits only buildings, and shrugs off arrows', () => {

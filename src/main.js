@@ -33,7 +33,7 @@ import { makeRng } from './sim/rng.js';
 import { createRenderer, layoutViews } from './gfx/renderer.js';
 import { createController, createSpectator } from './ui/controller.js';
 import { createHud } from './ui/hud.js';
-import { createLobby } from './ui/lobby.js';
+import { createLobby, watchedAt } from './ui/lobby.js';
 import { createOverlays } from './ui/overlays.js';
 import { GameAudio, TRACKS } from './audio/audio.js';
 import { toast, PAUSE } from './words.js';
@@ -185,8 +185,9 @@ function makeMatch(config, { title = false } = {}) {
     };
   });
   // Easy bots are too polite to finish each other off. With nobody playing, they would stand
-  // about for twenty minutes, so a game that is only watched is played at normal.
-  const difficulty = asked === 'easy' && seats.every((s) => s.kind === 'bot') ? 'normal' : asked;
+  // about for twenty minutes, so a game that is only watched is played at normal (watchedAt, which
+  // the title page uses to say so).
+  const difficulty = seats.every((s) => s.kind === 'bot') ? watchedAt(asked) : asked;
   // Everybody, bot or person, goes by their color. A child knows they are Blue. They do not know
   // they are Player 2.
   const game = createGame({

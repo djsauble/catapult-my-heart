@@ -41,14 +41,20 @@ const { FACTIONS, RULES } = config;
 // whose default export is a function that does, given the config module ({ RULES, FACTIONS,
 // UPGRADES, DIFFICULTY, LEANINGS, ... }). FACTIONS holds final numbers, so a patch to RULES.keep or
 // to a common unit must change each faction's copy too.
-let patched = null;
+// A patch that fails to load fails every job on its thread, not only the first: the others would
+// play unpatched numbers under a report that says they were patched.
+let patched = null, loading = null;
 export async function loadPatch(url) {
   if (!url) return;
-  if (patched === url) return;
-  if (patched) throw new Error(`This thread already has the patch ${patched}, and numbers cannot be put back.`);
-  patched = url;
-  const mod = await import(url);
-  if (typeof mod.default === 'function') await mod.default(config);
+  if (patched && patched !== url) throw new Error(`This thread already has the patch ${patched}, and numbers cannot be put back.`);
+  if (!loading) {
+    patched = url;
+    loading = (async () => {
+      const mod = await import(url);
+      if (typeof mod.default === 'function') await mod.default(config);
+    })();
+  }
+  return loading;
 }
 
 const list = (v, n, fallback) => {

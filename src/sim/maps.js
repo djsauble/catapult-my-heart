@@ -215,7 +215,7 @@ function snow() {
   const O = { x: 1800, y: 1500 };
   const R = 1500; // from the middle to each keep
   const turns = [0, 120, 240].map((d) => turn(O.x, O.y, d));
-  const spokes = ['the Slippy Slope', 'Icicle Alley', 'Sledging Hill'];
+  const spokes = ['the Slippy Slope', 'Icicle Alley', 'Sledding Hill'];
   const outers = ['Penguin Parade', 'the Long Cold Way', 'Mitten Mile'];
   const homes = ['Snowdrift Yard', 'Icicle Yard', 'Mitten Yard'];
   k.node(same, 'c', O, 'Snowball Junction');

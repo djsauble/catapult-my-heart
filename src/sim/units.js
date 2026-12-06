@@ -42,7 +42,8 @@ export function spawnUnit(game, ownerId, key, x, y, opts = {}) {
     party: opts.party ?? null,
     x, y, radius: def.radius, facing: 1,
     hp: maxHp, maxHp,
-    anim: 'idle', animT: 0, attackDur: 0.4,
+    anim: 'idle', animT: 0, attackDur: 0.4,   // the picture: 'idle' | 'walk' | 'attack', and seconds into it
+    idleT: 0,                                 // the picture: seconds since it last took a step
     target: null,
     status: { stun: 0, root: 0, slow: 0, haste: 0, cheer: 0, weak: 0, burn: 0, mend: 0 },
     life: opts.life || 0,
@@ -55,6 +56,7 @@ export function spawnUnit(game, ownerId, key, x, y, opts = {}) {
     px: x, py: y,                            // where it stood when this step began
     cool: rng() * def.cd * 0.5,              // seconds until it may swing again
     windup: -1,                              // seconds until the blow in progress lands, or -1
+    swing: false, swingT: 0,                 // busy swinging (heavier in the crowd), and for how long
     blow: null,                              // what a blow due this step lands on
     swingAt: null,                           // what the swing in progress began on
     think: rng() * RULES.think,              // seconds until it looks around again
@@ -230,6 +232,7 @@ export function stepUnits(game, dt) {
 function stepUnit(game, u, dt) {
   const s = u.status;
   u.animT += dt;
+  u.swingT += dt;
   u.calm += dt;
   u.moved = false;
 
@@ -269,10 +272,11 @@ function stepUnit(game, u, dt) {
   if (s.stun > 0) {
     u.windup = -1;
     u.vx = 0; u.vy = 0;
+    u.swing = false;
     setAnim(u, 'idle');
     return;
   }
-  if (hooks.act(game, u, dt)) { settleAnim(u); return; }
+  if (hooks.act(game, u, dt)) { settleAnim(u, dt); return; }
 
   // A blow in progress lands halfway through the swing, once everyone has moved (stepUnits).
   if (u.windup >= 0) {
@@ -294,16 +298,33 @@ function stepUnit(game, u, dt) {
     engage(game, u, dt, speed);
     if (u.tgt) READY.push(u);
   } else travel(game, u, dt, speed);
-  settleAnim(u);
+  settleAnim(u, dt);
 }
 
 function setAnim(u, anim) {
   if (u.anim !== anim) { u.anim = anim; u.animT = 0; }
 }
 
-function settleAnim(u) {
-  if (u.windup >= 0 || (u.anim === 'attack' && u.animT < u.attackDur)) setAnim(u, 'attack');
-  else setAnim(u, u.moved ? 'walk' : 'idle');
+// How long a unit stands still before its picture stops walking, in seconds. A crowd creeping
+// up to its posts takes a step, waits a moment, and takes another; without this it twitches
+// between walking and standing.
+const STILL = 0.15;
+
+// After a step: is it busy swinging, and which picture shows.
+// swing is for the rules (a unit mid-swing is harder to push, see mass()). It runs from the start
+// of a swing until the swing is over, whatever the picture does meanwhile.
+// The picture swings until the blow lands. After that it finishes the swing only if the unit
+// stands still; one that moves on walks, rather than sliding over the ground in its swing pose.
+// Walking stops once it has stood still for STILL, and a walk that starts again within that
+// time carries on where it was.
+function settleAnim(u, dt) {
+  if (u.windup >= 0 || (u.swing && u.swingT < u.attackDur)) {
+    if (!u.swing) { u.swing = true; u.swingT = 0; }
+  } else u.swing = false;
+  u.idleT = u.moved ? 0 : u.idleT + dt;
+  if (u.windup >= 0) setAnim(u, 'attack');
+  else if (u.anim === 'attack' && u.animT < u.attackDur && !u.moved) { /* the swing follows through */ }
+  else setAnim(u, u.moved || (u.anim === 'walk' && u.idleT < STILL) ? 'walk' : 'idle');
 }
 
 // How fast a unit walks right now: its stat, its owner's boots, auras, and status effects.
@@ -490,6 +511,8 @@ function startAttack(u) {
   u.swingAt = u.tgt;
   u.attackDur = Math.min(0.8, Math.max(0.25, cd * 0.6));
   u.windup = u.attackDur * 0.5;
+  u.swing = true;
+  u.swingT = 0;
   u.anim = 'attack';
   u.animT = 0;
   u.calm = 0;
@@ -751,5 +774,5 @@ export function separate(game, dt) {
 // Heavier units, and units busy swinging or holding a post, are harder to push.
 function mass(u) {
   const m = u.radius * u.radius;
-  return u.windup >= 0 || u.anim === 'attack' || u.atPost ? m * 3 : m;
+  return u.windup >= 0 || u.swing || u.atPost ? m * 3 : m;
 }

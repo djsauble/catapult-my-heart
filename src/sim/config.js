@@ -219,9 +219,9 @@ const SPECS = {
     currency: { name: 'Moonpetals', one: 'Moonpetal' },
     palette: { primary: '#3f9b5a', secondary: '#d7dee3', accent: '#f0d77a', dark: '#1f5e36', light: '#b8e3a1' },
     static: {
-      id: 'keen', name: 'Keen Eyes', desc: 'Archers, Longshots, and towers shoot 20% farther.',
+      id: 'keen', name: 'Keen Eyes', desc: 'Longbows, Longshots, and towers shoot 20% farther.',
       range: 0.2, strongRange: 0.35, affects: ['archer', 'longshot', 'tower'],
-      upgrade: { name: 'Keener Eyes', desc: 'Archers, Longshots, and towers shoot 35% farther.', flavor: 'They can now read the enemy\'s shopping list.' },
+      upgrade: { name: 'Keener Eyes', desc: 'Longbows, Longshots, and towers shoot 35% farther.', flavor: 'They can now read the enemy\'s shopping list.' },
     },
     action: {
       id: 'storm', name: 'Arrow Storm', desc: 'Arrows rain on a circle for 4 seconds.', cooldown: 45, radius: 130,
@@ -252,9 +252,9 @@ const SPECS = {
       keep: { name: 'the Great Tree', desc: 'Your home. It is very old, and it shoots back.', projectile: 'arrow' },
       barracks: { name: 'Bower', desc: 'Sends out a Glade Guard every 9 seconds, free.' },
       tower: { name: 'Lookout Bough', desc: 'Elves in a tree, shooting anyone who comes near.', projectile: 'arrow' },
-      mine: { name: 'Petal Garden', desc: 'Grows 2 more Moonpetals a second.' },
+      mine: { name: 'Petal Garden', desc: 'Grows 2 more Moonpetals a second. Water it with compliments.' },
       special: { name: 'Moonwell', desc: 'Friends near it get back 12 health a second.',
-        flavor: 'The water tastes of moonlight, and a little of pennies.',
+        flavor: 'The water tastes like moonlight, and a little like pennies.',
         cost: 160, hp: 900, traits: { healAura: { range: 200, rate: 12 } } },
     },
   },
@@ -269,23 +269,23 @@ const SPECS = {
       upgrade: { name: 'Deeper Veins', desc: 'Mines dig 50% more.', flavor: 'There is more gold down there. Also a mole named Gerald.' },
     },
     action: {
-      id: 'quake', name: 'Earthshaker', desc: 'A great stamp. Enemies in a circle are stunned for 3 seconds.', cooldown: 50, radius: 140,
+      id: 'quake', name: 'Earthshaker', desc: 'A great stamp. Enemies in a circle are stunned for 3 seconds, and buildings crack.', cooldown: 50, radius: 140,
       stun: 3, strongStun: 4.5, dmg: 35, buildingDmg: 120, strongBuildingDmg: 200, show: 1,   // dmg was 30
-      upgrade: { name: 'Bigger Stamp', desc: 'Earthshaker stuns for 4.5 seconds, and buildings take 200.', flavor: 'Somewhere, a teacup rattles.' },
+      upgrade: { name: 'Bigger Stamp', desc: 'Earthshaker stuns for 4.5 seconds, and cracks buildings much harder.', flavor: 'Somewhere, a teacup rattles.' },
     },
     skins: {
       conscript: { name: 'Axebeard', desc: 'An axe, a beard, and no plans to move.' },
       archer: { name: 'Crossbeard', desc: 'A crossbow, and a beard to rest it on.', projectile: 'bolt' },
       cavalry: { name: 'Boar Rider', desc: 'A boar with opinions. Hard on archers and siege.', flavor: 'The boar knows the way. The boar does not care.' },
       ram: { name: 'Iron Goat', desc: 'A clanking mechanical goat. Only butts buildings.', flavor: 'Wind it up and point it at a wall. Never at you.' },
-      catapult: { name: 'Boulder Chucker', desc: 'Throws boulders at buildings, and the odd unit.', projectile: 'rock', flavor: 'Rocks are free. Throwing them is the costly part.' },
+      catapult: { name: 'Boulder Chucker', desc: 'Throws boulders, mostly at buildings.', projectile: 'rock', flavor: 'Rocks are free. Throwing them is the costly part.' },
     },
     specials: [
-      { key: 'shieldbeard', name: 'Shieldbeard', desc: 'A huge shield. Takes half harm from anything shot or thrown.',
+      { key: 'shieldbeard', name: 'Shieldbeard', desc: 'A huge shield. Takes half the harm from anything shot or thrown.',
         flavor: 'The shield is the beard\'s second line of defense.',
         cost: 75, hp: 320, dmg: 12, cd: 1.1, speed: 50, tags: ['melee'], traits: { resist: { shot: 0.5, siege: 0.5, magic: 0.5 } } },   // dmg was 9
       { key: 'kegrunner', name: 'Keg Runner', desc: 'Runs at a building and goes boom. Then he retires.',
-        flavor: 'He is fine. He has retired. He is very happy about it.',
+        flavor: 'He is fine. He has a little cottage by the sea now.',
         cost: 60, hp: 70, dmg: 0, speed: 95, tags: ['melee'], vsBuildings: 1,
         traits: { keg: { building: 260, unit: 60, radius: 70, notice: 240, fuse: 6 } } },
       { key: 'clanker', name: 'Clanker', desc: 'A steam-powered suit of armor. Hits everything near what it hits.',
@@ -297,9 +297,10 @@ const SPECS = {
       keep: { name: 'the Hall Under the Hill', desc: 'Your home. It shoots back from under a hill.', projectile: 'bolt' },
       barracks: { name: 'Mead Hall', desc: 'Sends out an Axebeard every 9 seconds, free.' },
       tower: { name: 'Ballista Post', desc: 'A giant crossbow on a post. Shoots anyone who comes near.', projectile: 'bolt' },
-      mine: { name: 'Deep Dig', desc: 'Digs 2 more Nuggets a second.' },
+      // With Deep Veins, from the first second: 2, and 30% more.
+      mine: { name: 'Deep Dig', desc: 'Digs 2.6 more Nuggets a second. Hard hats, please.' },
       special: { name: 'Bombard', desc: 'A cannon. Big, wide hits, but it cannot hit what is close.',
-        flavor: 'Loud enough to wake the dead. The dead have complained.',
+        flavor: 'Loud enough to wake the neighbors. The neighbors have complained.',
         cost: 190, hp: 1000, shoots: { dmg: 60, cd: 3.2, range: 330, projectile: 'cannonball', splash: 60, minRange: 80 }, traits: {} },
     },
   },
@@ -333,7 +334,7 @@ const SPECS = {
         flavor: 'Polishes his armor twice a day. Charges once.',
         cost: 120, hp: 340, dmg: 24, cd: 1.1, speed: 98, radius: 15, pop: 2, tags: ['melee', 'mounted'],
         traits: { charge: { run: 120, mult: 2.5, rest: 0.75 }, resist: { shot: 0.7 } } },
-      { key: 'bard', name: 'Bard', desc: 'Throws notes. Friends near him attack faster. He knows one song.',
+      { key: 'bard', name: 'Bard', desc: 'Throws notes. Friends near him attack faster.',
         flavor: 'He only knows one song. Soon, so will you.',
         // Was 80, and sang to friends within 150: in a big party his song reached too few of them.
         cost: 55, hp: 80, dmg: 5, cd: 1.5, range: 120, speed: 60, tags: ['ranged'], projectile: 'note', vsBuildings: 0.3,
@@ -341,9 +342,10 @@ const SPECS = {
     ],
     buildings: {
       keep: { name: 'the Castle', desc: 'Your home. Stone walls, a flag, and a moat with one duck.', projectile: 'arrow' },
-      barracks: { name: 'Barracks', desc: 'Sends out a Militia every 9 seconds, free.' },
+      // With Drill Sergeant, from the first second: 9 seconds, 25% faster, is 7.2.
+      barracks: { name: 'Barracks', desc: 'Sends out a free Militia every 7 seconds. The Sergeant sees to it.' },
       tower: { name: 'Watch Tower', desc: 'Watches. Also shoots anyone who comes near.', projectile: 'arrow' },
-      mine: { name: 'Gold Mine', desc: 'Digs 2 more Crowns a second.' },
+      mine: { name: 'Gold Mine', desc: 'Digs 2 more Crowns a second. They come out a little bent.' },
       special: { name: 'Market', desc: 'Earns 3 Crowns a second, and makes everything 10% cheaper.',
         flavor: 'Everything must go. Some things twice.',
         cost: 170, hp: 800, traits: { income: 3, discount: 0.1 } },   // income was 4: Men out-earned everyone
@@ -355,34 +357,34 @@ const SPECS = {
     currency: { name: 'Teeth', one: 'Tooth' },
     palette: { primary: '#6ea844', secondary: '#e6dcc0', accent: '#8a5a3b', dark: '#3d6122', light: '#bfe08f' },
     static: {
-      id: 'horde', name: 'Horde', desc: 'Units cost 10% less, and there is room for 4 more.',
+      id: 'horde', name: 'Horde', desc: 'Units cost 10% less, with room for 4 more.',
       // Discounts were 15% and 25%, and room 6 and 12: with two Bigger Parties, an orc army grew to 72.
       discount: 0.1, strongDiscount: 0.2, room: 4, strongRoom: 8,
-      upgrade: { name: 'Bigger Horde', desc: 'Units cost 20% less, and there is room for 8 more.', flavor: 'More of us. Louder, too.' },
+      upgrade: { name: 'Bigger Horde', desc: 'Units cost 20% less, with room for 8 more.', flavor: 'More of us. Louder, too.' },
     },
     action: {
-      id: 'frenzy', name: 'Frenzy', desc: 'All your units, and your friends\' units, go fast for 8 seconds.', cooldown: 50, radius: 0,
+      id: 'frenzy', name: 'Frenzy', desc: 'All your units, and your friends\' units, walk and attack faster for 8 seconds.', cooldown: 50, radius: 0,
       // friends: on the team maps the war cry carries to friends' units too. Orcs, whose Frenzy helped
       // only their own, won a third of the team games they played.
       duration: 8, strongDuration: 12, friends: true,
-      upgrade: { name: 'Longer Frenzy', desc: 'Frenzy lasts 12 seconds.', flavor: 'Someone found the big bag of sweets.' },
+      upgrade: { name: 'Longer Frenzy', desc: 'Frenzy lasts 12 seconds.', flavor: 'Someone found the big bag of candy.' },
     },
     skins: {
       conscript: { name: 'Grunt', desc: 'A club, and a grunt. Mostly the grunt.' },
       archer: { name: 'Rock Lobber', desc: 'Throws rocks. Small ones.', projectile: 'rock' },
       cavalry: { name: 'Hog Rider', desc: 'Rides a hog. Hard on archers and siege.', flavor: 'The hog is the brains of the outfit.' },
-      ram: { name: 'Big Log', desc: 'Four goblins and a log. Only hits buildings.', flavor: 'Four goblins, one log, no plan.' },
+      ram: { name: 'Big Log', desc: 'Four goblins and a log. Only hits buildings.', flavor: 'The goblin at the back cannot see a thing.' },
       catapult: { name: 'Flinger', desc: 'Flings a goblin in a helmet, mostly at buildings.', projectile: 'goblin', flavor: 'The goblin bought the helmet himself. He seems to enjoy this.' },
     },
     specials: [
       { key: 'berserker', name: 'Berserker', desc: 'Hits faster as he gets hurt, up to twice as fast.',
-        flavor: 'Gets cross when hurt. Gets crosser when hurt more.',
+        flavor: 'He says sorry afterward, and brings cookies.',
         cost: 50, hp: 130, dmg: 14, cd: 0.9, speed: 68, tags: ['melee'], traits: { berserk: { maxRate: 2 } } },   // cost was 65, then 55
       { key: 'goblinstack', name: 'Three Goblins in a Coat', desc: 'When the coat falls, three goblins hop out.',
         flavor: 'Please do not ask the coat for its papers.',
         cost: 90, hp: 240, dmg: 18, cd: 1.2, speed: 56, tags: ['melee'], traits: { coat: { unit: 'goblin', count: 3 } } },
       { key: 'ogre', name: 'Ogre', desc: 'Big. Hits everything near what he hits.',
-        flavor: 'Big, kind to his mum, and very bad for your walls.',
+        flavor: 'Big, kind to his mom, and very bad for your walls.',
         // Was 150, 560 health, and 34 harm: it beat everything for its money but catapults.
         cost: 160, hp: 440, dmg: 24, cd: 1.8, speed: 46, radius: 20, pop: 3, tags: ['melee'], vsBuildings: 1, traits: { splash: 50 } },
     ],
@@ -408,7 +410,7 @@ const SPECS = {
     static: {
       id: 'regrow', name: 'Regrowth', desc: 'Units that have not fought for 4 seconds heal 4% a second.',
       calm: 4, rate: 0.04, strongRate: 0.08,
-      upgrade: { name: 'Faster Regrowth', desc: 'Units that have not fought for 4 seconds heal 8% a second.', flavor: 'A nap, a snack, and a plaster.' },
+      upgrade: { name: 'Faster Regrowth', desc: 'Units that have not fought for 4 seconds heal 8% a second.', flavor: 'A nap, a snack, and a bandage.' },
     },
     action: {
       id: 'tangle', name: 'Tangle', desc: 'Roots grab and squeeze enemies in a circle for 4 seconds. They hit softer, too.', cooldown: 35, radius: 140,
@@ -423,7 +425,7 @@ const SPECS = {
       conscript: { name: 'Hedgehog', desc: 'A twig for a sword. Prickly about it.' },
       archer: { name: 'Squirrel', desc: 'Throws acorns. Keeps the good ones.', projectile: 'acorn' },
       cavalry: { name: 'Fox Rider', desc: 'A mouse in a tiny helmet, on a fox. Hard on archers and siege.', flavor: 'The mouse is in charge. The fox lets him think so.' },
-      ram: { name: 'Ram', desc: 'An actual ram, and a cross one. Only butts buildings.', flavor: 'It has been asked politely to stop. It will not.' },
+      ram: { name: 'Ram', desc: 'An actual ram, and a grumpy one. Only butts buildings.', flavor: 'It has been asked politely to stop. It will not.' },
       catapult: { name: 'Beaver Flinger', desc: 'Two beavers and a springy branch. Flings logs, mostly at buildings.', projectile: 'log', flavor: 'They meant to build a dam. This was more fun.' },
     },
     specials: [
@@ -446,7 +448,7 @@ const SPECS = {
       keep: { name: 'the Great Oak', desc: 'Your home. Many doors, all of them small.', projectile: 'acorn' },
       barracks: { name: 'Burrow', desc: 'Sends out a Hedgehog every 9 seconds, free.' },
       tower: { name: 'Owl Roost', desc: 'Owls drop acorns on anyone who comes near.', projectile: 'acorn' },
-      mine: { name: 'Acorn Hoard', desc: 'Gathers 2 more Acorns a second.' },
+      mine: { name: 'Acorn Hoard', desc: 'Gathers 2 more Acorns a second. Forgets where it put the rest.' },
       special: { name: 'Beehive', desc: 'Bees sting and slow every enemy near it.',
         flavor: 'The bees are on your side. Mostly.',
         cost: 160, hp: 750, traits: { bees: { range: 190, dps: 10, slow: 1, tick: 0.5 } } },
@@ -454,14 +456,14 @@ const SPECS = {
   },
 
   elementals: {
-    name: 'Elementals', blurb: 'Odd, glowing, and apt to go off bang.',
+    name: 'Elementals', blurb: 'Odd, glowing, and apt to go boom.',
     currency: { name: 'Sparks', one: 'Spark' },
     palette: { primary: '#8b8f99', secondary: '#ff8a2b', accent: '#7fd3ff', dark: '#4a4d55', light: '#c9ccd3', storm: '#9b6bff' },
     static: {
       id: 'unstable', name: 'Unstable', desc: 'When one of your units falls, it bursts and hurts enemies near it.',
       // The spec's first pass was 18 and 30, then 12 and 20, then 5 and 8: the bursts won elementals 83% of their games.
       dmg: 3, radius: 50, strongDmg: 5, strongRadius: 65,
-      upgrade: { name: 'Very Unstable', desc: 'Bursts hit harder and wider.', flavor: 'Handle with care. Handle with oven gloves.' },
+      upgrade: { name: 'Very Unstable', desc: 'Bursts hit harder and wider.', flavor: 'Handle with care. Handle with oven mitts.' },
     },
     action: {
       id: 'meteor', name: 'Meteor', desc: 'A moment later, a meteor lands at the cursor.', cooldown: 70, radius: 110,
@@ -473,12 +475,12 @@ const SPECS = {
       conscript: { name: 'Pebble', desc: 'A small stone golem. Solid, mostly.' },
       archer: { name: 'Ember', desc: 'A fire sprite that throws fire.', projectile: 'fire' },
       cavalry: { name: 'Gale', desc: 'A little whirlwind with eyes. Hard on archers and siege.', flavor: 'Nobody knows where it keeps its eyes.' },
-      ram: { name: 'Boulder', desc: 'A round golem that rolls up and head-butts buildings.', flavor: 'It rolls. It butts. It rolls again. It is very happy.' },
-      catapult: { name: 'Lava Lobber', desc: 'A small volcano on legs. Lobs fire, mostly at buildings.', projectile: 'fire', flavor: 'A volcano on legs. Hot takes only.' },
+      ram: { name: 'Boulder', desc: 'A round golem that rolls. Only head-butts buildings.', flavor: 'It rolls. It butts. It rolls again. It is very happy.' },
+      catapult: { name: 'Lava Lobber', desc: 'A small volcano on legs. Lobs fire, mostly at buildings.', projectile: 'fire', flavor: 'Hot takes only. Leaves warm footprints.' },
     },
     specials: [
       { key: 'frostling', name: 'Frostling', desc: 'Throws ice. What it hits slows down for 2 seconds.',
-        flavor: 'Cool, calm, and throws ice at your face.',
+        flavor: 'Cool, calm, and always has cold hands.',
         cost: 40, hp: 80, dmg: 13, cd: 1.2, range: 170, speed: 60, tags: ['ranged'], projectile: 'ice', vsBuildings: 0.3,   // was 75 and 8, then 45
         traits: { chill: 2 } },
       { key: 'magmabrute', name: 'Magma Brute', desc: 'Very hot. Enemies near it burn.',
@@ -494,7 +496,7 @@ const SPECS = {
       keep: { name: 'the Standing Stones', desc: 'Your home. They stand. They are stones. They throw fire.', projectile: 'fire' },
       barracks: { name: 'Summoning Ring', desc: 'Sends out a Pebble every 9 seconds, free.' },
       tower: { name: 'Flame Pillar', desc: 'A pillar of fire. Shoots fire. Consistent.', projectile: 'fire' },
-      mine: { name: 'Spark Well', desc: 'Draws 2 more Sparks a second.' },
+      mine: { name: 'Spark Well', desc: 'Draws 2 more Sparks a second. Do not lick it.' },
       special: { name: 'Storm Spire', desc: 'Zaps enemies. The spark jumps to three more.',
         flavor: 'A lightning rod that fights back.',
         cost: 190, hp: 850, shoots: { dmg: 26, cd: 1.6, range: 260, projectile: 'spark' },
@@ -610,19 +612,19 @@ export const UPGRADES = {
   b_blades: { id: 'b_blades', kind: 'boost', max: 3, amount: 0.15, name: 'Sharper Stuff',
     desc: 'Your units do 15% more harm.', flavor: 'Someone finally found the whetstone.' },
   b_armor: { id: 'b_armor', kind: 'boost', max: 3, amount: 0.1, name: 'Thicker Stuff',   // amount was 0.15: the one card a bot did best to take
-    desc: 'Your units have 10% more health.', flavor: 'Two jumpers under the armor. Mum insisted.' },
+    desc: 'Your units have 10% more health.', flavor: 'Two sweaters under the armor. Mom insisted.' },
   b_boots: { id: 'b_boots', kind: 'boost', max: 2, amount: 0.1, name: 'Faster Boots',
     desc: 'Your units walk 10% faster.', flavor: 'Laces, at last.' },
   b_income: { id: 'b_income', kind: 'boost', max: 3, amount: 0.25, name: 'Deeper Pockets',
-    desc: '25% more idle income.', flavor: 'The money was in the other trousers all along.' },
+    desc: 'Everyone gets a little money every second. You get 25% more of it.', flavor: 'The money was in your other pants all along.' },
   b_mines: { id: 'b_mines', kind: 'boost', max: 2, amount: 0.3, name: 'Shinier Mines',
     desc: 'Mines dig 30% more.', flavor: 'Polished picks dig faster. That is science.' },
   b_towers: { id: 'b_towers', kind: 'boost', max: 2, amount: 0.2, name: 'Taller Towers',
     desc: 'Towers and the keep shoot 20% farther and harder.', flavor: 'The view is lovely. The arrows are less lovely.' },
   b_bricks: { id: 'b_bricks', kind: 'boost', max: 2, amount: 0.25, name: 'Better Bricks',
-    desc: 'Buildings have 25% more health, and every building is mended now.', flavor: 'Now with a second coat of paint.' },
+    desc: 'Buildings have 25% more health. All of yours are fixed up, too.', flavor: 'Now with a second coat of paint.' },
   b_bunks: { id: 'b_bunks', kind: 'boost', max: 2, amount: 0.3, room: 2, name: 'Double Bunks',
-    desc: 'Barracks train 30% faster and house 2 more troops.', flavor: 'Top bunk is first come, first served.' },
+    desc: 'Barracks train 30% faster, and can have 2 more troops out at once.', flavor: 'Top bunk is first come, first served.' },
   b_muster: { id: 'b_muster', kind: 'boost', max: 2, room: 5, name: 'Bigger Parties',   // room was 10, on a cap of 30
     desc: 'Room for 5 more units.', flavor: 'We bought a bigger tent.' },
   b_quick: { id: 'b_quick', kind: 'boost', max: 2, amount: 0.25, name: 'Quick Thinking',
@@ -665,7 +667,7 @@ export const UPGRADE_ORDER = [
 //   buildRate   how keen it is to build, 0 to 1
 //   actionUse   how keen it is to use its action when it could, 0 to 1
 //   defend      how quickly it runs home when its keep is in trouble, 0 to 1
-//   plays       what a level does that those five do not say: numbers laid over the behaviour they
+//   plays       what a level does that those five do not say: numbers laid over the behavior they
 //               make (src/sim/bots.js, behaviour()). firstWave and waveGap are seconds.
 //
 // Measured against scripted people (tools/strategies.mjs, the styles and couch probes): a small
@@ -689,20 +691,24 @@ export const DIFFICULTY = {
   // it plays a little sharper: a parent and a child together are more than one easy bot can stand,
   // so there it guards its gate, puts a tower where the road comes in, buys defenders, spends what
   // it saves, and comes sooner.
-  easy: { id: 'easy', name: 'Easy', desc: 'Thinks slowly, earns less, and leaves the door open.',
+  // The lobby shows a level's desc beside its button, so it says who the level is for first. It
+  // says only what is true on the couch too: there easy guards its gate and comes sooner than
+  // normal, so it no longer says it leaves the door open, or that it is slow to attack.
+  easy: { id: 'easy', name: 'Easy', desc: 'For small children. It thinks slowly, earns less, and sends small parties.',
     income: 0.65, keepHp: 0.8, keepDmg: 0.75, think: 3, partySize: 6, buildRate: 0.3, actionUse: 0.3, defend: 0.3,
     plays: { firstWave: 210, waveGap: 75, hold: 0, push: false, maxBarracks: 0, defendBuy: 0, defendFull: 0, busyMarch: 0, rich: Infinity, noticeDelay: 15, help: 0, gang: -0.5 },
     couch: { plays: { firstWave: 150, waveGap: 50, hold: 2, maxBarracks: 1, defendBuy: 1, defendFull: 1, rich: 260, noticeDelay: 5, towers: 1 } } },
   // Normal gives a new player three minutes before its first wave, and two before its barracks. It
-  // puts two towers where the roads come in (the title page's tip), visits anyone digging a second
-  // mine with nobody to guard it, gathers big waves from round 2, and from round 4 it sends everyone.
+  // puts two towers where the roads come in, comes to a friend's keep with a crowd at it, visits
+  // anyone digging a second mine with nobody to guard it, gathers big waves from round 2, and from
+  // round 4 it sends everyone.
   // Against people it earns a little over half of what a person earns (it was two thirds, before the
   // towers), and keeps up (to a tenth more than it digs) with a person who gets rich. Without its
   // towers, a crowd sent to stand at its door in round 2 won nineteen games in twenty: it had spent
   // its money on mines, and had nothing at home. With nobody but bots against it (a person's bot
   // friend, say) it earns two thirds; in a game of bots alone it also plays as it did before: no
   // towers to start with, and no running to a friend's keep.
-  normal: { id: 'normal', name: 'Normal', desc: 'A fair fight, more or less.',
+  normal: { id: 'normal', name: 'Normal', desc: 'For a grown-up\'s first game. It builds towers at home and helps its friends.',
     income: 0.55, keepUp: 2.5, keepUpHoard: 1, keepUpMax: 1.1, think: 1.5, partySize: 7, buildRate: 0.7, actionUse: 0.7, defend: 0.7,
     plays: { firstWave: 180, barracksAt: 120, punish: 2, pushRound: 2, lateRound: 4, towers: 2 },
     bots: { income: 0.65, plays: { towers: 0, help: 0 } } },
@@ -710,11 +716,13 @@ export const DIFFICULTY = {
   // earns four fifths of what a person earns, and never falls more than half a coin a second behind
   // what they dig (it was half a coin ahead: a normal bot's brain in a person's seat then won one
   // game in seven): against a player who digs a lot, it earns up to a fifth more than it digs itself.
-  // In a game of bots alone it plays as it did before: no tower to start with, and no running to a
-  // friend's keep.
-  hard: { id: 'hard', name: 'Hard', desc: 'Thinks fast, plays well, and misses nothing.',
+  // In a game of bots alone it puts up no tower to start with, and does not run to a friend's keep;
+  // the rest of its plays still hold there. Its knobs make a skill of 0.9 exactly, where all-in
+  // (party B joining a big push when money is no object) would only just switch on: it was measured
+  // without it, so its plays say so (turning it on needs the people probes run again).
+  hard: { id: 'hard', name: 'Hard', desc: 'For someone who has played before. It thinks fast and misses very little.',
     income: 0.8, keepUp: 0.5, keepUpHoard: 1, keepUpMax: 1.2, think: 0.6, partySize: 9, buildRate: 0.9, actionUse: 0.9, defend: 0.9,
-    plays: { punish: 2, pushRound: 2, lateRound: 4, towers: 1 },
+    plays: { punish: 2, pushRound: 2, lateRound: 4, towers: 1, allIn: false },
     bots: { plays: { towers: 0, help: 0 } } },
 };
 export const DIFFICULTY_ORDER = ['easy', 'normal', 'hard'];

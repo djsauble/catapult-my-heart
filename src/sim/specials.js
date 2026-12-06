@@ -320,8 +320,12 @@ function treesinger(game, u, h, dt) {
     if (d > h.stay) walkToward(game, u, f.x, f.y, dt);
     else { u.vx = 0; u.vy = 0; }
     if (f.x > u.x + 1) u.facing = 1; else if (f.x < u.x - 1) u.facing = -1;
-    // She sings: the attack picture, over and over, while she mends.
-    if (u.anim !== 'attack' || u.animT >= u.attackDur) { u.anim = 'attack'; u.animT = 0; u.attackDur = 0.8; }
+    // She sings: a swing, over and over, while she mends. The picture is the attack one while she
+    // stands, and a walk while she walks (see settleAnim in units.js).
+    if (!u.swing || u.swingT >= u.attackDur) {
+      u.swing = true; u.swingT = 0; u.attackDur = 0.8;
+      if (!u.moved) { u.anim = 'attack'; u.animT = 0; }
+    }
     u.resume = true;
     return true;
   }

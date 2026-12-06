@@ -81,10 +81,10 @@ function nameOf(faction, key) {
 //   couch    sleeping on a friend's couch (their keep fell)
 //   idle     standing about
 export const BARKS = {
-  march: ['Off we go.', 'Left, right, left.', 'Did anyone bring snacks?', 'Are we there yet?', 'I call the front.', 'Mind the geese.', 'Nobody step on the map.'],
-  fight: ['Have at you.', 'Oi.', 'Rude.', 'Take that, politely.', 'My hat.', 'No biting.', 'Sorry. Not sorry.'],
+  march: ['Off we go.', 'Left, right, left.', 'Did anyone bring snacks?', 'Are we there yet?', 'I call the front.', 'Watch out for geese.', 'Nobody step on the map.'],
+  fight: ['Have at you.', 'Hey.', 'Rude.', 'Take that, politely.', 'My hat.', 'No biting.', 'Sorry. Not sorry.'],
   hurt: ['Ow.', 'I felt that.', 'Mother warned me.', 'Not the face.', 'Oof.'],
-  poof: ['Snack time.', 'I am going home.', 'Tell them I was brave. And hungry.', 'Poof.', 'Back after tea.'],
+  poof: ['Snack time.', 'I am going home.', 'Tell them I was brave. And hungry.', 'Poof.', 'Back after lunch.'],
   capture: ['Ours now.', 'Finders keepers.', 'Nice spot.', 'We live here now.', 'Lovely view.'],
   win: ['We get the concert.', 'Front row seats.', 'Play the hit.', 'Hooray, and so on.', 'Encore. Actually, no.'],
   couch: ['Nice couch.', 'We brought our own pillows.', 'Thanks for having us.', 'Where is the remote?'],
@@ -94,7 +94,7 @@ export const BARKS = {
 // Lines for one faction, said as well as the ones above. A kind that is missing here falls back to BARKS.
 export const FACTION_BARKS = {
   elves: {
-    march: ['Gracefully, now.', 'Mind the hair.', 'Single file. Elegantly.', 'We walk softly. We arrive smugly.'],
+    march: ['Gracefully, now.', 'Careful of the hair.', 'Single file. Elegantly.', 'We walk softly. We arrive smugly.'],
     fight: ['How uncouth.', 'Have you considered leaving?', 'A thousand pardons. Thwack.', 'On guard, darling.'],
     hurt: ['My cloak.', 'That will leave a mark. On the cloak.', 'How common.'],
     poof: ['I shall return, after tea.', 'Off to the glade.', 'Farewell, briefly.'],
@@ -104,12 +104,12 @@ export const FACTION_BARKS = {
     idle: ['The leaves are lovely today.', 'Is my hair right?', 'Hmm, hmm, hmm.'],
   },
   dwarves: {
-    march: ['Short legs, long road.', 'Beards forward.', 'Are we there? We are not.', 'Mind the beard.'],
+    march: ['Short legs, long road.', 'Beards forward.', 'Are we there? We are not.', 'Watch the beard.'],
     fight: ['For the Hall.', 'Axe first, questions later.', 'Hold still, please. I am aiming.', 'Clang.'],
     hurt: ['Only a flesh beard.', 'Grumble.', 'I have had worse. At breakfast.'],
-    poof: ['Back to the mine.', 'Save me a pie.', 'I am off for a sit.'],
+    poof: ['Back to the mine.', 'Save me a pie.', 'Time to sit down.'],
     capture: ['There is gold under here. Probably.', 'Dig here.', 'Mine. As in, a mine.'],
-    win: ['Pies all round.', 'Someone fetch the big mug.', 'Told you so. Several times.'],
+    win: ['Pies for everyone.', 'Someone fetch the big mug.', 'Told you so. Several times.'],
     couch: ['Your couch is too tall.', 'We brought our own stools.', 'Is there a cellar?'],
     idle: ['Polishing the axe.', 'Counting nuggets.', 'Hmph.'],
   },
@@ -117,7 +117,7 @@ export const FACTION_BARKS = {
     march: ['Pots on heads.', 'For the Castle, probably.', 'Left, right. Other left.', 'Who has the map?'],
     fight: ['Pitchforks up.', 'In the name of the King, I suppose.', 'Take that. And that.', 'Have at thee.'],
     hurt: ['My pot.', 'Ow, my everything.', 'I need a better hat.'],
-    poof: ['Off to the inn.', 'Tell my mum I will be home for tea.', 'Shift is over.'],
+    poof: ['Off to the inn.', 'Tell my mom I will be home for supper.', 'Shift is over.'],
     capture: ['Plant the flag.', 'Ours now. It says so on the flag.', 'Somebody write this down.'],
     win: ['Huzzah, and so on.', 'Long live us.', 'Somebody fetch the band.'],
     couch: ['Lovely couch. Is it new?', 'We will be no trouble.', 'Where do the pots go?'],
@@ -145,9 +145,9 @@ export const FACTION_BARKS = {
   },
   elementals: {
     march: ['Rumble.', 'Fizz.', 'Crackle along.', 'Onward. Glowingly.'],
-    fight: ['Crackle.', 'Mind the sparks.', 'Feel the heat.', 'Zap.'],
+    fight: ['Crackle.', 'Watch the sparks.', 'Feel the heat.', 'Zap.'],
     hurt: ['Chipped.', 'Fizzle.', 'Cracked a bit.'],
-    poof: ['Back to the volcano.', 'Gone to ground.', 'Fizzling out.'],
+    poof: ['Back to the volcano.', 'Back to being a rock.', 'Fizzling out.'],
     capture: ['Warm here now.', 'Plant a rock.', 'Charged up.'],
     win: ['Glowing with pride.', 'Hot stuff.', 'Rock on.'],
     couch: ['Sorry about the scorch mark.', 'Is it fireproof?', 'Comfy rock.'],
@@ -232,16 +232,17 @@ export const MODE_WORDS = {
 
 // Short lessons for the title page. One shows at a time, and it changes each visit.
 // [X] marks a button, as in the menus. A tip that names a gamepad button names the key too,
-// because a grown-up on the keyboard reads them as well.
-const trainEvery = (RULES && RULES.barracks && RULES.barracks.every) || 9;
-const roundsInAGame = (RULES && RULES.rounds) || 10;
+// because a grown-up on the keyboard reads them as well. Every number comes from RULES, so a
+// tip changes when the rules do. A child who builds only towers wins one game in ten against
+// easy bots, so the tower tip says towers guard home and war parties win.
 export const TIPS = [
   'Buying a unit puts it in a war party\'s reserve. Nobody leaves home until that party marches.',
   'Press [B], [Y], or [X] (or [1], [2], or [3]) once to pick a road for that party. Press it again to march.',
   'Each war party can take a different road. Three roads make three headaches for the enemy.',
-  `A barracks sends out a free soldier every ${trainEvery} seconds. It never asks for a raise.`,
+  // 'Or so', because the Men's Drill Sergeant makes theirs sooner.
+  `A barracks sends out a free soldier every ${RULES.barracks.every} seconds or so. Each new one costs ${RULES.costStep.barracks} more than the last.`,
   'Point a barracks at one of your war parties, and its troops wait in that party\'s reserve.',
-  'You can only build in a zone you own. Stand in a zone with no enemies about, and it is yours.',
+  `You can only build in a zone you own. Stand in one for ${RULES.captureTime} seconds with no enemies around, and it is yours.`,
   'To take a zone from someone, knock down what they built in it first.',
   'Mines dig more money. Build one early, and thank yourself later.',
   '[A] or [Space] uses your faction\'s big trick. It comes back after a while, so do not save it for a rainy day.',
@@ -254,14 +255,14 @@ export const TIPS = [
   'If your keep falls but a friend\'s still stands, you sleep on their couch and keep playing.',
   'Beaten units are fine. They went home for a snack.',
   'The bottom of your window always says what your buttons do right now.',
-  'Towers shoot anyone who comes near. Build them where the roads come in.',
+  'Towers guard home. War parties win the war.',
   'Help your teammate. Two parties on one road is a parade.',
-  `After ${roundsInAGame} rounds, the side whose keeps have the most health left wins.`,
+  `After ${RULES.rounds} rounds, the side whose keeps have the most health left wins.`,
   'Money in your pocket does nothing. Spend it. The band is watching.',
   'Your cards are in the lower left. [LB] and [RB], or [Q] and [E], step through them.',
   'The little map is top right. Point at it and press [RT], or click it, to jump there.',
   'Up to four people can play at once. Bring snacks for all of them.',
-  'Peeking at the other half of the screen is allowed. Everyone does it.',
+  'Peeking at someone else\'s window is allowed. Everyone does it.',
 ];
 
 // A tip for a whole number n. The same n gives the same tip.
@@ -276,7 +277,7 @@ export function tip(n = 0) {
 export const CONTROLS = [
   { id: 'move', buttons: ['move'], pad: 'Left stick', kbm: 'W A S D', does: 'Slide your window around the map.' },
   { id: 'aim', buttons: ['aim'], pad: 'Right stick', kbm: 'Mouse', does: 'Move your cursor.' },
-  { id: 'rt', buttons: ['rt'], pad: 'RT', kbm: 'Click, or Enter', does: 'Pick a card, build on a spot, or send everyone to the cursor.' },
+  { id: 'rt', buttons: ['rt'], pad: 'RT', kbm: 'Click, or Enter', does: 'Pick a card, build on a spot, or send your parties to the cursor.' },
   { id: 'lt', buttons: ['lt'], pad: 'LT', kbm: 'Right click, or Backspace', does: 'Put it back. Never mind.' },
   { id: 'cards', buttons: ['lb', 'rb', 'left', 'right'], pad: 'LB and RB, or D-pad left and right', kbm: 'Q and E, or Left and Right', does: 'Step through your cards.' },
   { id: 'parties', buttons: ['b', 'y', 'x'], pad: 'B, Y, and X', kbm: '1, 2, and 3', does: 'Your three war parties. Press once to pick a road. Press again to march.' },
@@ -338,6 +339,8 @@ export const LOBBY = {
   watch: 'Watch the bots',
   watchKeys: '[Y] or [2]',
   watchHint: 'Nobody is sitting down. The bots can play by themselves while you watch.',
+  // With nobody sitting down, easy bots play at normal (watchedAt in src/ui/lobby.js). asked and played are level names.
+  watchLevel: (asked, played) => `${asked} bots are too polite to finish a game on their own. The bots you watch play at ${played}.`,
   waiting: (n) => (n === 1 ? 'Waiting for 1 player to press ready.' : `Waiting for ${n} players to press ready.`),
   counting: (n) => `Starting in ${n}`,
   countQuip: 'Tune your catapults.',

@@ -2,9 +2,12 @@
 // what the menus really do.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as W from '../src/words.js';
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
-import { FACTION_ORDER } from '../src/sim/config.js';
+import { FACTION_ORDER, FACTIONS, RULES, UPGRADES, UPGRADE_ORDER, DIFFICULTY, DIFFICULTY_ORDER, PARTIES } from '../src/sim/config.js';
+import { createGame } from '../src/sim/game.js';
+import { TINY } from './helpers/tinymap.mjs';
 
 const {
   refusal, bark, toast, floater, listOf, tip, TIPS, CONTROLS, LOBBY, PAUSE, ENDINGS, AWARDS, TURNED_UP,
@@ -25,7 +28,7 @@ function made() {
   const out = [];
   const say = (where, s) => out.push([where, s]);
   for (const k of Object.keys(REFUSALS)) for (const f of FACTION_ORDER) say(`refusal ${k}`, refusal(k, { faction: f, party: 1, key: 'archer' }));
-  for (const k of Object.keys(TOASTS)) say(`toast ${k}`, toast(k, { zone: 'the Hay Bales', name: 'Mine', amount: 12, faction: 'men', round: 2, rounds: 10, device: 'Gamepad 2', color: 'Blue' }));
+  for (const k of Object.keys(TOASTS)) say(`toast ${k}`, toast(k, { zone: 'the Hay Bales', name: 'Mine', amount: 12, faction: 'men', round: 2, rounds: RULES.rounds, device: 'Gamepad 2', color: 'Blue' }));
   for (const k of Object.keys(TOASTS)) say(`toast ${k} (empty)`, toast(k, {}));
   for (const k of Object.keys(BARKS)) for (const f of FACTION_ORDER) for (let n = 0; n < 1; n += 0.05) say(`bark ${k} ${f}`, bark(k, f, n));
   for (const k of Object.keys(FLOATERS)) say(`floater ${k}`, floater(k, 0.5));
@@ -35,6 +38,7 @@ function made() {
   say('LOBBY.counting', LOBBY.counting(3));
   say('LOBBY.taken', LOBBY.taken('Gamepad 1'));
   say('LOBBY.wandered', LOBBY.wandered('Gamepad 1'));
+  say('LOBBY.watchLevel', LOBBY.watchLevel('Easy', 'Normal'));
   say('PAUSE.who pad', PAUSE.who('Gamepad 1', 'pad'));
   say('PAUSE.who kbm', PAUSE.who('Keyboard and mouse', 'kbm'));
   say('PAUSE.lost', PAUSE.lost('Gamepad 2', 'pad'));
@@ -43,8 +47,8 @@ function made() {
   say('PAUSE.alsoWaiting 2', PAUSE.alsoWaiting('Red and Gold', 2));
   say('ENDINGS.named', ENDINGS.named('Blue and Red', 2));
   say('ENDINGS.watched', ENDINGS.watched('Purple', 1));
-  say('ENDINGS.how.time', ENDINGS.how.time(10));
-  say('ENDINGS.how.even', ENDINGS.how.even(10));
+  say('ENDINGS.how.time', ENDINGS.how.time(RULES.rounds));
+  say('ENDINGS.how.even', ENDINGS.how.even(RULES.rounds));
   say('ENDINGS.took', ENDINGS.took(1));
   say('ENDINGS.took rounds', ENDINGS.took(12, 7));
   for (let n = 0; n < TIPS.length; n++) say(`tip ${n}`, tip(n));
@@ -190,4 +194,337 @@ test('prizes have one name each, and the ending says whose keeps stand', () => {
     assert.doesNotMatch(a.name, /\bHost\b/);
   }
   assert.doesNotMatch(ENDINGS.how.conquest, /Every other keep/);
+});
+
+// ------------------------------------------------------------------------------------------------
+// The words in config.js: every card, every tip line about the rules, and every level. Numbers
+// there are typed by hand, so these read each number a line says and check it against the field
+// it quotes. When a number changes and its words do not, they fail, and name the card.
+// ------------------------------------------------------------------------------------------------
+
+// Every line a player can read in config.js, with where it lives.
+function factionLines(id) {
+  const f = FACTIONS[id];
+  const out = [[`${f.name} blurb`, f.blurb]];
+  for (const part of ['static', 'action']) {
+    const s = f[part];
+    out.push([`${f.name} ${s.name} (${part})`, s.desc], [`${f.name} ${s.upgrade.name} (${part} card)`, s.upgrade.desc], [`${f.name} ${s.upgrade.name} (${part} card flavor)`, s.upgrade.flavor]);
+  }
+  for (const [key, u] of Object.entries(f.units)) {
+    out.push([`${f.name} ${u.name} (${key})`, u.desc]);
+    if (u.flavor) out.push([`${f.name} ${u.name} (${key} flavor)`, u.flavor]);
+  }
+  for (const [kind, b] of Object.entries(f.buildings)) {
+    out.push([`${f.name} ${b.name} (${kind})`, b.desc]);
+    if (b.flavor) out.push([`${f.name} ${b.name} (${kind} flavor)`, b.flavor]);
+  }
+  return out;
+}
+function configLines() {
+  const out = FACTION_ORDER.flatMap(factionLines);
+  for (const id of UPGRADE_ORDER) {
+    const u = UPGRADES[id];
+    if (u.desc) out.push([`${u.name} (${id})`, u.desc], [`${u.name} (${id} flavor)`, u.flavor]);
+  }
+  for (const id of DIFFICULTY_ORDER) out.push([`${DIFFICULTY[id].name} (difficulty)`, DIFFICULTY[id].desc]);
+  return out;
+}
+
+// The numbers a line says, in order: digits ('20%', '4.5', '7'), counting words ('three'), and
+// rough shares ('half', 'a third', 'twice'). 'One' is left out: it is mostly 'each one'.
+const COUNTS = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+const SHARES = { half: 0.5, 'a third': 1 / 3, 'a quarter': 0.25, twice: 2, double: 2 };
+const NUMBER = new RegExp(`(\\d+(?:\\.\\d+)?)(%?)|\\b(${[...Object.keys(SHARES), ...Object.keys(COUNTS)].join('|')})\\b`, 'gi');
+function saidIn(line) {
+  return [...line.matchAll(NUMBER)].map((m) => {
+    if (m[1] !== undefined) {
+      const places = (m[1].split('.')[1] || '').length;
+      return m[2] ? { text: m[0], value: Number(m[1]) / 100, places: places + 2 } : { text: m[0], value: Number(m[1]), places };
+    }
+    const w = m[3].toLowerCase();
+    return w in COUNTS ? { text: m[0], value: COUNTS[w], places: 0 } : { text: m[0], value: SHARES[w], rough: true };
+  });
+}
+
+// A number is said fairly when the truth, rounded the way the line rounds it, is what it says
+// ('7 seconds' for 7.2, '36%' for 0.364). 'Half', 'a third', and 'twice' may be a tenth off.
+const roundTo = (n, places) => Math.round(n * 10 ** places) / 10 ** places;
+function fair(said, truth) {
+  if (!Number.isFinite(truth)) return false;
+  if (said.rough) return Math.abs(truth - said.value) <= said.value * 0.1;
+  return Math.abs(roundTo(truth, said.places) - said.value) < 1e-9;
+}
+const shown = (n) => String(roundTo(n, 3));
+
+// A claim: a line, the numbers it should say in order ([truth or [truths], 'the field']), any
+// numbers that only count things in the picture, and promises in words ([true or false, 'what']).
+function checkClaim(problems, { where, line, says = [], picture = [], holds = [] }) {
+  if (typeof line !== 'string' || !line) { problems.push(`${where} has no words`); return; }
+  const said = saidIn(line).filter((n) => !picture.includes(n.text.toLowerCase()));
+  if (said.length !== says.length) {
+    const has = said.map((n) => `'${n.text}'`).join(', ') || 'no number';
+    const wants = says.map(([, what]) => what).join(', ') || 'none';
+    problems.push(`${where} says ${has}, but the test expects these, in order: ${wants}. "${line}"`);
+    return;
+  }
+  says.forEach(([truth, what], i) => {
+    for (const t of [].concat(truth)) {
+      if (!fair(said[i], t)) problems.push(`${where} says '${said[i].text}' for ${what}, but the rules make it ${shown(t)}. "${line}"`);
+    }
+  });
+  for (const [ok, what] of holds) if (!ok) problems.push(`${where} promises ${what}, and the rules do not. "${line}"`);
+}
+function noProblems(problems) {
+  assert.equal(problems.length, 0, `\n  ${problems.join('\n  ')}`);
+}
+
+// A player's numbers on the first second of a game: what their faction's always-on knack
+// already does to their barracks and mines (Drill Sergeant and Deep Veins).
+function startMods(faction) {
+  const g = createGame({ map: TINY, seed: 1, players: [{ kind: 'human', faction }, { kind: 'bot', faction: 'men' }] });
+  return g.players[0].mods;
+}
+
+// What each always-on knack and each action says, by id. A new one needs a line here.
+const STATIC_SAYS = {
+  keen: (s) => ({ desc: [[s.range, 'range']], up: [[s.strongRange, 'strongRange']] }),
+  veins: (s) => ({ desc: [[s.mine, 'mine']], up: [[s.strongMine, 'strongMine']] }),
+  drill: (s) => ({ desc: [[s.train, 'train'], [s.discount, 'discount']], up: [[s.strongTrain, 'strongTrain'], [s.strongDiscount, 'strongDiscount']] }),
+  horde: (s) => ({ desc: [[s.discount, 'discount'], [s.room, 'room']], up: [[s.strongDiscount, 'strongDiscount'], [s.strongRoom, 'strongRoom']] }),
+  regrow: (s) => ({ desc: [[s.calm, 'calm'], [s.rate, 'rate']], up: [[s.calm, 'calm'], [s.strongRate, 'strongRate']] }),
+  unstable: (s) => ({ desc: [], up: [], upHolds: [[s.strongDmg > s.dmg && s.strongRadius > s.radius, 'harder and wider bursts']] }),
+};
+const ACTION_SAYS = {
+  storm: (a) => ({ desc: [[a.duration, 'duration']], up: [[a.strongDuration, 'strongDuration']] }),
+  quake: (a) => ({
+    desc: [[a.stun, 'stun']], holds: [[a.buildingDmg > 0, 'harm to buildings']],
+    up: [[a.strongStun, 'strongStun']], upHolds: [[a.strongBuildingDmg > a.buildingDmg * 1.25, 'much more harm to buildings']],
+  }),
+  call: (a) => ({
+    desc: [[a.count, 'count'], [a.life, 'life']],
+    up: [[a.strongCount, 'strongCount'], [a.count, 'count']],
+    upFlavor: [[a.strongCount - a.count, 'strongCount less count']],
+  }),
+  frenzy: (a) => ({
+    desc: [[a.duration, 'duration']], up: [[a.strongDuration, 'strongDuration']],
+    holds: [[a.friends === true, 'friends\' units too'], [RULES.status.hasteMove > 1 && RULES.status.hasteAttack > 1, 'walking and attacking faster']],
+  }),
+  tangle: (a) => ({ desc: [[a.duration, 'duration']], up: [[a.strongDuration, 'strongDuration']], holds: [[a.squeeze > 0, 'a squeeze']] }),
+  meteor: (a) => ({ desc: [], up: [[a.strongRadius / a.radius - 1, 'strongRadius over radius']] }),
+};
+
+test('every always-on knack and action, and its card, says the numbers the rules use', () => {
+  const problems = [];
+  for (const id of FACTION_ORDER) {
+    const f = FACTIONS[id];
+    for (const [part, table] of [['static', STATIC_SAYS], ['action', ACTION_SAYS]]) {
+      const s = f[part];
+      if (!table[s.id]) { problems.push(`${f.name} ${s.name} (${part} ${s.id}) has no line in the test's ${part} table`); continue; }
+      const c = table[s.id](s);
+      checkClaim(problems, { where: `${f.name} ${s.name}`, line: s.desc, says: c.desc, holds: c.holds });
+      checkClaim(problems, { where: `${f.name} ${s.upgrade.name} card`, line: s.upgrade.desc, says: c.up, holds: c.upHolds });
+      if (c.upFlavor) checkClaim(problems, { where: `${f.name} ${s.upgrade.name} card's flavor`, line: s.upgrade.flavor, says: c.upFlavor });
+    }
+  }
+  noProblems(problems);
+});
+
+// What special units say, by key. Any unit not here may say no numbers at all.
+const UNIT_SAYS = {
+  bladedancer: (u) => [[u.traits.dodge, 'traits.dodge']],
+  shieldbeard: (u) => [[[u.traits.resist.shot, u.traits.resist.siege, u.traits.resist.magic], 'traits.resist, shot, siege, and magic']],
+  berserker: (u) => [[u.traits.berserk.maxRate, 'traits.berserk.maxRate']],
+  goblinstack: (u) => [[u.traits.coat.count, 'traits.coat.count']],
+  frostling: (u) => [[u.traits.chill, 'traits.chill']],
+  stormcaller: (u) => [[u.traits.chain.jumps, 'traits.chain.jumps']],
+};
+// Numbers that count what is in the picture, not anything the rules do.
+const PICTURE = {
+  'orcs ram': ['four'],             // Big Log: four goblins carry it
+  'woodland catapult': ['two'],     // Beaver Flinger: two beavers work it
+};
+
+// Words on a unit that promise something its traits must do.
+const UNIT_PROMISES = [
+  [/only (hits|butts|head-butts) buildings/i, (u) => u.traits.buildingsOnly === true, 'it hits only buildings'],
+  [/mostly at buildings/i, (u) => u.traits.prefersBuildings === true, 'it picks buildings first'],
+  [/hard on archers and siege/i, (u) => u.traits.bonus && u.traits.bonus.archer > 1 && u.traits.bonus.siege > 1, 'extra harm to archers and siege'],
+  [/bad news for riders/i, (u) => u.traits.bonus && u.traits.bonus.mounted > 1, 'extra harm to riders'],
+  [/everything near what/i, (u) => u.traits.splash > 0, 'a splash'],
+  [/does not fight/i, (u) => u.dmg === 0, 'no harm'],
+  [/dodges/i, (u) => u.traits.dodge > 0, 'a dodge'],
+  [/goes boom/i, (u) => !!u.traits.keg, 'a keg'],
+  [/attack faster/i, (u) => !!u.traits.cheerAura, 'a song that hurries friends'],
+];
+
+test('every unit card says the numbers its traits use, and does what its words promise', () => {
+  const problems = [];
+  for (const id of FACTION_ORDER) {
+    const f = FACTIONS[id];
+    for (const [key, u] of Object.entries(f.units)) {
+      const where = `${f.name} ${u.name} (${key})`;
+      const holds = UNIT_PROMISES.filter(([re]) => re.test(u.desc)).map(([, ok, what]) => [ok(u), what]);
+      // A ram that hits only buildings says so, or a child sends it at an army.
+      if (u.traits.buildingsOnly) holds.push([/\bonly\b/i.test(u.desc), 'to say it hits only buildings']);
+      checkClaim(problems, { where, line: u.desc, says: UNIT_SAYS[key] ? UNIT_SAYS[key](u) : [], picture: PICTURE[`${id} ${key}`], holds });
+    }
+  }
+  noProblems(problems);
+});
+
+test('every building card says the numbers the rules use, from the first second of a game', () => {
+  const problems = [];
+  for (const id of FACTION_ORDER) {
+    const f = FACTIONS[id];
+    const mods = startMods(id);
+    const b = f.buildings;
+    const say = (kind, says, holds = []) => checkClaim(problems, { where: `${f.name} ${b[kind].name} (${kind})`, line: b[kind].desc, says, holds });
+    // Drill Sergeant trains faster from the first second, so the Men's Barracks says so.
+    say('barracks', [[b.barracks.train.every / mods.trainSpeed, 'train.every, at the faction\'s own training speed']]);
+    // Deep Veins digs more from the first second, so the Dwarves' Deep Dig says so.
+    say('mine', [[b.mine.income * mods.mine, 'income, at the faction\'s own digging speed']]);
+    say('tower', []);
+    say('keep', []);
+    const t = b.special.traits, s = b.special.shoots;
+    const says = [], holds = [];
+    if (t.healAura) says.push([t.healAura.rate, 'healAura.rate']);
+    if (t.income) says.push([t.income, 'income'], [t.discount, 'discount']);
+    if (t.drums) says.push([[t.drums.speed, t.drums.rate], 'drums.speed and drums.rate']);
+    if (t.chain) says.push([t.chain.jumps, 'chain.jumps']);
+    if (t.bees) holds.push([t.bees.dps > 0 && t.bees.slow > 0, 'stings that slow']);
+    if (/cannot hit what is close/.test(b.special.desc)) holds.push([s && s.minRange > 0, 'a blind spot up close']);
+    if (/wide hits/.test(b.special.desc)) holds.push([s && s.splash > 0, 'a splash']);
+    say('special', says, holds);
+  }
+  noProblems(problems);
+});
+
+// What each boost card says, by id. A new boost needs a line here.
+const BOOST_SAYS = {
+  b_blades: (u) => [[u.amount, 'amount']],
+  b_armor: (u) => [[u.amount, 'amount']],
+  b_boots: (u) => [[u.amount, 'amount']],
+  b_income: (u) => [[u.amount, 'amount']],
+  b_mines: (u) => [[u.amount, 'amount']],
+  b_towers: (u) => [[u.amount, 'amount']],
+  b_bricks: (u) => [[u.amount, 'amount']],
+  b_bunks: (u) => [[u.amount, 'amount'], [u.room, 'room']],
+  b_muster: (u) => [[u.room, 'room']],
+  b_quick: (u) => [[u.amount, 'amount']],
+  b_loot: (u) => [[u.amount, 'amount']],
+  b_bulk: (u) => [[u.amount, 'amount']],
+};
+
+test('every boost card says the numbers the rules use', () => {
+  const problems = [];
+  for (const id of UPGRADE_ORDER) {
+    const u = UPGRADES[id];
+    if (u.kind !== 'boost' || u.from) continue;   // unlocks and knack cards take their words from the faction
+    if (!BOOST_SAYS[id]) { problems.push(`${u.name} (${id}) has no line in the test's boost table`); continue; }
+    checkClaim(problems, { where: `${u.name} (${id})`, line: u.desc, says: BOOST_SAYS[id](u) });
+  }
+  noProblems(problems);
+});
+
+// Words on a bot level that promise something its numbers must do, wherever it plays: alone with
+// people, or on the couch.
+const LEVEL_PROMISES = [
+  [/thinks slowly/, (d) => d.think > DIFFICULTY.normal.think, 'slower thinking than normal'],
+  [/thinks fast/, (d) => d.think < DIFFICULTY.normal.think, 'faster thinking than normal'],
+  [/earns less/, (d) => d.income < 1 && !d.keepUp && !(d.couch && d.couch.income >= 1), 'less money than a person, and no keeping up'],
+  [/small parties/, (d) => d.partySize < DIFFICULTY.normal.partySize && d.plays.push === false, 'smaller parties than normal, and no big waves'],
+  [/slow to attack/, (d) => [d.plays, d.couch && d.couch.plays].every((p) => !p || !(p.firstWave < DIFFICULTY.normal.plays.firstWave)), 'a first wave no sooner than normal\'s, even on the couch'],
+  [/builds towers/, (d) => d.plays.towers > 0, 'towers at home'],
+  [/helps its friends/, (d) => (d.plays.help ?? 1) > 0, 'help for a friend'],
+  [/misses very little/, (d) => d.defend > DIFFICULTY.normal.defend && d.actionUse > DIFFICULTY.normal.actionUse, 'sharper eyes than normal'],
+  [/door open/, (d) => d.plays.hold === 0 && !(d.couch && d.couch.plays && d.couch.plays.hold > 0), 'nobody at its gate, even on the couch'],
+];
+
+test('each bot level says who it is for, and does what its words promise', () => {
+  const problems = [];
+  for (const id of DIFFICULTY_ORDER) {
+    const d = DIFFICULTY[id];
+    const holds = LEVEL_PROMISES.filter(([re]) => re.test(d.desc)).map(([, ok, what]) => [ok(d), what]);
+    checkClaim(problems, { where: `${d.name} (difficulty)`, line: d.desc, holds });
+    if (!/^For /.test(d.desc)) problems.push(`${d.name} does not start by saying who it is for: "${d.desc}"`);
+  }
+  noProblems(problems);
+  // Who each is for, so a child knows which to pick.
+  assert.match(DIFFICULTY.easy.desc, /child/);
+  assert.match(DIFFICULTY.normal.desc, /grown-up's first game/);
+  assert.match(DIFFICULTY.hard.desc, /played before/);
+});
+
+test('the tips quote the rules, not numbers typed by hand', () => {
+  const fromRules = new Set([RULES.rounds, RULES.barracks.every, RULES.costStep.barracks, RULES.captureTime]);
+  for (const t of TIPS) {
+    for (const m of t.replace(/\[[^\]]*\]/g, '').matchAll(/\d+(?:\.\d+)?/g)) {
+      assert.ok(fromRules.has(Number(m[0])), `a tip says ${m[0]}, which is not a number from RULES: ${t}`);
+    }
+  }
+  assert.ok(TIPS.some((t) => t.includes(`After ${RULES.rounds} rounds`)), 'a tip says how many rounds there are');
+  assert.ok(TIPS.some((t) => t.includes(`every ${RULES.barracks.every} seconds`) && t.includes(`${RULES.costStep.barracks} more than the last`)), 'a tip says what a barracks does, and what the next one costs');
+  assert.ok(TIPS.some((t) => t.includes(`for ${RULES.captureTime} seconds`)), 'a tip says how long it takes to take a zone');
+  // 'Three roads make three headaches': one road for each war party.
+  assert.equal(COUNTS.three, PARTIES.length, 'the three-roads tip counts the war parties');
+  // A child who builds only towers wins one game in ten against easy. No tip may send them there.
+  assert.ok(TIPS.every((t) => !/build (them|towers) where the roads/i.test(t)), 'a tip steers children to towers');
+  assert.ok(TIPS.some((t) => /Towers guard/.test(t) && /War parties win/.test(t)), 'a tip says towers guard and war parties win');
+});
+
+test('the words say four people at most, as the title page does', () => {
+  const src = readFileSync(new URL('../src/ui/lobby.js', import.meta.url), 'utf8');
+  const found = /const MAX_HUMANS = (\d+);/.exec(src);
+  assert.ok(found, 'src/ui/lobby.js no longer says const MAX_HUMANS = N; this test reads it there');
+  const word = Object.keys(COUNTS).find((w) => COUNTS[w] === Number(found[1]));
+  assert.match(LOBBY.tooMany, new RegExp(`^${word}\\b`, 'i'));
+  assert.ok(TIPS.some((t) => t.startsWith(`Up to ${word} people`)), 'a tip says how many people can play');
+});
+
+test("a faction's words name only its own units, and the shared cards name nobody's", () => {
+  const all = new Set(['Archer', 'Conscript', 'Cavalry']);   // the common keys, as words
+  for (const id of FACTION_ORDER) for (const u of Object.values(FACTIONS[id].units)) all.add(u.name);
+  const names = (line, list) => list.filter((n) => new RegExp(`\\b${n}s?\\b`).test(line));
+  const problems = [];
+  for (const id of FACTION_ORDER) {
+    const own = Object.values(FACTIONS[id].units).map((u) => u.name).sort((a, b) => b.length - a.length);
+    const foreign = [...all].filter((n) => !own.includes(n));
+    for (const [where, line] of factionLines(id)) {
+      let rest = line;
+      for (const n of own) rest = rest.split(n).join('');   // 'Root Ram' is not the woodland 'Ram'
+      for (const n of names(rest, foreign)) problems.push(`${where} names ${n}, which is not one of the ${FACTIONS[id].name}' units. "${line}"`);
+    }
+  }
+  for (const id of UPGRADE_ORDER) {
+    const u = UPGRADES[id];
+    if (!u.desc) continue;
+    for (const n of names(`${u.desc} ${u.flavor}`, [...all])) problems.push(`${u.name} (${id}) is on every faction's cards, but names ${n}.`);
+  }
+  noProblems(problems);
+});
+
+// American words, and nothing grim. Nobody dies in this game: they go home for a snack.
+const BRITISH = /\b(colour|favour|armour|honour|defence|behaviour|centre|metre|mum|jumpers?|plasters?|sweets|trousers|biscuits?|lorry|rubbish|fortnight|oi|oven gloves|all round|off bang|gone to ground|tastes of)\b/i;
+const GRIM = /\b(dead|death|die|dies|died|dying|kill|kills|killed|killing|blood|bloody|bleed|skulls?|corpses?|graves?|murder|bones|gore|slain|slay)\b/i;
+
+test('every word a player reads is American, and kind', () => {
+  const lines = [...configLines(), ...ALL.filter(([where]) => !/\.(id|get)$/.test(where))];
+  const problems = [];
+  for (const [where, line] of lines) {
+    const b = BRITISH.exec(line);
+    if (b) problems.push(`${where} says '${b[0]}', which an American child may not know: "${line}"`);
+    const g = GRIM.exec(line);
+    if (g) problems.push(`${where} says '${g[0]}'. Nobody dies in this game: "${line}"`);
+  }
+  noProblems(problems);
+});
+
+test('every card line in config.js keeps the copy style', () => {
+  const problems = [];
+  for (const [where, line] of configLines()) {
+    if (!/[.?]$/.test(line)) problems.push(`${where} does not end in a period: "${line}"`);
+    if (/!/.test(line)) problems.push(`${where} shouts: "${line}"`);
+    if (/\p{Extended_Pictographic}/u.test(line)) problems.push(`${where} has an emoji: "${line}"`);
+  }
+  noProblems(problems);
 });

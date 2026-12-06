@@ -25,6 +25,8 @@
 //   &humans=N          sit N devices down at once: the keyboard, then fake gamepads. For the ending,
 //                      the first N seats are people.
 //   &pads=N            plug in N fake gamepads (humans - 1 by default)
+//   &style=ps          what the fake gamepads are: xbox (the default), ps, or switch. The menus
+//                      name each pad's buttons its own way. A list sets them one by one: ps,switch
 //   &ready=1           and press ready for them
 //   &device=pad0       who pressed pause (kbm)
 //   &watching=1        the pause card of a game with nobody playing ("Stop watching")
@@ -60,7 +62,11 @@ const print = (line) => { out.textContent = `${line}\n${out.textContent}`.slice(
 const PAD = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, back: 8, start: 9, l3: 10, r3: 11, up: 12, down: 13, left: 14, right: 15 };
 const pads = [];
 const padCount = Number(q.get('pads') ?? (screen === 'ending' ? 0 : Math.max(0, humans - 1)));
-const makePad = (i) => ({ connected: true, index: i, id: `fake ${i}`, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) });
+// The ids real pads give, so src/input.js can tell what they are.
+const PAD_IDS = { xbox: 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)', ps: 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)', switch: 'Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)' };
+const styles = (q.get('style') || 'xbox').split(',').map((s) => s.trim());
+const padId = (i) => PAD_IDS[styles[Math.min(i, styles.length - 1)]] || `fake ${i}`;
+const makePad = (i) => ({ connected: true, index: i, id: padId(i), mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) });
 for (let i = 0; i < padCount; i++) pads.push(makePad(i));
 if (padCount > 0) navigator.getGamepads = () => pads;
 const frame = () => new Promise((ok) => requestAnimationFrame(() => ok()));

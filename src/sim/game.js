@@ -52,6 +52,9 @@ const OK = Object.freeze({ ok: true });
 const no = (reason) => ({ ok: false, reason });
 const COMMANDS = new Set(['build', 'recruit', 'march', 'order', 'assign', 'action', 'pick']);
 const isParty = (n) => n === 0 || n === 1 || n === 2;
+// How high a building's shots start, in world units over its foot: where its lookout is in the
+// pictures (src/gfx/art). For the pictures only; a shot's flight and hit take no notice.
+const SHOT_FROM = { keep: 160, tower: 115 };
 const finite = (n) => typeof n === 'number' && Number.isFinite(n);
 
 export function createGame({ map, seed = 1, difficulty = 'normal', players: seats, options = {} } = {}) {
@@ -217,17 +220,21 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
   }
 
   // Points a barracks' troops at an enemy keep, and turns any troops already out that way too.
-  function routeBarracks(b, targetId) {
+  // Without a route they take the shortest way to that keep's gate. With one (from routesFor, so
+  // its target is the keep's owner) they go by road to the nearest bit of it and then along it,
+  // the way a party out on the map joins the road it is sent down.
+  function routeBarracks(b, targetId, route = null) {
     const tp = game.players[targetId];
     const keep = standing(tp.keep);
     if (!keep) return false;
     const gate = gateOf(keep);
-    b.assign = { mode: 'route', target: targetId };
-    b.path = game.nav.path(b, gate).points;
+    const way = (from) => (route ? game.nav.joinRoute(route, from) : game.nav.path(from, gate)).points;
+    b.assign = route ? { mode: 'route', target: targetId, route: route.id } : { mode: 'route', target: targetId };
+    b.path = way(b);
     for (const u of game.units) {
       if (u.dead || u.source !== b.id || u.party !== null) continue;
       clearTarget(u);
-      sendAlong(game, u, game.nav.path(u, gate).points, { goal: keep, job: 'march' });
+      sendAlong(game, u, way(u), { goal: keep, job: 'march' });
     }
     return true;
   }
@@ -328,7 +335,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     const sp = s.splash || 0;
     launch(game, {
       kind: s.projectile, from: b, owner: b.owner, team: b.team, x: b.x, y: b.y,
-      z0: b.kind === 'keep' ? 90 : 60, target: t, dmg: s.dmg * (b.kind === 'keep' ? keepDmgOf(p) : 1), splash: sp, homing: !sp,
+      z0: SHOT_FROM[b.kind] ?? 60, target: t, dmg: s.dmg * (b.kind === 'keep' ? keepDmgOf(p) : 1), splash: sp, homing: !sp,
       via: sp ? 'siege' : s.projectile === 'spark' ? 'magic' : 'shot', boom: sp ? 'cannon' : null,
     });
     emit(game, 'attack', { building: b.id, owner: b.owner, kind: s.projectile, x: b.x, y: b.y });
@@ -386,12 +393,12 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
   // A game with people in it, friend or foe. A bot level may play differently in a game of bots
   // alone (DIFFICULTY[level].bots.plays): a Watch game, and the balance tool's bot-against-bot probes.
   game.withPeople = () => game.players.some((q) => q.kind === 'human');
-  // A seat with people against it. A bot level earns its own share only then; with nobody but bots
-  // against it (a Watch game, or a person's bot friend) it earns what it earns against bots
-  // (DIFFICULTY[level].bots.income).
+  // A seat with people against it who are still in the game. A bot level earns its own share only
+  // then; with nobody but bots against it (a Watch game, a person's bot friend, or once the people
+  // against it are out) it earns what it earns against bots (DIFFICULTY[level].bots.income).
   game.facesPeople = (id) => {
     const p = game.players[id];
-    return !!p && game.players.some((q) => q.kind === 'human' && q.team !== p.team);
+    return !!p && game.players.some((q) => q.alive && q.kind === 'human' && q.team !== p.team);
   };
 
   function stepPlayers(dt) {
@@ -581,7 +588,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     }
     // Barracks that sent their troops at this keep pick the next one now. Waiting for the next
     // troop would leave their route pointing at rubble, and a barracks with a full house never
-    // trains one.
+    // trains one. One sent down a road to this keep takes the shortest way to the next one.
     for (const b of game.buildings) {
       if (b.dead || b.kind !== 'barracks' || !b.assign || b.assign.mode !== 'route' || b.assign.target !== owner.id) continue;
       const next = nearestEnemy(game.players[b.owner], b.x, b.y);
@@ -1052,6 +1059,15 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     const b = game.byId.get(cmd.building);
     if (!b || b.dead || b.kind !== 'barracks' || b.owner !== p.id) return no('bad');
     if (cmd.mode === 'route') {
+      // A road, by its id in routesFor: its troops go down that road to the keep at its end.
+      if (cmd.route !== undefined && cmd.route !== null) {
+        const route = typeof cmd.route === 'string' ? game.routesFor(p.id).find((r) => r.id === cmd.route) : null;
+        if (!route) return no('bad');
+        if (cmd.target !== undefined && cmd.target !== null && cmd.target !== route.target) return no('bad');
+        if (!routeBarracks(b, route.target, route)) return no('bad');
+        return OK;
+      }
+      // A keep: its troops take the shortest way there.
       const tp = Number.isInteger(cmd.target) ? game.players[cmd.target] : null;
       if (!tp || tp.team === p.team || !tp.alive || tp.keep === null) return no('bad');
       if (!routeBarracks(b, tp.id)) return no('bad');

@@ -37,7 +37,8 @@
 //   pointing    true once this device has a mouse that has moved, so the HUD draws its cursor
 //               between rounds (a gamepad or a keyboard alone pick cards with left and right)
 //   clear       null, or { x, y, w, h }: the band of the window the HUD leaves for the world
-//               (hud.layout().clear), so the renderer can keep its signs inside it
+//               (hud.layout().clear), less the news column under the money while news shows
+//               there, so the renderer can keep its signs and arrows inside it and clear of both
 //   marchedAt, jumpedAt, exiledAt   view.time of the last march, R3 jump, and move to a couch
 // Flags, alerts, and toasts carry t, their age in seconds. It counts up, and they are dropped when old.
 // Toasts also carry kind: 'news' (a column under the money) or 'no' (a refusal, shown in the hint
@@ -84,12 +85,17 @@ export const UI_WORDS = {
   noHome: 'You have no keep to go home to.',
   emptyParty: (p, btn) => `Party ${p} has nobody in it. Pick a unit card, then press ${btn}.`,
   unitCard: (btns) => `Press ${btns} to add it to a party.`,
-  stopped: (names, all) => `${names.length > 1 ? 'Parties' : 'Party'} ${listOf(names)} stopped marching. ${all ? 'Everyone is' : 'They are'} coming here.`,
+  // Barracks troops do not answer orders, so "all" is all of the parties, and says so.
+  stopped: (names, all) => `${names.length > 1 ? 'Parties' : 'Party'} ${listOf(names)} stopped marching. ${all ? 'All your parties are' : 'They are'} coming here.`,
   caught: (name) => `${name} caught nobody. Aim it at the other side.`,
   barracksAt: (name, who) => `Your ${name} sends its troops at ${who}.`,
-  barracksFeeds: (name, p) => `Your ${name} sends its troops to party ${p}.`,
-  barracksBuilt: (name, who, change) => `Your ${name} sends its troops at ${who}. ${change}`,
-  pointAndPress: (rt) => (rt ? `Point at it and press ${rt} to change that.` : 'Click it to change that.'),
+  barracksDown: (name, road, who) => `Your ${name} sends its troops down ${road}, to ${who}.`,
+  // B, Y, or X in a barracks' picker: its troops stay home in that party's reserve, and go when it marches.
+  barracksFeeds: (name, p) => `Troops from your ${name} now wait at home for party ${p}.`,
+  // How to change a barracks' road. rt is the button's word; the keyboard's is a click.
+  barracksChange: (name, rt) => (rt ? `Point at your ${name} and press ${rt} to pick its road.` : `Click your ${name} to pick its road.`),
+  // RT with every party empty, while barracks troops are out: they are not sent, and here is why.
+  troopsOwnRoad: (name) => `Troops from your ${name} follow their own road.`,
   waits: (name, btn) => `Your ${name} waits at home. Press ${btn} twice to send it along.`,
   couch: (who) => `Your parties now leave from ${who}'s keep. Money comes a bit slower.`,
   // The first-game coach: three short lessons, each once, until the first recruit and march.
@@ -103,8 +109,9 @@ export const UI_WORDS = {
 
 // What the hint line says, by meaning. Each is a short phrase that follows a button picture.
 export const HINT_WORDS = {
-  sendAll: 'Send everyone here',
-  callAll: 'Call everyone here',
+  // Parties only: barracks troops follow their barracks' road and do not answer.
+  sendAll: 'Send your parties here',
+  callAll: 'Call your parties here',
   sendParty: (p) => `Send party ${p} here`,
   pickParty: 'Pick a party',
   build: (name) => `Build ${aOrAn(name)} here`,
@@ -124,9 +131,9 @@ export const HINT_WORDS = {
   neverMind: 'Never mind',
   pickRoad: 'Pick a road',
   letGo: (p) => `Let go of party ${p}`,
-  changeWhere: 'Pick another keep',
-  sendThere: 'Send them there',
-  feed: 'Send its troops to a party',
+  // The barracks picker: RT, or a click anywhere, takes the road on its banner, wherever the cursor is.
+  sendThere: 'Take this road',
+  feed: 'Keep its troops home for a party',
   goSee: 'Go see',
   goHome: 'Go home',
   newHome: 'Go to your new home',
@@ -137,7 +144,7 @@ export const HINT_WORDS = {
   fire: (name) => `${name} here`,
   soon: (name) => `${name} soon`,
   look: 'Look there',
-  pointBarracks: (name) => `Point this ${name} at someone`,
+  pointBarracks: (name) => `Pick a road for this ${name}`,
   lookAround: 'Look around',
   cards: 'Look at the cards',
   take: 'Take this one',
@@ -148,12 +155,12 @@ const finite = (n, d = 0) => (typeof n === 'number' && Number.isFinite(n) ? n : 
 const kindOf = (device) => (typeof device === 'string' && device.startsWith('pad') ? 'pad' : 'kbm');
 const partyName = (i) => (PARTIES[i] ? PARTIES[i].name : '?');
 // What a party is called in this view's words. Parties are named after their buttons: B, Y, and X
-// on an Xbox pad (and on the keyboard, whose 1, 2, and 3 stand in for them). A PlayStation or
-// Switch pad has no B, Y, or X, or has them in other places, so there the party takes its own
-// button's name: 'party Circle', or on a Switch 'party A'.
+// on an Xbox pad. A PlayStation or Switch pad has no B, Y, or X, or has them in other places, so
+// there the party takes its own button's name: 'party Circle', or on a Switch 'party A'. The
+// keyboard's badges say 1, 2, and 3, so there it is 'party 1'.
 export function partyLabel(view, i) {
   const k = view ? glyphKind(view) : 'pad';
-  return k === 'ps' || k === 'switch' ? buttonWord(k, PARTY_BUTTONS[i]) : partyName(i);
+  return k === 'ps' || k === 'switch' || k === 'kbm' ? buttonWord(k, PARTY_BUTTONS[i]) : partyName(i);
 }
 // People are called by their color everywhere a child reads: 'Red', not 'Bot 3'.
 export const colorName = (game, id) => {
@@ -208,6 +215,33 @@ export function thingName(game, playerId, kind, key) {
   if (!f) return key || '';
   const thing = kind === 'building' ? f.buildings[key] : f.units[key];
   return thing ? thing.name : key || '';
+}
+
+// The road a barracks sends its troops down, out of the roads this player's parties march
+// (game.routesFor): the one it was given, or else the one to its keep that its way follows. A new
+// barracks takes the shortest way to the nearest keep, which is nearly always one of them. null
+// when it feeds a party, or when its way is none of them.
+const ON_ROAD = 60;   // world units: a point this near a road is on it
+export function barracksRoad(game, playerId, b) {
+  if (!b || !b.assign || b.assign.mode !== 'route') return null;
+  const routes = game.routesFor(playerId);
+  if (b.assign.route) {
+    const given = routes.find((r) => r.id === b.assign.route);
+    if (given) return given;
+  }
+  const pts = b.path;
+  if (!Array.isArray(pts) || pts.length < 2) return null;
+  let best = null, most = 0;
+  for (const r of routes) {
+    if (r.target !== b.assign.target || !r.points || r.points.length < 2) continue;
+    let on = 0, n = 0;
+    for (let i = 0; i < pts.length; i += 2) {
+      n++;
+      if (nearestOnPolyline(r.points, pts[i].x, pts[i].y, r.cum || undefined).dist <= ON_ROAD) on++;
+    }
+    if (n && on / n > most) { most = on / n; best = r; }
+  }
+  return most >= 0.85 ? best : null;
 }
 
 // A blank view. Everything the renderer and HUD read is here from the start.
@@ -289,6 +323,19 @@ function tidyInput(s) {
 
 const inRect = (r, x, y) => !!r && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 
+// The part of the window the HUD leaves for the world, for the renderer's signs: its clear band,
+// with the top moved down below the news column (layout.news) while news hangs there.
+function clearOf(layout) {
+  if (!layout || !layout.clear) return null;
+  const c = { ...layout.clear };
+  const n = layout.news;
+  if (n && Number.isFinite(n.y) && Number.isFinite(n.h)) {
+    const below = n.y + n.h + 4 * finite(layout.scale, 1);
+    if (below > c.y) { c.h = Math.max(1, c.y + c.h - below); c.y = below; }
+  }
+  return c;
+}
+
 // What part of the HUD is under a point in the window, from hud.layout().
 function hudUnder(layout, sx, sy, intermission) {
   if (!layout) return null;
@@ -333,7 +380,7 @@ function minimapWorld(game, mm, rect, sx, sy) {
 //                                       ('mine': our own building is there, likely just built)
 //   { kind: 'unitcard' }                a unit card is in hand and the cursor is on the map: B, Y,
 //                                       or X adds it to a party, so RT says so
-//   { kind: 'confirm' }                 the barracks picker is open: send its troops at the one shown
+//   { kind: 'confirm' }                 the barracks picker is open: send its troops down the road shown
 //   { kind: 'card', card }              the cursor is on a card: pick it up
 //   { kind: 'party', party }            the cursor is on a party badge: same as pressing its button
 //   { kind: 'aim' }                     the cursor is on the action button: pick the action up
@@ -420,7 +467,9 @@ export function hintFor(view, game) {
   };
   // Last on the line, and first to go when it is crowded.
   const lookAround = () => { if (view.away) add(['move'], HINT_WORDS.lookAround, 6); };
-  const action = (rank) => add(['a'], ready ? actName : HINT_WORDS.soon(actName), ready ? rank : rank + 2);
+  // An action with a ring lands at the cursor, so its words say "here": a child who reads only
+  // the name fires it at home.
+  const action = (rank) => add(['a'], ready ? (finite(p.action.radius) > 0 ? HINT_WORDS.fire(actName) : actName) : HINT_WORDS.soon(actName), ready ? rank : rank + 2);
 
   if (picker && picker.kind === 'party') {
     // An empty party has nothing to march, so the line does not offer it.
@@ -433,7 +482,7 @@ export function hintFor(view, game) {
   }
   if (picker && picker.kind === 'barracks') {
     add(['rt'], rt, 0);
-    if (picker.options.length > 1) add(['lb', 'rb'], HINT_WORDS.changeWhere, 1);
+    if (picker.options.length > 1) add(['lb', 'rb'], HINT_WORDS.changeRoad, 1);
     add(['b', 'y', 'x'], HINT_WORDS.feed, 2);
     add(['lt'], HINT_WORDS.neverMind, 3);
     return out;
@@ -768,19 +817,15 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     framePicker();
   }
 
+  // A barracks picks a road the same way a party does, out of the same roads (game.routesFor), so
+  // a child learns one picker. Each is drawn from the barracks itself, the way its troops will
+  // walk it: by road to the nearest bit of that road, then along it (as the rules send them).
   function barracksOptions(b) {
-    const out = [];
-    for (const target of game.targetsFor(view.player)) {
-      const q = game.players[target];
-      const keep = q && game.buildingById(q.keep);
-      if (!keep) continue;
-      const slot = game.map.slots[q.slot];
-      const gate = (slot && game.nav.nodes.get(slot.node)) || keep;
-      let points = [];
-      try { points = game.nav.path(b, gate).points; } catch { points = [{ x: b.x, y: b.y }, { x: gate.x, y: gate.y }]; }
-      out.push({ target, points });
-    }
-    return out;
+    return game.routesFor(view.player).map((r) => {
+      let points = r.points;
+      try { points = game.nav.joinRoute(r, b).points; } catch { /* the road from the gate will do */ }
+      return { id: r.id, name: r.name, target: r.target, route: r, points };
+    });
   }
 
   function openBarracksPicker(id) {
@@ -788,7 +833,10 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     if (!b || b.owner !== view.player || b.kind !== 'barracks') return false;
     const options = barracksOptions(b);
     if (!options.length) { refuse(UI_WORDS.noRoads); return false; }
-    let index = b.assign && b.assign.mode === 'route' ? options.findIndex((o) => o.target === b.assign.target) : -1;
+    // It starts on the road the troops take now, or at least on a road to the keep they go to.
+    const road = barracksRoad(game, view.player, b);
+    let index = road ? options.findIndex((o) => o.id === road.id) : -1;
+    if (index < 0 && b.assign && b.assign.mode === 'route') index = options.findIndex((o) => o.target === b.assign.target);
     putAway();
     view.picker = { kind: 'barracks', building: b.id, options, index: Math.max(0, index) };
     say('ui_pick');
@@ -802,13 +850,13 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     if (!pk) return;
     if (pk.kind === 'barracks') {
       const b = game.buildingById(pk.building);
-      if (!b || b.owner !== view.player) { closePicker(); return; }
-      const targets = game.targetsFor(view.player);
-      if (targets.length !== pk.options.length || pk.options.some((o, i) => o.target !== targets[i])) {
-        const was = pk.options[pk.index] && pk.options[pk.index].target;
+      if (!b || b.dead || b.owner !== view.player) { closePicker(); return; }
+      const routes = game.routesFor(view.player);
+      if (routes.length !== pk.options.length || routes.some((r, i) => r.id !== pk.options[i].id)) {
+        const was = pk.options[pk.index] && pk.options[pk.index].id;
         pk.options = barracksOptions(b);
         if (!pk.options.length) { closePicker(); return; }
-        pk.index = Math.max(0, pk.options.findIndex((o) => o.target === was));
+        pk.index = Math.max(0, pk.options.findIndex((o) => o.id === was));
       }
       return;
     }
@@ -914,11 +962,11 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
       case 'confirm': {
         const pk = view.picker;
         const o = pk.options[pk.index];
-        if (o && send({ type: 'assign', building: pk.building, mode: 'route', target: o.target })) {
+        if (o && send({ type: 'assign', building: pk.building, mode: 'route', route: o.id })) {
           const b = game.buildingById(pk.building);
           closePicker();
           say('ui_pick');
-          addToast(UI_WORDS.barracksAt(buildingName(b), colorName(game, o.target)));
+          addToast(UI_WORDS.barracksDown(buildingName(b), o.name, colorName(game, o.target)));
         }
         return;
       }
@@ -936,6 +984,15 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
       case 'order': {
         // Which parties were out on a road: an order turns them round, and that should not be a surprise.
         const p = me();
+        // Nobody in any party, but barracks troops are out: they are not sent anywhere (they
+        // follow their barracks' road), and "Recruit somebody first" would puzzle a child
+        // watching their own troops walk past. Say why, and how to move them.
+        if (m.party === null && p.parties.every(empty) && game.units.some((u) => u && !u.dead && u.owner === p.id && u.source !== null && u.source !== undefined && u.party === null)) {
+          const name = thingName(game, p.id, 'building', 'barracks');
+          refuse(UI_WORDS.troopsOwnRoad(name));
+          addToast(UI_WORDS.barracksChange(name, glyphKind(view) === 'kbm' ? null : word('rt')));
+          return;
+        }
         const was = p.parties.map((q) => q.state === 'marching' && q.count > 0);
         if (!send({ type: 'order', party: m.party, x: c.x, y: c.y }, { party: m.party })) return;
         closePicker(false);
@@ -1189,7 +1246,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     if (game.phase === 'intermission') {
       const L = getLayout();
       intermission(input, L);
-      view.clear = L && L.clear ? { ...L.clear } : null;
+      view.clear = clearOf(L);
       view.rtWill = null;
       return;
     }
@@ -1237,7 +1294,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     view.away = !oursInView();
     const L = getLayout();
     hover(L, false);
-    view.clear = L && L.clear ? { ...L.clear } : null;
+    view.clear = clearOf(L);
     view.rtWill = rtMeaning(view, game);
   }
 
@@ -1288,12 +1345,16 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
           if (ev.owner === id && ev.kind !== 'keep' && p) addToast(toast('razed', { name: thingName(game, id, 'building', ev.kind) }));
           break;
         case 'built': {
-          // A new barracks picks its own target. Say which, and how to change it.
+          // A new barracks picks its own road. Say which, and how to change it (that line first,
+          // so it hangs under the news of where they go).
           if (ev.owner !== id || ev.kind !== 'barracks') break;
           const b = game.buildingById(ev.building);
           if (!b || !b.assign || b.assign.mode !== 'route') break;
-          const kind = glyphKind(view);
-          addToast(UI_WORDS.barracksBuilt(thingName(game, id, 'building', 'barracks'), colorName(game, b.assign.target), UI_WORDS.pointAndPress(kind === 'kbm' ? null : word('rt'))), 'news', LIFE.coach);
+          const name = thingName(game, id, 'building', 'barracks');
+          const road = barracksRoad(game, id, b);
+          const who = colorName(game, b.assign.target);
+          addToast(UI_WORDS.barracksChange(name, glyphKind(view) === 'kbm' ? null : word('rt')), 'news', LIFE.coach);
+          addToast(road ? UI_WORDS.barracksDown(name, road.name, who) : UI_WORDS.barracksAt(name, who), 'news', LIFE.coach);
           break;
         }
         case 'exiled':

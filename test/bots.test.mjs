@@ -548,6 +548,67 @@ test('a bot comes to a friend\'s keep when a crowd is at it', () => {
   assert.ok(!goes({ help: 0 }), 'with help off it stays home');
 });
 
+// The crowds below cannot be beaten, so the trouble stays as long as the test runs.
+const tough = (u) => { u.maxHp = u.hp = 1e6; return u; };
+
+test('a bot sends a friend only as much help as the crowd needs, and keeps its home guard', () => {
+  // A crowd worth 400 at bot 2's keep. Bot 3's party Y, 12 Knights, is worth far more than that.
+  // Once it has gone, it still counts, so parties X and B stay home.
+  const game = make('meadow', { kinds: ['human', 'human', 'bot', 'bot'], factions: ['men'], seed: 5 });
+  const bots = createBots(game);
+  const command = game.command;
+  game.unlock(3, 'all');
+  game.grant(3, 5000);
+  for (let i = 0; i < 12; i++) command(3, { type: 'recruit', unit: 'knight', party: 1 });
+  for (let i = 0; i < 4; i++) command(3, { type: 'recruit', unit: 'conscript', party: 2 });
+  for (let i = 0; i < 4; i++) command(3, { type: 'recruit', unit: 'conscript', party: 0 });
+  game.players[3].gold = 0;
+  game.players[2].gold = 0;
+  const keep = game.slotKeeps[2];
+  for (let i = 0; i < 16; i++) {
+    const x = keep.x + (i % 4) * 22 - 33, y = keep.y + 200 + Math.floor(i / 4) * 14;
+    tough(spawnUnit(game, 0, 'conscript', x, y, { post: { x, y } }));
+  }
+  run(game, bots, 20);
+  const b = bots.brains.get(3);
+  assert.equal(b.tasks[1], 'help', 'party Y went');
+  assert.notEqual(b.tasks[2], 'help', 'party X stayed home');
+  assert.notEqual(b.tasks[0], 'help', 'party B, the home guard, stayed home');
+});
+
+test('a bot does not pull its defenders off home to help a friend', () => {
+  // Bot 3 has only party B. A crowd stands at its friend's keep, and a smaller one at its own: once
+  // B is home and holding, it stays, rather than walking to and fro between the two.
+  const game = make('meadow', { kinds: ['human', 'human', 'bot', 'bot'], factions: ['men'], seed: 5 });
+  const bots = createBots(game);
+  const command = game.command;
+  game.unlock(3, 'all');
+  game.grant(3, 5000);
+  for (let i = 0; i < 8; i++) command(3, { type: 'recruit', unit: 'knight', party: 0 });
+  game.players[3].gold = 0;
+  game.players[2].gold = 0;
+  const fk = game.slotKeeps[2], hk = game.slotKeeps[3];
+  for (let i = 0; i < 16; i++) {
+    const x = fk.x + (i % 4) * 22 - 33, y = fk.y + 200 + Math.floor(i / 4) * 14;
+    tough(spawnUnit(game, 0, 'conscript', x, y, { post: { x, y } })).fights = false;
+  }
+  const d = Math.hypot(1, 0.25);
+  for (let i = 0; i < 8; i++) {
+    const x = hk.x + (1 / d) * 300 + (i % 4) * 20, y = hk.y + (0.25 / d) * 300 + Math.floor(i / 4) * 20;
+    tough(spawnUnit(game, 1, 'conscript', x, y, { post: { x, y } })).fights = false;
+  }
+  const b = bots.brains.get(3);
+  let defended = false, flips = 0;
+  for (let t = 0; t < 40; t++) {
+    const was = b.tasks[0];
+    run(game, bots, 1);
+    if (b.tasks[0] === 'defend') defended = true;
+    if (was === 'defend' && b.tasks[0] === 'help') flips++;
+  }
+  assert.ok(defended, 'party B came home to defend');
+  assert.equal(flips, 0, 'and was not sent off to help while on duty');
+});
+
 test('shooters that reach farther than an archer are seen as trouble from where they stand', () => {
   // Elf Longshots stand beyond where a brain used to look, picking at a mine. The bot sends someone.
   const game = make('desert', { kinds: ['human', 'bot'], factions: ['elves', 'men'], seed: 6 });
@@ -591,6 +652,17 @@ test('with people in the game a level puts up its towers, and earns its share ag
   friend.step(1 / 30);
   assert.ok(Math.abs(friend.players[1].income - RULES.idleIncome * N.bots.income) < 1e-9);
   assert.ok(Math.abs(friend.players[2].income - RULES.idleIncome * N.income) < 1e-9);
+  // Once the only person is out, the two bots left on the snow play on with no people against
+  // them, and earn what they earn against bots, as keep-up already reckons.
+  const three = make('snow', { kinds: ['human', 'bot', 'bot'], factions: ['men'], seed: 2 });
+  three.step(1 / 30);
+  assert.ok(Math.abs(three.players[1].income - RULES.idleIncome * N.income) < 1e-9);
+  raze(three, three.buildingById(three.players[0].keep), 1);
+  three.step(1 / 30);
+  assert.equal(three.players[0].alive, false);
+  assert.equal(three.phase, 'fight');
+  three.step(1 / 30);
+  assert.ok(Math.abs(three.players[1].income - RULES.idleIncome * N.bots.income) < 1e-9);
 });
 
 test('on the couch a level plays its couch way, friend or foe', () => {

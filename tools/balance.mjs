@@ -68,7 +68,7 @@
 // list of jobs (see tools/balance-worker.mjs). PROBES and PROBE_ORDER list the probes.
 import { Worker } from 'node:worker_threads';
 import os from 'node:os';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { FACTIONS, FACTION_ORDER, UPGRADES, UPGRADE_ORDER, DIFFICULTY_ORDER, UNIT_KEYS } from '../src/sim/config.js';
@@ -272,6 +272,14 @@ function parseGames(v) {
   return out;
 }
 
+// --patch: a file: URL as it is, or a path, which must be there before any game is played.
+function patchUrl(p) {
+  if (p.startsWith('file:')) return p;
+  const file = path.resolve(p);
+  if (!existsSync(file)) throw new Error(`There is no patch file at ${file}. npm run starts in the repo folder, so give a full path.`);
+  return pathToFileURL(file).href;
+}
+
 function makeContext(o = {}) {
   const factions = o.factions && o.factions.length ? o.factions : FACTION_ORDER;
   for (const f of factions) if (!FACTIONS[f]) throw new Error(`There is no faction called ${f}.`);
@@ -302,7 +310,7 @@ function makeContext(o = {}) {
     cache: {},
     // An experiment: a module that changes numbers in memory before each job, and numbers laid
     // over the bots' behaviour (createBots' tune). Neither touches a file in src/sim.
-    patch: o.patch ? (String(o.patch).startsWith('file:') ? String(o.patch) : pathToFileURL(path.resolve(String(o.patch))).href) : null,
+    patch: o.patch ? patchUrl(String(o.patch)) : null,
     tune: typeof o.tune === 'string' ? JSON.parse(o.tune) : o.tune && typeof o.tune === 'object' ? o.tune : null,
   };
   ctx.size = (name) => ctx.games[name] ?? ctx.games.all ?? SIZES[name][ctx.modest ? 1 : 0];

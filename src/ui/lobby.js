@@ -25,15 +25,21 @@
 // Only the Watch button (Y, the 2 key, or a click) starts a game with nobody in it. Back or Tab
 // opens Controls and settings. F switches full screen anywhere (see fullScreen below).
 //
+// The words name each device's own buttons: a seat's hints are for its own pad (a PlayStation
+// pad's say Cross, a Switch pad's say B for its bottom button) or for the keyboard, and the words
+// for everyone name the last pad pressed and the keys, or only keys when no gamepad is about.
+//
 // Extras, for tools and tests: lobby.join(device, slot?), lobby.state() (a copy of the seats and
-// such), lobby.element. Shared with the overlays: el, keyed, nowPlayingPanel, bandWaiting,
-// controlsTable, clickWatcher, pictures, fullScreen.
+// such), lobby.element. Shared with the overlays: el, keyed, buttonsFor, padWords, padWatcher,
+// nowPlayingPanel, bandWaiting, controlsTable, clickWatcher, pictures, fullScreen. And with
+// main.js: watchedAt, the level a game with nobody playing is played at.
 
 import { FACTIONS, FACTION_ORDER, DIFFICULTY, DIFFICULTY_ORDER, PLAYER_COLORS } from '../sim/config.js';
 import { MAPS, MAP_ORDER } from '../sim/maps.js';
-import { deviceKind, deviceName } from '../input.js';
+import { deviceKind, deviceName, padStyle } from '../input.js';
 import { makeRng } from '../sim/rng.js';
-import { TITLE, TEASE, PREMISE, MODE_WORDS, LOBBY, CONTROLS, CREDITS, tip, placeWords } from '../words.js';
+import { TITLE, TEASE, PREMISE, MODE_WORDS, LOBBY, PAUSE, CONTROLS, CREDITS, tip, placeWords } from '../words.js';
+import { buttonWord } from './glyphs.js';
 
 const MAX_HUMANS = 4;
 const GONE_AFTER = 2.5;     // seconds a seated device may be missing before its seat is let go
@@ -59,9 +65,119 @@ export function el(tag, attrs = {}, ...kids) {
   return node;
 }
 
+// ---- Whose buttons the words name
+//
+// The words in src/words.js name a gamepad's buttons the Xbox way ([A], [LB], [Start]) and the
+// keyboard's keys by name ([Space], [Tab]). A page says which device it is talking to with how:
+//   { kind: 'pad', style }   one gamepad: only its buttons, by its own names
+//   { kind: 'kbm' }          the keyboard: only its keys
+//   { kind: 'both', style }  everyone in the room: buttons by that pad's names, and the keys
+// style is 'xbox', 'ps', or 'switch' (state.style from src/input.js). The names are the ones the
+// HUD draws (buttonWord in src/ui/glyphs.js), so a Switch pad's bottom button is B, as printed.
+
+const PAD_NAMES = { A: 'a', B: 'b', X: 'x', Y: 'y', LB: 'lb', RB: 'rb', LT: 'lt', RT: 'rt', L3: 'l3', R3: 'r3', Start: 'start', Back: 'back' };
+const BOX = /\[([^\]]+)\]/;
+// A run of boxes in a row, like '[A], [Space], or [Enter]' or '[LB] [RB] or [Q] [E]'.
+const RUN = /\[[^\]]+\](?:(?:,? or |,? and | |, )\[[^\]]+\])*/g;
+const isPad = (box) => Object.hasOwn(PAD_NAMES, box.slice(1, -1));
+
+// A box's name for a pad of this style: [A] is [Cross] on a PlayStation pad, and [B] on a Switch.
+const padBox = (box, style) => {
+  const name = box.slice(1, -1);
+  return isPad(box) && style ? `[${buttonWord(style, PAD_NAMES[name])}]` : box;
+};
+
+// The words, with only the buttons for how, by their own names.
+export function buttonsFor(text, how = null) {
+  if (!how || typeof text !== 'string') return text;
+  const style = how.kind === 'kbm' ? null : (how.style || 'xbox');
+  return text.replace(RUN, (run) => {
+    const parts = run.split(/(\[[^\]]+\])/).filter((s) => s !== '');
+    const boxes = parts.filter((s) => BOX.test(s));
+    const joins = parts.filter((s) => !BOX.test(s));
+    // Choices are split at 'or' and at the commas of a list with an 'or' in it. Boxes joined by
+    // 'and' or a space go together: '[LB] and [RB]' is one choice.
+    const choices = [];
+    let cur = { boxes: [boxes[0]], joins: [] };
+    const listOfChoices = joins.some((j) => / or /.test(j));
+    joins.forEach((j, i) => {
+      if (listOfChoices && (/ or /.test(j) || j === ', ')) { choices.push(cur); cur = { boxes: [], joins: [] }; } else cur.joins.push(j);
+      cur.boxes.push(boxes[i + 1]);
+    });
+    choices.push(cur);
+    const kindOf = (c) => (c.boxes.every(isPad) ? 'pad' : c.boxes.some(isPad) ? 'mixed' : 'kbm');
+    let keep = choices;
+    if (how.kind === 'pad' || how.kind === 'kbm') {
+      keep = choices.filter((c) => kindOf(c) === how.kind || kindOf(c) === 'mixed');
+      if (!keep.length) keep = choices;   // nothing of theirs here: say what there is
+    }
+    if (keep === choices) return style ? run.replace(/\[[^\]]+\]/g, (b) => padBox(b, style)) : run;
+    const said = keep.map((c) => c.boxes.map((b, i) => (i ? c.joins[i - 1] : '') + padBox(b, style)).join(''));
+    if (said.length < 3) return said.join(' or ');
+    return `${said.slice(0, -1).join(', ')}, or ${said[said.length - 1]}`;
+  });
+}
+
+// Plain words that name a pad's buttons, with no boxes: 'B, Y, and X', 'A button:'. Only the
+// button names are changed, and only for a pad that is not an Xbox one.
+export function padWords(text, style) {
+  if (!style || style === 'xbox' || typeof text !== 'string') return text;
+  return text.replace(/\b(LB|RB|LT|RT|L3|R3|Start|Back|A|B|X|Y)\b/g, (w) => buttonWord(style, PAD_NAMES[w]));
+}
+
+// Watches the devices for a page: what style each gamepad is, and which pad was pressed last.
+// see(states) once a frame gives true when the names a page shows may have changed.
+export function padWatcher() {
+  const styles = new Map();   // pad id -> 'xbox' | 'ps' | 'switch'
+  let last = null;            // the pad pressed most recently
+  let fed = false;            // see() has been given a frame's states since the last reset()
+  let shown = '';
+  const touched = (st) => Object.values(st.pressed || {}).some(Boolean) || Object.values(st.nav || {}).some(Boolean);
+  // Before a frame's states come in (a page drawn the moment it shows), ask the browser.
+  const known = () => {
+    if (fed || typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return styles;
+    const list = new Map();
+    try {
+      [...(navigator.getGamepads() || [])].forEach((p, i) => { if (p && p.connected !== false && i < 8) list.set(`pad${i}`, padStyle(p.id)); });
+    } catch { /* no gamepads here */ }
+    return list;
+  };
+  const W = {
+    styleOf: (id) => known().get(id) || 'xbox',
+    // The room: everyone's buttons, by the last pad's names. With no gamepad about, only keys.
+    room() {
+      const all = known();
+      if (!all.size) return { kind: 'kbm', style: null };
+      return { kind: 'both', style: all.get(all.has(last) ? last : all.keys().next().value) };
+    },
+    // One device: its own buttons only.
+    of: (device) => (deviceKind(device || 'kbm') === 'kbm' ? { kind: 'kbm', style: null } : { kind: 'pad', style: W.styleOf(device) }),
+    // Forget the pads seen, for a page that has been away a while. The last pad pressed stays.
+    reset() { fed = false; styles.clear(); shown = ''; },
+    see(states) {
+      fed = true;
+      const here = new Set();
+      for (const st of states || []) {
+        if (!st || !st.id || st.id === 'kbm') continue;
+        here.add(st.id);
+        styles.set(st.id, st.style || 'xbox');
+        if (touched(st)) last = st.id;
+      }
+      for (const id of [...styles.keys()]) if (!here.has(id)) styles.delete(id);
+      const key = `${[...styles].join()}|${last}`;
+      if (key === shown) return false;
+      shown = key;
+      return true;
+    },
+  };
+  return W;
+}
+
 // Words with [X] marks turned into little key boxes: 'Press [A] to choose'.
 // A box and the punctuation right after it stay on one line: '[A]:' never splits.
-export function keyed(text) {
+// how (optional): whose buttons to name, as in buttonsFor.
+export function keyed(text, how = null) {
+  text = buttonsFor(text, how);
   const out = [];
   const re = /\[([^\]]+)\]([:;,.)]*)/g;
   let at = 0, m;
@@ -122,13 +238,14 @@ export function nowPlayingPanel(audio, className = 'now ink') {
   return { panel, paint };
 }
 
-// The controls table. kinds: ['pad', 'kbm'] for both columns, or one of them.
-export function controlsTable(kinds = ['pad', 'kbm'], { menu = true } = {}) {
+// The controls table. kinds: ['pad', 'kbm'] for both columns, or one of them. style: what the
+// gamepad's buttons are called ('xbox', 'ps', or 'switch').
+export function controlsTable(kinds = ['pad', 'kbm'], { menu = true, style = null } = {}) {
   const head = el('tr', {}, el('th', { text: LOBBY.whatItDoes }),
     kinds.map((k) => el('th', { text: k === 'pad' ? LOBBY.gamepad : LOBBY.keyboard })));
   const rows = CONTROLS.filter((r) => menu || !r.menu).map((r) => el('tr', {},
     el('td', { text: r.does }),
-    kinds.map((k) => el('td', { className: 'btns', text: r[k] }))));
+    kinds.map((k) => el('td', { className: 'btns', text: k === 'pad' ? padWords(r[k], style) : r[k] }))));
   return el('table', { className: 'ctl-table' }, el('thead', {}, head), el('tbody', {}, rows));
 }
 
@@ -148,15 +265,59 @@ export function clickWatcher() {
 // Pictures: crests, unit portraits, and map thumbnails. The drawing modules are loaded on the side,
 // so a broken picture never breaks a menu.
 export const pictures = {
-  sprites: null, terrain: null, ready: null, thumbs: new Map(), listeners: new Set(),
+  sprites: null, terrain: null, ready: null, thumbs: new Map(), listeners: new Set(), thumbing: false,
   load() {
     if (this.ready) return this.ready;
     const warn = (what) => (err) => console.warn(`The menus could not load ${what}. Words only.`, err);
+    this.makeThumbs();
     this.ready = Promise.all([
       import('../gfx/sprites.js').then((m) => { this.sprites = m; }, warn('the pictures')),
       import('../gfx/terrain.js').then((m) => { this.terrain = m; }, warn('the maps')),
-    ]).then(() => { for (const fn of this.listeners) fn(); });
+    ]).then(() => this.tell());
     return this.ready;
+  },
+  tell() { for (const fn of this.listeners) fn(); },
+  // The map thumbnails cost 13 to 30 ms each to paint, which shows as a hitch on the title page.
+  // So a worker paints them, off to the side (src/gfx/thumbs.js). Where a worker cannot draw, or
+  // has not answered after a while, they are painted here instead, one at a time, when the page
+  // has a quiet moment.
+  makeThumbs() {
+    if (this.thumbing) return;
+    this.thumbing = true;
+    const todo = () => MAP_ORDER.filter((id) => !this.thumbs.has(id));
+    let worker = null, here = false, timer = 0;
+    const stop = () => {
+      if (timer) clearTimeout(timer);
+      if (worker) { try { worker.terminate(); } catch { /* gone */ } worker = null; }
+    };
+    const paintHere = () => {
+      stop();
+      if (here) return;
+      here = true;
+      const quiet = (fn) => (typeof requestIdleCallback === 'function' ? requestIdleCallback(fn, { timeout: 1500 }) : setTimeout(fn, 120));
+      const next = () => {
+        const id = todo()[0];
+        if (!id) return;
+        if (!this.terrain) { this.load().then(() => { if (this.terrain) quiet(next); }); return; }
+        quiet(() => { if (this.makeThumb(id)) this.tell(); next(); });
+      };
+      next();
+    };
+    try {
+      if (typeof Worker === 'function' && typeof OffscreenCanvas === 'function') {
+        worker = new Worker(new URL('../gfx/thumbs.js', import.meta.url), { type: 'module' });
+      }
+    } catch { worker = null; }
+    if (!worker) { paintHere(); return; }
+    worker.onmessage = (e) => {
+      const { id, image, error } = (e && e.data) || {};
+      if (image && !this.thumbs.has(id)) { this.thumbs.set(id, image); this.tell(); }
+      if (error) { console.warn(`No thumbnail for ${id} from the worker. Painting it here.`, error); paintHere(); }
+      if (!todo().length) stop();
+    };
+    worker.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); paintHere(); };
+    worker.postMessage({ maps: todo(), box: THUMB });
+    timer = setTimeout(() => { timer = 0; if (todo().length) paintHere(); }, 8000);
   },
   // A canvas with a faction's crest. Blank until the pictures load.
   crest(faction, className = 'crest', px = 144) {
@@ -174,17 +335,13 @@ export const pictures = {
     }
     return c;
   },
-  // Makes one map's thumbnail, if it is not made yet. Returns true if it made one.
+  // Makes one map's thumbnail here, if it is not made yet. Returns true if it made one.
   makeThumb(mapId) {
     if (!this.terrain || this.thumbs.has(mapId)) return false;
     let thumb = null;
     try {
       // Just the map, at its own shape, so the card shows round it instead of a letterbox.
-      const m = MAPS[mapId];
-      const s = Math.min(THUMB[0] / m.width, THUMB[1] / m.height);
-      const terrain = this.terrain.createTerrain(m);
-      thumb = terrain.thumbnail(Math.round(m.width * s), Math.round(m.height * s));
-      if (terrain.dispose) terrain.dispose();
+      thumb = this.terrain.mapThumbnail(MAPS[mapId], THUMB[0], THUMB[1]);
     } catch (err) {
       console.warn(`No thumbnail for ${mapId}.`, err);
     }
@@ -257,6 +414,11 @@ function logo() {
   return svg;
 }
 
+// A game with nobody playing is played at normal when easy is asked for: easy bots are too polite
+// to finish each other off, and would stand about for twenty minutes. main.js makes the game by
+// this rule, and the title page says so beside the Watch button.
+export const watchedAt = (difficulty) => (difficulty === 'easy' ? 'normal' : difficulty);
+
 // ---------------------------------------------------------------------------------------------
 
 export function createLobby(root, options = {}) {
@@ -300,6 +462,7 @@ export function createLobby(root, options = {}) {
     dirty: true,
   };
   let now = null;             // the karaoke panel on the page, if any
+  const pads = padWatcher();  // which gamepads are about, and what their buttons are called
 
   // Browsers keep sound off until a key or a click (a gamepad does not count). Until then, every
   // page says how to let the band in. With no audio at all, or everything switched off, it is quiet.
@@ -670,6 +833,7 @@ export function createLobby(root, options = {}) {
   const noteEl = () => (S.message ? el('b', { className: 'note', role: 'status', text: S.message }) : null);
 
   function renderWhere() {
+    const room = pads.room();
     const panel = nowPlayingPanel(audio, 'now ink');
     now = panel;
     return el('section', { className: 'step where' },
@@ -683,18 +847,19 @@ export function createLobby(root, options = {}) {
           el('span', { className: 'map-name', text: m.name }),
           el('span', { className: 'map-mode', text: MODE_WORDS[m.mode] || m.mode }),
           el('span', { className: 'map-blurb', text: m.blurb }),
-          el('span', { className: 'map-choose' }, keyed(LOBBY.choose)));
+          el('span', { className: 'map-choose' }, keyed(LOBBY.choose, room)));
       })),
       el('div', { className: 'lower' }, panel.panel,
-        el('p', { className: 'tip paper' }, el('span', {}, el('b', { text: LOBBY.tipLabel }), keyed(tip(S.tipN))))),
+        el('p', { className: 'tip paper' }, el('span', {}, el('b', { text: LOBBY.tipLabel }), keyed(tip(S.tipN), room)))),
       el('footer', { className: 'hintbar ink' },
         noteEl(),
-        el('span', {}, keyed(LOBBY.whereHint)),
-        el('span', {}, el('button', { type: 'button', className: 'link', 'data-act': 'controls', text: LOBBY.controlsLink }), ' ', keyed(LOBBY.controlsKeys))));
+        el('span', {}, keyed(LOBBY.whereHint, room)),
+        el('span', {}, el('button', { type: 'button', className: 'link', 'data-act': 'controls', text: LOBBY.controlsLink }), ' ', keyed(LOBBY.controlsKeys, room))));
   }
 
   function renderWho() {
     now = null;
+    const room = pads.room();
     const m = map();
     const bots = botFactions();
     const teams = [...new Set(m.slots.map((s) => s.team))].sort((a, b) => a - b);
@@ -713,7 +878,7 @@ export function createLobby(root, options = {}) {
     // kinds of device sitting down.
     const kinds = new Set(S.seats.filter((s) => s.device).map((s) => deviceKind(s.device)));
     const seatedHint = tight && kinds.size
-      ? el('p', { className: 'seated-hint' }, keyed(LOBBY.seatHint[kinds.size > 1 ? 'both' : [...kinds][0]]))
+      ? el('p', { className: 'seated-hint' }, keyed(LOBBY.seatHint[kinds.size > 1 ? 'both' : [...kinds][0]], { kind: 'both', style: room.style }))
       : null;
 
     // The box at the bottom right is where the news goes: the count of three (which always
@@ -727,11 +892,15 @@ export function createLobby(root, options = {}) {
           el('b', { className: 'count', text: LOBBY.counting(Math.max(1, Math.ceil(S.count))) }), el('span', { text: LOBBY.countQuip })),
         note);
     } else if (hs === 0) {
+      // Watching easy bots means watching normal ones (watchedAt), and the page says so.
+      const level = watchedAt(S.difficulty);
+      const levelNote = level !== S.difficulty && typeof LOBBY.watchLevel === 'function'
+        ? ` ${LOBBY.watchLevel(DIFFICULTY[S.difficulty].name, DIFFICULTY[level].name)}` : '';
       goPanel = el('div', { className: `go ink${note ? ' is-note' : ''}` }, note,
         el('div', { className: 'go-row' },
-          el('span', { className: 'hint' }, LOBBY.watchHint),
+          el('span', { className: 'hint' }, LOBBY.watchHint, levelNote),
           el('button', { type: 'button', className: 'btn', 'data-act': 'watch' },
-            el('span', { text: LOBBY.watch }), el('span', { className: 'btn-keys' }, keyed(LOBBY.watchKeys)))));
+            el('span', { text: LOBBY.watch }), el('span', { className: 'btn-keys' }, keyed(LOBBY.watchKeys, room)))));
     } else {
       // A note stands in for "Waiting for..." and the seated hint while it shows, so the box
       // never grows tall.
@@ -743,9 +912,9 @@ export function createLobby(root, options = {}) {
     const page = el('section', { className: 'step who' },
       el('header', { className: 'who-head ink' },
         el('div', {}, el('h2', { text: m.name }), el('p', { className: 'sub', text: `${MODE_WORDS[m.mode] || m.mode}. ${m.blurb}` }), bandNote()),
-        el('p', { className: 'hint' }, keyed(LOBBY.whoHint), ' ',
+        el('p', { className: 'hint' }, keyed(LOBBY.whoHint, room), ' ',
           el('button', { type: 'button', className: 'link', 'data-act': 'where', text: LOBBY.backToMaps }), '. ',
-          el('button', { type: 'button', className: 'link', 'data-act': 'controls', text: LOBBY.controlsLink }), ' ', keyed(LOBBY.controlsKeys), '.')),
+          el('button', { type: 'button', className: 'link', 'data-act': 'controls', text: LOBBY.controlsLink }), ' ', keyed(LOBBY.controlsKeys, room), '.')),
       el('div', { className: `teams teams-${Math.min(3, teams.length)}${tight ? ' is-tight' : S.squeeze ? ' is-snug' : ''}` }, teams.map((t, ti) => el('section', { className: 'team' },
         el('h3', { className: 'team-name', text: loners ? LOBBY.alone : (LOBBY.teams[ti] || `Team ${ti + 1}`) }),
         m.slots.map((slot, i) => (slot.team === t ? seatCard(i, bots, i === next) : null))))),
@@ -753,7 +922,7 @@ export function createLobby(root, options = {}) {
         el('div', { className: 'difficulty ink' },
           el('span', { className: 'label', text: LOBBY.difficulty }),
           DIFFICULTY_ORDER.map((id) => el('button', { type: 'button', className: `btn${id === S.difficulty ? ' is-on' : ''}`, 'data-act': 'diff', 'data-arg': id, 'aria-pressed': id === S.difficulty ? 'true' : 'false', text: DIFFICULTY[id].name })),
-          el('span', { className: 'desc' }, `${d.desc} ${LOBBY.difficultyQuips[S.difficulty] || ''} `, el('span', { className: 'diff-keys' }, keyed(LOBBY.difficultyKeys)))),
+          el('span', { className: 'desc' }, `${d.desc} ${LOBBY.difficultyQuips[S.difficulty] || ''} `, el('span', { className: 'diff-keys' }, keyed(LOBBY.difficultyKeys, room)))),
         goPanel));
     return page;
   }
@@ -772,10 +941,11 @@ export function createLobby(root, options = {}) {
         pictures.crest(f.id),
         el('div', { className: 'seat-body' }, who,
           el('div', { className: 'seat-name', text: `${LOBBY.bot}: ${f.name}` }),
-          el('div', { className: `seat-free${isNext ? ' is-next' : ''}` }, keyed(isNext ? LOBBY.sitHere : LOBBY.free))));
+          el('div', { className: `seat-free${isNext ? ' is-next' : ''}` }, keyed(isNext ? LOBBY.sitHere : LOBBY.free, pads.room()))));
     }
     const f = FACTIONS[s.faction];
     const kind = deviceKind(s.device);
+    const mine = pads.of(s.device);   // this seat's own buttons, by its own pad's names
     const specials = f.unitOrder.filter((k) => f.units[k] && !f.units[k].base && f.units[k].buyable !== false);
     // The arrows are for the mouse. They go away once you are ready.
     const arrow = (dir) => (s.ready ? null : el('button', {
@@ -796,10 +966,10 @@ export function createLobby(root, options = {}) {
         el('ul', { className: 'seat-lines' },
           el('li', { className: 'is-money' }, el('b', { text: LOBBY.money }), f.currency.name),
           el('li', { title: always }, el('b', { text: LOBBY.always }), always),
-          el('li', { title: action }, el('b', { text: LOBBY.action }), action)),
+          el('li', { title: action }, el('b', { text: kind === 'kbm' ? PAUSE.action.kbm : padWords(LOBBY.action, mine.style) }), action)),
         el('div', { className: 'seat-specials' }, el('b', { text: LOBBY.specials }),
           specials.map((k) => el('span', {}, pictures.icon(f.id, k, i), f.units[k].name))),
-        el('p', { className: 'seat-hint' }, keyed(s.ready ? LOBBY.readyHint[kind] : LOBBY.seatHint[kind]))));
+        el('p', { className: 'seat-hint' }, keyed(s.ready ? LOBBY.readyHint[kind] : LOBBY.seatHint[kind], mine))));
   }
 
   function renderControls() {
@@ -811,13 +981,13 @@ export function createLobby(root, options = {}) {
       type: 'button',
       className: `btn${CTL[S.ctl] === what ? ' is-focus' : ''}`,
       'data-act': 'toggle', 'data-arg': what, 'aria-pressed': isOn(what) ? 'true' : 'false',
-    }, `${label}: ${onOff(isOn(what))}`, what === 'full' ? el('span', { className: 'btn-keys' }, keyed(LOBBY.fullKeys)) : null);
+    }, `${label}: ${onOff(isOn(what))}`, what === 'full' ? el('span', { className: 'btn-keys' }, keyed(LOBBY.fullKeys, pads.room())) : null);
     return el('section', { className: 'step controls' },
       // A note stands in for the band's line while it shows, so the header stays two lines tall.
       el('header', { className: 'controls-head ink' }, el('h2', { text: LOBBY.controls }),
-        el('div', { className: 'hint' }, el('p', {}, keyed(LOBBY.controlsHint)), noteEl() || bandNote())),
+        el('div', { className: 'hint' }, el('p', {}, keyed(LOBBY.controlsHint, pads.room())), noteEl() || bandNote())),
       el('div', { className: 'controls-body' },
-        controlsTable(['pad', 'kbm']),
+        controlsTable(['pad', 'kbm'], { style: pads.room().style }),
         el('aside', { className: 'controls-side' },
           el('section', { className: 'settings ink' },
             el('h3', { text: LOBBY.settings }),
@@ -839,11 +1009,8 @@ export function createLobby(root, options = {}) {
     const list = (states || []).filter((s) => s && s.id);
     const clicked = clicks.take();
 
-    // Pictures: one map thumbnail a frame, until all four are made.
-    if (pictures.terrain) {
-      const missing = MAP_ORDER.find((id) => !pictures.thumbs.has(id));
-      if (missing && pictures.makeThumb(missing) && S.step === 'where') dirty();
-    }
+    // The words name the buttons of the pads that are here, as each pad calls them.
+    if (pads.see(list)) dirty();
 
     // A seated device that has been gone a while gives up its seat.
     const present = new Set(list.map((s) => s.id));

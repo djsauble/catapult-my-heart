@@ -78,22 +78,22 @@ const DAYDREAMS = [
 
 function behaviour(level, style, couch = false, people = true) {
   const s = STYLES[style] || STYLES.balanced;
-  const skill = (level.buildRate + level.actionUse + level.defend) / 3;   // easy 0.3, normal 0.7, hard 0.8
+  const skill = (level.buildRate + level.actionUse + level.defend) / 3;   // easy 0.3, normal 0.7, hard 0.9
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
   const k = {
     skill,
     think: level.think,
     defend: level.defend,                                 // the chance a think notices trouble at home
-    noticeDelay: 15 * (1 - level.defend),                 // seconds before it even looks: normal 4.5, hard 3
+    noticeDelay: 15 * (1 - level.defend),                 // seconds before it even looks: normal 4.5, hard 1.5
     actionUse: level.actionUse,                           // the chance a think remembers the action
     buildRate: level.buildRate,
     wave: clamp(Math.round(level.partySize * s.wave), 2, RULES.reserveMax),
     waveGrow: 0.05 + 0.5 * skill,                         // more units in a wave, round by round
-    firstWave: (70 + 200 * Math.pow(1 - skill, 1.6)) * s.first,   // no march before this: hard 85 s
+    firstWave: (70 + 200 * Math.pow(1 - skill, 1.6)) * s.first,   // no march before this: hard 75 s
     forget: clamp(0.4 * (1 - skill) - 0.02, 0, 0.5),      // the chance a think does nothing at all
     maxMines: clamp(Math.round((1 + 4 * level.buildRate) * s.mines), 1, 8),
     mineEvery: 30 / Math.max(0.2, level.buildRate),       // seconds between the mines it wants
-    waveGap: 20 + 60 * Math.pow(1 - skill, 1.3),          // seconds at least between waves: normal 33, hard 27
+    waveGap: 20 + 60 * Math.pow(1 - skill, 1.3),          // seconds at least between waves: normal 33, hard 23
     maxBarracks: clamp(Math.round(0.5 + 2.5 * level.buildRate), 1, 4),
     barracksAt: 35 / Math.max(0.2, level.buildRate),
     towers: s.towers,
@@ -104,10 +104,11 @@ function behaviour(level, style, couch = false, people = true) {
     recall: skill > 0.75,                                 // calls a marching party home when the keep is hurt (hard)
     reinforce: skill > 0.6,
     push: s.wave >= 1,                                    // gathers both attack parties for one big wave
-    pushRound: Math.round(10.5 - 7.5 * skill),            // from this round on: normal 5, hard 4
-    allIn: skill > 0.9,                                   // party B joins a big push when money is no object
-    lateRound: Math.round(9.5 - 2.5 * skill),             // and from this round on, it always does: normal 8, hard 7
-    actionMin: 40 + 140 * skill,                          // how big a crowd it waits for, in money: normal 138, hard 152
+    pushRound: Math.round(10.5 - 7.5 * skill),            // from this round on: normal 5, hard 4 (both levels' plays say 2)
+    allIn: skill > 0.9,                                   // party B joins a big push when money is no object. Hard's
+                                                          // skill is 0.9 exactly, so its plays say allIn: false, as measured
+    lateRound: Math.round(9.5 - 2.5 * skill),             // and from this round on, it always does: normal 8, hard 7 (plays: 4)
+    actionMin: 40 + 140 * skill,                          // how big a crowd it waits for, in money: normal 138, hard 166
     pickSense: 0.35 + 0.65 * skill,                       // the chance it picks a card on purpose
     margin: 0.9 + 0.5 * skill,                            // how much stronger it wants its defense than the threat
     towerCap: Math.round(4 * level.buildRate),            // towers it will put up when it has money to spare
@@ -631,7 +632,8 @@ export function createBots(game, opts = {}) {
 
   // A crowd at a friend's keep, more than the friend has there: parties at home go to help, and a
   // wave on the road nearby turns to help, the way a friend on the couch would. Two people who
-  // sent everything at one bot found its friend never came. Home comes first: not while busy there.
+  // sent everything at one bot found its friend never came. Home comes first: not while busy there,
+  // and never with a party on duty at home. It sends only as much as the crowd needs.
   function help(b, S) {
     const now = S.time;
     const F = b.k.help > 0 && !b.busy ? friendTrouble(b, S) : null;
@@ -650,17 +652,20 @@ export function createBots(game, opts = {}) {
     const point = { x: k.x + ((F.x - k.x) / d) * step, y: k.y + ((F.y - k.y) / d) * step };
     let need = F.value * b.k.margin - F.have;
     const sent = [];
-    for (const i of [b.fill, b.fill === Y ? X : Y, B]) {
+    // Parties already helping count first, at their full worth wherever they are; parties on duty
+    // at home or in a zone stay there.
+    const order = [b.fill, b.fill === Y ? X : Y, B].sort((m, n) => (b.tasks[n] === 'help') - (b.tasks[m] === 'help'));
+    for (const i of order) {
       if (need <= 0) break;
       const party = S.p.parties[i], sp = S.parties[i];
       let value;
+      if (b.tasks[i] === 'zone' || b.tasks[i] === 'defend') continue;
       if (party.state === 'marching') {
         // A wave on the road turns round only if it is near.
         if (!sp.units.length || dist(sp, k) > b.k.helpReach) continue;
         value = sp.value;
       } else {
-        if (b.tasks[i] === 'zone') continue;
-        value = sp.nearValue + reserveValue(S.p, party);
+        value = (b.tasks[i] === 'help' ? sp.value : sp.nearValue) + reserveValue(S.p, party);
         if (value < 60) continue;
       }
       if (b.tasks[i] !== 'help') note(b, `party ${PARTIES[i].name} goes to help ${game.players[k.owner].name}`);

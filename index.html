@@ -8,6 +8,46 @@
   <meta name="theme-color" content="#343231">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23343231'/%3E%3Cpath d='M5 27h15l-7.5-7z' fill='%23faf9f6'/%3E%3Cpath d='M12.5 20.5L23 9' stroke='%23faf9f6' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M23.5 14.5c-4-3-6-5-4.6-7.4 1-1.6 3.2-1.4 4.6.4 1.4-1.8 3.6-2 4.6-.4 1.4 2.4-.6 4.4-4.6 7.4z' fill='%2332cd32'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
+  <!-- Every module src/main.js needs, asked for at once, so a first visit does not find them a
+       wave at a time. test/preload.test.mjs checks this list against the imports. -->
+  <link rel="modulepreload" href="src/input.js">
+  <link rel="modulepreload" href="src/sim/maps.js">
+  <link rel="modulepreload" href="src/sim/game.js">
+  <link rel="modulepreload" href="src/sim/bots.js">
+  <link rel="modulepreload" href="src/sim/config.js">
+  <link rel="modulepreload" href="src/sim/rng.js">
+  <link rel="modulepreload" href="src/sim/nav.js">
+  <link rel="modulepreload" href="src/sim/grid.js">
+  <link rel="modulepreload" href="src/sim/combat.js">
+  <link rel="modulepreload" href="src/sim/units.js">
+  <link rel="modulepreload" href="src/sim/mods.js">
+  <link rel="modulepreload" href="src/sim/specials.js">
+  <link rel="modulepreload" href="src/gfx/renderer.js">
+  <link rel="modulepreload" href="src/gfx/sprites.js">
+  <link rel="modulepreload" href="src/gfx/terrain.js">
+  <link rel="modulepreload" href="src/gfx/fx.js">
+  <link rel="modulepreload" href="src/gfx/minimap.js">
+  <link rel="modulepreload" href="src/gfx/draw.js">
+  <link rel="modulepreload" href="src/gfx/art/elves.js">
+  <link rel="modulepreload" href="src/gfx/art/dwarves.js">
+  <link rel="modulepreload" href="src/gfx/art/men.js">
+  <link rel="modulepreload" href="src/gfx/art/orcs.js">
+  <link rel="modulepreload" href="src/gfx/art/woodland.js">
+  <link rel="modulepreload" href="src/gfx/art/elementals.js">
+  <link rel="modulepreload" href="src/gfx/art/shared.js">
+  <link rel="modulepreload" href="src/ui/controller.js">
+  <link rel="modulepreload" href="src/ui/hud.js">
+  <link rel="modulepreload" href="src/ui/glyphs.js">
+  <link rel="modulepreload" href="src/ui/lobby.js">
+  <link rel="modulepreload" href="src/ui/overlays.js">
+  <link rel="modulepreload" href="src/audio/audio.js">
+  <link rel="modulepreload" href="src/audio/songs.js">
+  <link rel="modulepreload" href="src/audio/score.js">
+  <link rel="modulepreload" href="src/audio/theory.js">
+  <link rel="modulepreload" href="src/audio/instruments.js">
+  <link rel="modulepreload" href="src/audio/sfx.js">
+  <link rel="modulepreload" href="src/audio/events.js">
+  <link rel="modulepreload" href="src/words.js">
 </head>
 <body>
   <canvas id="view" aria-label="The battlefield"></canvas>

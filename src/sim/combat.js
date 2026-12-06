@@ -38,6 +38,8 @@ export function addStatus(unit, name, seconds, by = null) {
 }
 
 const isUnit = (thing) => thing.type !== undefined;
+// Where a shot meets a unit, for the pictures: about chest high, a little higher on big ones.
+const chestOf = (u) => Math.min(36, Math.max(16, Math.round((u.radius || 12) * 1.7)));
 
 // Harm. `hit` says who struck and how: { from, owner, team, kind, via, x, y }.
 //   from   the unit or building that struck, or null (an action, an area, a burn)
@@ -193,7 +195,10 @@ export function splash(game, x, y, r, amount, hit, skip = null) {
 //   dmg, via, splash, boom              what it does when it lands. boom names the blast for the pictures.
 //   homing                              it follows its target, and always lands on it if it lives
 //   z0, arc                             how high it starts, and how high it arcs (a share of the distance)
+//   z1                                  how high it ends. By itself: chest height on a unit it homes
+//                                       in on, else the ground (a splash lands on the ground).
 // A shot with no splash should home. A shot with splash lands where its target was going to be.
+// Heights are for the pictures. How long a shot flies, and what it hits, take no notice of them.
 export function launch(game, o) {
   const P = PROJECTILES[o.kind] || PROJECTILES.arrow;
   let tx = o.toX, ty = o.toY;
@@ -208,10 +213,12 @@ export function launch(game, o) {
   }
   if (tx === undefined) return null;
   const d = Math.hypot(tx - o.x, ty - o.y);
+  const z1 = Number.isFinite(o.z1) ? o.z1 : o.homing && o.target && isUnit(o.target) ? chestOf(o.target) : 0;
   const p = {
     id: game.nextId++, kind: o.kind, owner: o.owner ?? null, team: o.team ?? -1,
     x: o.x, y: o.y, z: o.z0 || 0, fromX: o.x, fromY: o.y, toX: tx, toY: ty, t: 0,
     angle: Math.atan2(ty - o.y, tx - o.x),
+    z1,
     // For the rules.
     dur: Math.max(0.12, d / P.speed), h: Math.min(260, d * (o.arc ?? P.arc)), z0: o.z0 || 0,
     dmg: o.dmg || 0, via: o.via || 'shot', splash: o.splash || 0, boom: o.boom || null,
@@ -231,7 +238,7 @@ export function stepProjectiles(game, dt) {
     p.t += dt / p.dur;
     const t = p.t >= 1 ? 1 : p.t;
     const nx = p.fromX + (p.toX - p.fromX) * t, ny = p.fromY + (p.toY - p.fromY) * t;
-    const nz = p.z0 * (1 - t) + p.h * 4 * t * (1 - t);
+    const nz = p.z0 * (1 - t) + (p.z1 || 0) * t + p.h * 4 * t * (1 - t);
     const sx = nx - p.x, sy = (ny - nz) - (p.y - p.z);
     if (sx * sx + sy * sy > 1e-6) p.angle = Math.atan2(sy, sx);
     p.x = nx; p.y = ny; p.z = nz;

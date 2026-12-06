@@ -28,58 +28,108 @@
 //   rtWill      what RT would do right now (see rtMeaning)
 //   out         true once this player is knocked out of the game
 //   lastCard    the index of the card last held, so LB and RB pick up where they left off
+//   padStyle    null, or what this pad's buttons are called ('xbox' | 'ps' | 'switch'), from the
+//               input state's style. glyphKind(view) turns it into a kind for drawGlyph.
+//   away        true when nothing of ours is in the window (the hint then offers the left stick)
+//   fresh       null, or { kind, key }: the card unlocked between rounds, tagged New for a round
+//   freshFirst  true from the round's start until a card is picked up: the first LB or RB lands
+//               on the fresh card
+//   pointing    true once this device has a mouse that has moved, so the HUD draws its cursor
+//               between rounds (a gamepad or a keyboard alone pick cards with left and right)
+//   clear       null, or { x, y, w, h }: the band of the window the HUD leaves for the world
+//               (hud.layout().clear), so the renderer can keep its signs inside it
+//   marchedAt, jumpedAt, exiledAt   view.time of the last march, R3 jump, and move to a couch
 // Flags, alerts, and toasts carry t, their age in seconds. It counts up, and they are dropped when old.
+// Toasts also carry kind: 'news' (a column under the money) or 'no' (a refusal, shown in the hint
+// box; only the newest is kept), and life, in seconds.
+//
+// createController also takes coach: false, to skip the first-game lessons (tests use it).
 
-import { FACTIONS, PARTIES } from '../sim/config.js';
-import { refusal, toast } from '../words.js';
+import { FACTIONS, PARTIES, PLAYER_COLORS } from '../sim/config.js';
+import { pointAlong, nearestOnPolyline, polylineLength } from '../sim/nav.js';
+import { refusal, toast, listOf } from '../words.js';
+import { buttonWord } from './glyphs.js';
 
 export const ZOOMS = [0.6, 0.8, 1.0];
 const START_ZOOM = 1;
 const CAM_SPEED = 1100;      // world units a second at full push, divided by zoom
 const CURSOR_SPEED = 900;    // CSS px a second at full push
+const FRICTION = 0.4;        // the cursor slows to this share over a card, a badge, or a spot we can use
 const BEYOND = 200;          // how far past the map's edge the window may look
 const EDGE_BAND = 4;         // px: a mouse this close to the window's edge scrolls it
 const STICKY = 70;           // world units: how far a build spot reaches out to the cursor
-export const LIFE = { flag: 2.5, alert: 6, toast: 3.5 };
+const HOME_PAD = 50;         // world units round the keep and its spots, when the window frames home
+const KEEP_TOP = 120;        // world units of the keep's picture above its foot that home framing counts
+const SHORT_BAND = 400;      // px: a clear band shorter than this moves the window to show a road being picked
+const ROAD_LOOK = 450;       // world units along a road: the nearest point a picker puts in the middle
+const ROAD_APART = 80;       // world units: a road this far from every other road has gone its own way
+// Seconds each thing lives. 'no' is a refusal; it sits in the hint box, so it is short.
+export const LIFE = { flag: 2.5, alert: 6, toast: 3.5, no: 1.6, coach: 6 };
 const MAX_TOASTS = 3;
 const MAX_ALERTS = 6;
+const RECENT = { march: 5, jump: 6, couch: 20 };   // seconds a hint stays changed after these
 export const PARTY_BUTTONS = ['b', 'y', 'x'];
-
-// Lines this file says that are not in src/words.js. Short, plain, and kind.
-export const UI_WORDS = {
-  noSpot: 'Point at a glowing spot first.',
-  taken: 'Somebody already built there.',
-  noRoads: 'Nobody left to march at.',
-  quiet: 'All quiet. Suspiciously quiet.',
-  noHome: 'You have no keep to go home to.',
-};
 
 // 'a Hedgehog', but 'an Acorn Hoard'.
 const aOrAn = (name) => `${/^[aeiou]/i.test(String(name)) ? 'an' : 'a'} ${name}`;
 
+// Lines this file says that are not in src/words.js. Short, plain, and kind. Button names come
+// from buttonWord(), so a keyboard player reads "Press 1" and a gamepad player "Press B".
+export const UI_WORDS = {
+  noSpot: 'Point at a glowing spot first.',
+  taken: 'Somebody already built there.',
+  mine: 'You built there already. Point at another glowing spot.',
+  noRoads: 'Nobody left to march at.',
+  quiet: 'All quiet. Suspiciously quiet.',
+  noHome: 'You have no keep to go home to.',
+  emptyParty: (p, btn) => `Party ${p} has nobody in it. Pick a unit card, then press ${btn}.`,
+  unitCard: (btns) => `Press ${btns} to add it to a party.`,
+  stopped: (names, all) => `${names.length > 1 ? 'Parties' : 'Party'} ${listOf(names)} stopped marching. ${all ? 'Everyone is' : 'They are'} coming here.`,
+  caught: (name) => `${name} caught nobody. Aim it at the other side.`,
+  barracksAt: (name, who) => `Your ${name} sends its troops at ${who}.`,
+  barracksFeeds: (name, p) => `Your ${name} sends its troops to party ${p}.`,
+  barracksBuilt: (name, who, change) => `Your ${name} sends its troops at ${who}. ${change}`,
+  pointAndPress: (rt) => (rt ? `Point at it and press ${rt} to change that.` : 'Click it to change that.'),
+  waits: (name, btn) => `Your ${name} waits at home. Press ${btn} twice to send it along.`,
+  couch: (who) => `Your parties now leave from ${who}'s keep. Money comes a bit slower.`,
+  // The first-game coach: three short lessons, each once, until the first recruit and march.
+  coachCard: (rb, name) => `Your money grows by itself. Press ${rb} to pick ${aOrAn(name)}.`,
+  coachAdd: (b, p = 'B') => `Press ${b} to add it to party ${p}.`,
+  coachMarch: (b) => `Press ${b} twice to send them off.`,
+  // The same, while the unit card is still in hand: B would only recruit another.
+  coachMarchHolding: (lt, b) => `${lt} puts the card away. Then press ${b} twice to send them off.`,
+  marched: (p, who) => `Party ${p} is off to see ${who}.`,
+};
+
 // What the hint line says, by meaning. Each is a short phrase that follows a button picture.
 export const HINT_WORDS = {
   sendAll: 'Send everyone here',
+  callAll: 'Call everyone here',
   sendParty: (p) => `Send party ${p} here`,
   pickParty: 'Pick a party',
   build: (name) => `Build ${aOrAn(name)} here`,
   glowing: 'Point at a glowing spot',
+  another: 'Point at another glowing spot',
   notYours: 'That spot is not yours',
   taken: 'That spot is taken',
   putAway: 'Put it away',
   otherCards: 'Other cards',
   pickCard: 'Pick a card',
-  recruit: (name) => `Add ${aOrAn(name)} to that party`,
+  pickNamed: (name) => `Pick ${aOrAn(name)}`,
+  recruit: (name) => `Add ${aOrAn(name)} to a party`,
   recruitTo: (name, p) => `Add ${aOrAn(name)} to party ${p}`,
   changeRoad: 'Change the road',
   march: 'March',
-  goCursor: 'Go to the cursor',
+  goCursor: 'Go where you point',
   neverMind: 'Never mind',
   pickRoad: 'Pick a road',
   letGo: (p) => `Let go of party ${p}`,
-  changeWhere: 'Change where',
+  changeWhere: 'Pick another keep',
   sendThere: 'Send them there',
-  feed: 'Feed a party instead',
+  feed: 'Send its troops to a party',
+  goSee: 'Go see',
+  goHome: 'Go home',
+  newHome: 'Go to your new home',
   holdCard: (name) => `Pick ${name}`,
   locked: (name) => `${name} is locked`,
   pickPartyN: (p) => `Pick party ${p}`,
@@ -97,6 +147,22 @@ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const finite = (n, d = 0) => (typeof n === 'number' && Number.isFinite(n) ? n : d);
 const kindOf = (device) => (typeof device === 'string' && device.startsWith('pad') ? 'pad' : 'kbm');
 const partyName = (i) => (PARTIES[i] ? PARTIES[i].name : '?');
+// What a party is called in this view's words. Parties are named after their buttons: B, Y, and X
+// on an Xbox pad (and on the keyboard, whose 1, 2, and 3 stand in for them). A PlayStation or
+// Switch pad has no B, Y, or X, or has them in other places, so there the party takes its own
+// button's name: 'party Circle', or on a Switch 'party A'.
+export function partyLabel(view, i) {
+  const k = view ? glyphKind(view) : 'pad';
+  return k === 'ps' || k === 'switch' ? buttonWord(k, PARTY_BUTTONS[i]) : partyName(i);
+}
+// People are called by their color everywhere a child reads: 'Red', not 'Bot 3'.
+export const colorName = (game, id) => {
+  const q = game.players[id];
+  return q ? (PLAYER_COLORS[q.color] || PLAYER_COLORS[0]).name : '';
+};
+// Which pictures and words fit this view's buttons: 'kbm', 'pad', or a pad's own style ('ps', 'switch').
+export const glyphKind = (view) => (view.deviceKind === 'pad' && (view.padStyle === 'ps' || view.padStyle === 'switch') ? view.padStyle : view.deviceKind || 'kbm');
+const empty = (party) => !party.reserve.length && !party.count;
 
 // The cards in a player's panel, in order: the building row, then the unit row.
 export function cardList(game, playerId) {
@@ -107,6 +173,32 @@ export function cardList(game, playerId) {
   for (const key of f.buildingOrder) out.push({ kind: 'building', key, locked: !p.unlocked[key] });
   for (const key of f.unitOrder) if (f.units[key] && f.units[key].buyable !== false) out.push({ kind: 'unit', key, locked: !p.unlocked[key] });
   return out;
+}
+
+// The card LB (dir -1) or RB (dir 1) would pick up next: the one beside the card in hand, or, with
+// nothing in hand, the card last held. Locked cards are skipped. null when every card is locked.
+export function nextCard(view, game, dir = 1) {
+  const cards = cardList(game, view.player);
+  const n = cards.length;
+  if (!n) return null;
+  let at = view.armed ? cards.findIndex((c) => c.kind === view.armed.kind && c.key === view.armed.key) : -1;
+  if (at < 0) {
+    // The first step lands on the card last held. While every party is empty it lands on the first
+    // unit instead, so a child's first "RB, then B" buys somebody. A card just unlocked between
+    // rounds (view.freshFirst) wins over both: the toast and the hint line point at it.
+    let from = clamp(finite(view.lastCard), 0, n - 1);
+    const p = game.players[view.player];
+    if (p && p.parties.every(empty) && !view.freshFirst) {
+      const u = cards.findIndex((c) => c.kind === 'unit' && !c.locked);
+      if (u >= 0) from = u;
+    }
+    at = from - dir;
+  }
+  for (let k = 1; k <= n; k++) {
+    const j = (((at + dir * k) % n) + n) % n;
+    if (!cards[j].locked) return { ...cards[j], index: j };
+  }
+  return null;
 }
 
 // A unit's or building's name in a player's faction.
@@ -131,13 +223,20 @@ function makeView(player, device, rect) {
     flags: [], alerts: [], toasts: [],
     shake: 0,
     time: 0, zoomStep: START_ZOOM, aiming: false, hoverHud: null, rtWill: null, out: false, lastCard: 0,
+    padStyle: null, away: false, fresh: null, freshFirst: false, clear: null, pointing: false,
+    // When these last happened, in view.time, so the hint line can follow up for a few seconds.
+    marchedAt: -99, jumpedAt: -99, exiledAt: -99,
   };
 }
 
 // Smaller windows look a little farther out, so four players on one screen still see a fight.
-function zoomFor(view) {
-  const k = Math.sqrt(Math.min(view.rect.w / 960, view.rect.h / 540));
-  return ZOOMS[view.zoomStep] * clamp(k, 0.82, 1);
+// A compact window (the HUD says so) sizes its zoom to the strip of world between the HUD's bands.
+function zoomFor(view, layout) {
+  const C = layout && layout.clear;
+  const f = layout && layout.compact && C
+    ? clamp(C.h / 350, 0.7, 1)
+    : clamp(Math.sqrt(Math.min(view.rect.w / 960, view.rect.h / 540)), 0.82, 1);
+  return ZOOMS[view.zoomStep] * f;
 }
 
 // World to window, and back. sx = rect.w / 2 + (x - cam.x) * zoom (SPEC 7.1).
@@ -183,6 +282,8 @@ function tidyInput(s) {
     pressed: s.pressed || NO_BUTTONS,
     released: s.released || NO_BUTTONS,
     nav: s.nav || NO_BUTTONS,
+    // What the pad's buttons are called, if the input says: 'xbox' | 'ps' | 'switch'.
+    style: typeof s.style === 'string' ? s.style : null,
   };
 }
 
@@ -222,12 +323,16 @@ function minimapWorld(game, mm, rect, sx, sy) {
 
 // ------------------------------------------------------------------------------------------------
 // What RT means right now. A pure function of the view and the game, so the hint line can ask too.
-// The order is SPEC 7.2's, with one change: with a building card in hand, RT on bare ground never
-// sends the army off (a child aiming for a spot would be very surprised). It explains instead.
+// The order is SPEC 7.2's, with one change: with a card in hand, RT on bare ground never sends the
+// army off (a child aiming for a spot, or "selecting" a Hedgehog, would be very surprised). It
+// explains instead.
 //
 //   { kind: 'build', key, spot }        build there; the card stays in hand
 //   { kind: 'nospot', why }             a building card is in hand but the cursor is not on a spot
-//                                       we can use. why: 'none' | 'taken' | 'notYours'
+//                                       we can use. why: 'none' | 'taken' | 'mine' | 'notYours'
+//                                       ('mine': our own building is there, likely just built)
+//   { kind: 'unitcard' }                a unit card is in hand and the cursor is on the map: B, Y,
+//                                       or X adds it to a party, so RT says so
 //   { kind: 'confirm' }                 the barracks picker is open: send its troops at the one shown
 //   { kind: 'card', card }              the cursor is on a card: pick it up
 //   { kind: 'party', party }            the cursor is on a party badge: same as pressing its button
@@ -257,9 +362,14 @@ export function rtMeaning(view, game) {
   }
   if (armed && armed.kind === 'building') {
     const spot = view.hoverSpot >= 0 ? game.spots[view.hoverSpot] : null;
-    const why = !spot ? 'none' : spot.building !== null ? 'taken' : 'notYours';
+    let why = 'none';
+    if (spot && spot.building !== null) {
+      const b = game.buildingById(spot.building);
+      why = b && b.owner === p.id ? 'mine' : 'taken';
+    } else if (spot) why = 'notYours';
     return { kind: 'nospot', why };
   }
+  if (armed && armed.kind === 'unit') return { kind: 'unitcard' };
   if (view.aiming) return { kind: 'action' };
   if (!armed && view.hoverBuilding !== null) {
     const b = game.buildingById(view.hoverBuilding);
@@ -300,16 +410,30 @@ export function hintFor(view, game) {
   const armed = view.armed;
   const ready = p.action.cooldown <= 0;
 
+  // The "where" buttons, while they matter: R3 when there is trouble, L3 just after a jump away
+  // (or a move to a friend's couch), and the left stick when nothing of ours is in the window.
+  const recent = (at, secs) => view.time - finite(at, -99) < secs;
+  const where = (rank) => {
+    if (view.alerts.some((a) => a.t < LIFE.alert)) add(['r3'], HINT_WORDS.goSee, rank);
+    if (recent(view.exiledAt, RECENT.couch)) add(['l3'], HINT_WORDS.newHome, rank + 0.1);
+    else if (recent(view.jumpedAt, RECENT.jump)) add(['l3'], HINT_WORDS.goHome, rank + 0.1);
+  };
+  // Last on the line, and first to go when it is crowded.
+  const lookAround = () => { if (view.away) add(['move'], HINT_WORDS.lookAround, 6); };
+  const action = (rank) => add(['a'], ready ? actName : HINT_WORDS.soon(actName), ready ? rank : rank + 2);
+
   if (picker && picker.kind === 'party') {
-    add([PARTY_BUTTONS[picker.party]], HINT_WORDS.march, 0);
-    add(['lb', 'rb'], HINT_WORDS.changeRoad, 1);
+    // An empty party has nothing to march, so the line does not offer it.
+    const party = p.parties[picker.party];
+    if (party && !empty(party)) add([PARTY_BUTTONS[picker.party]], HINT_WORDS.march, 0);
+    if (picker.routes.length > 1) add(['lb', 'rb'], HINT_WORDS.changeRoad, 1);
     add(['rt'], rt, 2);
     add(['lt'], HINT_WORDS.neverMind, 3);
     return out;
   }
   if (picker && picker.kind === 'barracks') {
     add(['rt'], rt, 0);
-    add(['lb', 'rb'], HINT_WORDS.changeWhere, 1);
+    if (picker.options.length > 1) add(['lb', 'rb'], HINT_WORDS.changeWhere, 1);
     add(['b', 'y', 'x'], HINT_WORDS.feed, 2);
     add(['lt'], HINT_WORDS.neverMind, 3);
     return out;
@@ -328,21 +452,43 @@ export function hintFor(view, game) {
   if (armed && armed.kind === 'unit') {
     add(['b', 'y', 'x'], HINT_WORDS.recruit(thingName(game, p.id, 'unit', armed.key)), 0);
     add(['lt'], HINT_WORDS.putAway, 1);
-    add(['rt'], m.kind === 'order' ? '' : rt, 2);
+    // On the map, RT only says "use B, Y, or X", which the first part already does.
+    add(['rt'], m.kind === 'unitcard' || m.kind === 'order' ? '' : rt, 2);
     add(['lb', 'rb'], HINT_WORDS.otherCards, 3);
     return out;
   }
   if (view.party !== null && view.party !== undefined) {
     add(['rt'], rt, 0);
     add([PARTY_BUTTONS[view.party]], HINT_WORDS.pickRoad, 1);
-    add(['lt'], HINT_WORDS.letGo(partyName(view.party)), 2);
-    add(['a'], ready ? actName : HINT_WORDS.soon(actName), ready ? 3 : 5);
+    add(['lt'], HINT_WORDS.letGo(partyLabel(view, view.party)), 2);
+    where(2.5);
+    action(3);
+    lookAround();
     return out;
   }
-  add(['rt'], rt, 0);
-  add(['b', 'y', 'x'], HINT_WORDS.pickParty, 1);
-  add(['a'], ready ? actName : HINT_WORDS.soon(actName), ready ? 2 : 4);
+  // Nobody in any party yet: sending or marching can only be refused, so the line leads to a card
+  // (the one RB would pick, which is a unit while every party is empty).
+  if (p.parties.every(empty)) {
+    const next = nextCard(view, game, 1);
+    if (next) add(['lb', 'rb'], HINT_WORDS.pickNamed(thingName(game, p.id, next.kind, next.key)), 0);
+    if (m.kind !== 'order') add(['rt'], rt, 1);
+    where(1.5);
+    action(2);
+    lookAround();
+    return out;
+  }
+  // Just after a march, the party buttons come first: RT now would call the marchers back.
+  if (recent(view.marchedAt, RECENT.march)) {
+    add(['b', 'y', 'x'], HINT_WORDS.pickParty, 0);
+    add(['rt'], rt, 1);
+  } else {
+    add(['rt'], rt, 0);
+    add(['b', 'y', 'x'], HINT_WORDS.pickParty, 1);
+  }
+  where(1.5);
+  action(2);
   add(['lb', 'rb'], HINT_WORDS.pickCard, 3);
+  lookAround();
   return out;
 }
 
@@ -350,16 +496,17 @@ function rtText(m, view, game, actName) {
   const pid = view.player;
   switch (m.kind) {
     case 'build': return HINT_WORDS.build(thingName(game, pid, 'building', m.key));
-    case 'nospot': return m.why === 'taken' ? HINT_WORDS.taken : m.why === 'notYours' ? HINT_WORDS.notYours : HINT_WORDS.glowing;
+    case 'nospot': return m.why === 'taken' ? HINT_WORDS.taken : m.why === 'mine' ? HINT_WORDS.another : m.why === 'notYours' ? HINT_WORDS.notYours : HINT_WORDS.glowing;
+    case 'unitcard': return '';
     case 'confirm': return HINT_WORDS.sendThere;
     case 'card': {
       const name = thingName(game, pid, m.card.kind, m.card.key);
       return m.card.locked ? HINT_WORDS.locked(name) : HINT_WORDS.holdCard(name);
     }
     case 'party': {
-      if (view.armed && view.armed.kind === 'unit') return HINT_WORDS.recruitTo(thingName(game, pid, 'unit', view.armed.key), partyName(m.party));
+      if (view.armed && view.armed.kind === 'unit') return HINT_WORDS.recruitTo(thingName(game, pid, 'unit', view.armed.key), partyLabel(view, m.party));
       if (view.picker && view.picker.kind === 'party' && view.picker.party === m.party) return HINT_WORDS.march;
-      return HINT_WORDS.pickPartyN(partyName(m.party));
+      return HINT_WORDS.pickPartyN(partyLabel(view, m.party));
     }
     case 'aim': return HINT_WORDS.aim(actName);
     case 'look': return HINT_WORDS.look;
@@ -368,18 +515,45 @@ function rtText(m, view, game, actName) {
       const b = game.buildingById(m.building);
       return HINT_WORDS.pointBarracks(b ? thingName(game, pid, 'building', b.kind) : 'Barracks');
     }
-    case 'order':
+    case 'order': {
       if (view.picker && view.picker.kind === 'party') return HINT_WORDS.goCursor;
-      return m.party === null ? HINT_WORDS.sendAll : HINT_WORDS.sendParty(partyName(m.party));
+      if (m.party !== null) return HINT_WORDS.sendParty(partyLabel(view, m.party));
+      // With a party out on a road, RT turns it round: say "call", not "send".
+      const p = game.players[pid];
+      return p && p.parties.some((q) => q.state === 'marching' && q.count > 0) ? HINT_WORDS.callAll : HINT_WORDS.sendAll;
+    }
     default: return '';
   }
+}
+
+// How far along a road (or a barracks' way) it parts from every other choice in its list: the
+// first point more than ROAD_APART from all of them, in world units. 0 when it is alone.
+const parted = new WeakMap();
+function partsAt(choice, list) {
+  const others = list.filter((o) => o !== choice && o && o.points && o.points.length > 1);
+  if (!others.length) return 0;
+  const memo = parted.get(choice);
+  if (memo && memo.n === others.length) return memo.d;
+  const pts = choice.points;
+  let walked = 0, found = 0;
+  outer: for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    for (let t = 0; t < len; t += 25) {
+      const x = a.x + ((b.x - a.x) * t) / len, y = a.y + ((b.y - a.y) * t) / len;
+      if (others.every((o) => nearestOnPolyline(o.points, x, y, o.cum || undefined).dist > ROAD_APART)) { found = walked + t; break outer; }
+    }
+    walked += len;
+  }
+  parted.set(choice, { n: others.length, d: found });
+  return found;
 }
 
 // ------------------------------------------------------------------------------------------------
 // The controller
 // ------------------------------------------------------------------------------------------------
 
-export function createController(game, { player, device = 'kbm', rect, hud = null, sfx = null, minimap = null } = {}) {
+export function createController(game, { player, device = 'kbm', rect, hud = null, sfx = null, minimap = null, coach: coaching = true } = {}) {
   const view = makeView(player, device, rect);
   const me = () => game.players[view.player] || null;
   const say = (name) => { if (typeof sfx === 'function') { try { sfx(name); } catch { /* sound is optional */ } } };
@@ -388,50 +562,146 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
   let dragLook = false;          // RT went down on the minimap and is still held
   let lastPointer = null;        // where the mouse was last frame, in page px
   let mouseLed = false;          // the mouse moved the cursor last (so it may push the window's edge)
+  let savedCam = null;           // where the window was before a picker moved it to show a road
+  // The first-game coach. It stays quiet for a player who already has somebody in a party.
+  // said: the lesson showing now, so the next one (or the end of the lessons) can take it down.
+  const coach = { step: 0, party: 0, recruited: false, said: '', done: !coaching || game.round > 1 || !me() || !me().parties.every(empty) };
+  const word = (button) => buttonWord(glyphKind(view), button);
+  const pname = (i) => partyLabel(view, i);
 
   // Input.poll says whether the mouse moved. A hand-made state may not, so then we look ourselves.
   const pointerMoved = (pt) => pt.moved === true
     || (pt.moved === undefined && (!lastPointer || lastPointer.x !== pt.x || lastPointer.y !== pt.y));
 
-  // Start looking at our own keep, with the cursor in the middle.
-  view.cam.zoom = zoomFor(view);
+  // Start looking at home, with the cursor in the middle of the world we can see. The first press
+  // of LB or RB picks up the first unit card.
+  view.lastCard = Math.max(0, cardList(game, view.player).findIndex((c) => c.kind === 'unit'));
+  view.cam.zoom = zoomFor(view, getLayout());
   view.cursor.sx = view.rect.w / 2;
   view.cursor.sy = view.rect.h / 2;
-  lookHome();
+  lookHome(true);
+  {
+    const C = (getLayout() || {}).clear;
+    if (C) view.cursor.sy = C.y + C.h / 2;
+  }
   syncCursor(view);
 
-  function lookHome() {
+  // The box round home: our keep (or the one we sleep at) and its zone's build spots, padded.
+  function homeBox() {
     const p = me();
     const keep = p ? game.buildingById(p.home) || game.buildingById(p.keep) || game.slotKeeps?.[p.slot] : null;
-    if (keep) { view.cam.x = keep.x; view.cam.y = keep.y; } else { view.cam.x = game.map.width / 2; view.cam.y = game.map.height / 2; }
+    if (!keep) return null;
+    const zone = game.zones.find((z) => z.home === keep.owner);
+    // The keep's picture stands up from its foot. Counting part of it keeps a top seat's keep from
+    // hiding under the top bar; counting all of it would push its far spots under the bottom strip.
+    const pts = [keep, { x: keep.x, y: keep.y - KEEP_TOP }, ...((zone && zone.spots) || []).map((i) => game.spots[i]).filter(Boolean)];
+    const x0 = Math.min(...pts.map((q) => q.x)) - HOME_PAD, x1 = Math.max(...pts.map((q) => q.x)) + HOME_PAD;
+    const y0 = Math.min(...pts.map((q) => q.y)) - HOME_PAD, y1 = Math.max(...pts.map((q) => q.y)) + HOME_PAD;
+    return { keep, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0 };
+  }
+
+  // The window goes home. With the HUD's clear band (the world between its top and bottom bands),
+  // the keep and its spots sit in the middle of that band, and fit picks the zoom step that shows
+  // all of them. Without a HUD, the keep sits in the middle of the window.
+  function lookHome(fit = false) {
+    const B = homeBox();
+    const L = getLayout();
+    const C = L && L.clear;
+    if (!B) { view.cam.x = game.map.width / 2; view.cam.y = game.map.height / 2; }
+    else if (!C) { view.cam.x = B.keep.x; view.cam.y = B.keep.y; }
+    else {
+      if (fit) {
+        view.zoomStep = 1;
+        const z = zoomFor(view, L);
+        if (B.w * z > C.w || B.h * z > C.h) view.zoomStep = 0;
+      }
+      view.cam.zoom = zoomFor(view, L);
+      view.cam.x = B.cx;
+      view.cam.y = B.cy - (C.y + C.h / 2 - view.rect.h / 2) / view.cam.zoom;
+    }
     clampCam(view, game.map);
   }
 
   function jumpTo(x, y) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    savedCam = null;   // the player chose where to look, so a picker closing leaves it there
     view.cam.x = x;
     view.cam.y = y;
     clampCam(view, game.map);
     syncCursor(view);
   }
 
-  function addToast(text) {
+  // Two kinds of toast. 'news' hangs in a column under the money. 'no' is a refusal: only the
+  // newest is kept, it is short, and the HUD shows it in the hint box, where the child is reading.
+  function addToast(text, kind = 'news', life = 0) {
     if (!text) return;
+    if (kind === 'no') {
+      view.toasts = view.toasts.filter((t) => t.kind !== 'no');
+      view.toasts.push({ text, t: 0, kind: 'no', life: LIFE.no });
+      return;
+    }
     const same = view.toasts.findIndex((t) => t.text === text);
     if (same >= 0) view.toasts.splice(same, 1);
-    view.toasts.push({ text, t: 0 });
-    while (view.toasts.length > MAX_TOASTS) view.toasts.shift();
+    view.toasts.push({ text, t: 0, kind: 'news', life: life || LIFE.toast });
+    let news = view.toasts.filter((t) => t.kind !== 'no').length;
+    while (news-- > MAX_TOASTS) view.toasts.splice(view.toasts.findIndex((t) => t.kind !== 'no'), 1);
   }
+  const clearRefusals = () => { view.toasts = view.toasts.filter((t) => t.kind !== 'no'); };
 
   // A refusal we spotted ourselves: a toast and the same "nope" sound the sim's denied event makes.
   function refuse(text) {
-    addToast(text);
+    addToast(text, 'no');
     say('denied');
+  }
+
+  // In a short window, a picker moves the window to show the road being picked (the window would
+  // otherwise show the keep, with the road running under the banner), and puts it back after.
+  function framePicker() {
+    const pk = view.picker;
+    const L = pk && getLayout();
+    const C = L && L.clear;
+    if (!C || C.h >= SHORT_BAND) return;
+    const list = pk.kind === 'party' ? pk.routes : pk.options;
+    const choice = list[pk.index];
+    const pts = choice && choice.points;
+    if (!pts || pts.length < 2) return;
+    if (!savedCam) savedCam = { x: view.cam.x, y: view.cam.y, step: view.zoomStep };
+    // Roads often share their first stretch out of the gate. The window goes to just past where
+    // this one parts from the others, so stepping through them shows a different road each time.
+    const total = finite(choice.length, polylineLength(pts));
+    const d = clamp(partsAt(choice, list) + 150, Math.min(ROAD_LOOK, total), Math.max(ROAD_LOOK, total - 100));
+    const at = pointAlong(pts, d, choice.cum || undefined);
+    // The road goes in the middle of what the banner leaves of the clear band.
+    const top = L.banner ? Math.max(C.y, L.banner.y + L.banner.h) : C.y;
+    view.zoomStep = 0;
+    view.cam.zoom = zoomFor(view, L);
+    view.cam.x = at.x;
+    view.cam.y = at.y - ((top + C.y + C.h) / 2 - view.rect.h / 2) / view.cam.zoom;
+    clampCam(view, game.map);
+    syncCursor(view);
+  }
+
+  // Closes a picker, and puts the window back where it was if the picker moved it. An order given
+  // from the picker leaves the window where the player was pointing (restore false).
+  function closePicker(restore = true) {
+    view.picker = null;
+    if (savedCam && restore) {
+      view.zoomStep = savedCam.step;
+      view.cam.zoom = zoomFor(view, getLayout());
+      view.cam.x = savedCam.x;
+      view.cam.y = savedCam.y;
+      clampCam(view, game.map);
+      syncCursor(view);
+    }
+    savedCam = null;
   }
 
   function info(extra = {}) {
     const p = me();
-    return { faction: p ? p.faction : null, ...extra };
+    const out = { faction: p ? p.faction : null, ...extra };
+    // Refusals that name a party use this view's name for it.
+    if (Number.isInteger(out.party)) out.partyLabel = pname(out.party);
+    return out;
   }
 
   function getLayout() {
@@ -447,8 +717,9 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     if (i < 0) return false;
     view.armed = { kind, key };
     view.aiming = false;
-    view.picker = null;
+    if (view.picker) closePicker();
     view.lastCard = i;
+    view.freshFirst = false;
     return true;
   }
 
@@ -465,21 +736,14 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
       if (list.length > 1) {
         pk.index = (pk.index + dir + list.length) % list.length;
         say('ui_move');
+        framePicker();
       }
       return;
     }
-    const cards = cardList(game, view.player);
-    const n = cards.length;
-    if (!n) return;
-    let at = view.armed ? cards.findIndex((c) => c.kind === view.armed.kind && c.key === view.armed.key) : -1;
-    if (at < 0) at = clamp(view.lastCard, 0, n - 1) - dir; // the first step lands on the card last held
-    for (let k = 1; k <= n; k++) {
-      const j = (((at + dir * k) % n) + n) % n;
-      if (!cards[j].locked) {
-        arm(cards[j].kind, cards[j].key);
-        say('ui_move');
-        return;
-      }
+    const next = nextCard(view, game, dir);
+    if (next) {
+      arm(next.kind, next.key);
+      say('ui_move');
     }
   }
 
@@ -495,12 +759,13 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     putAway();
     view.party = i;
     const routes = game.routesFor(view.player);
-    if (!routes.length) { view.picker = null; refuse(UI_WORDS.noRoads); return; }
+    if (!routes.length) { closePicker(); refuse(UI_WORDS.noRoads); return; }
     const party = p.parties[i];
     let index = routes.findIndex((r) => r.id === party.lastRoute);
     if (index < 0) index = routes.findIndex((r) => r.id === party.route);
     view.picker = { kind: 'party', party: i, routes, index: Math.max(0, index) };
     say('ui_pick');
+    framePicker();
   }
 
   function barracksOptions(b) {
@@ -527,6 +792,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     putAway();
     view.picker = { kind: 'barracks', building: b.id, options, index: Math.max(0, index) };
     say('ui_pick');
+    framePicker();
     return true;
   }
 
@@ -536,12 +802,12 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     if (!pk) return;
     if (pk.kind === 'barracks') {
       const b = game.buildingById(pk.building);
-      if (!b || b.owner !== view.player) { view.picker = null; return; }
+      if (!b || b.owner !== view.player) { closePicker(); return; }
       const targets = game.targetsFor(view.player);
       if (targets.length !== pk.options.length || pk.options.some((o, i) => o.target !== targets[i])) {
         const was = pk.options[pk.index] && pk.options[pk.index].target;
         pk.options = barracksOptions(b);
-        if (!pk.options.length) { view.picker = null; return; }
+        if (!pk.options.length) { closePicker(); return; }
         pk.index = Math.max(0, pk.options.findIndex((o) => o.target === was));
       }
       return;
@@ -549,7 +815,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     const routes = game.routesFor(view.player);
     if (routes.length !== pk.routes.length || routes.some((r, i) => r !== pk.routes[i])) {
       const was = pk.routes[pk.index] && pk.routes[pk.index].id;
-      if (!routes.length) { view.picker = null; return; }
+      if (!routes.length) { closePicker(); return; }
       pk.routes = routes;
       pk.index = Math.max(0, routes.findIndex((r) => r.id === was));
     }
@@ -557,14 +823,19 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
 
   function send(cmd, words = {}) {
     const res = game.command(view.player, cmd);
-    if (!res || !res.ok) addToast(refusal(res ? res.reason : 'bad', info(words)));
+    if (!res || !res.ok) addToast(refusal(res ? res.reason : 'bad', info(words)), 'no');
     return !!(res && res.ok);
   }
+
+  const buildingName = (b) => thingName(game, view.player, 'building', b ? b.kind : 'barracks');
 
   function recruit(key, i) {
     const p = me();
     if (!p.unlocked[key]) { refuse(refusal('locked', info({ key }))); return; }
-    send({ type: 'recruit', unit: key, party: i }, { party: i, key });
+    if (!send({ type: 'recruit', unit: key, party: i }, { party: i, key })) return;
+    if (!coach.recruited) { coach.recruited = true; coach.party = i; }
+    // Out on the map, a party does not wait for its new member, and nothing on the map says so.
+    if (p.parties[i].state !== 'home') addToast(UI_WORDS.waits(thingName(game, p.id, 'unit', key), word(PARTY_BUTTONS[i])));
   }
 
   function march() {
@@ -575,9 +846,16 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     const party = me().parties[pk.party];
     // Marched, or there was nobody to march: either way the picker is done with. Left open on an
     // empty party, LB and RB would change roads, and a child hunting for a unit card would be stuck.
-    if (marched || (!party.reserve.length && !party.count)) {
-      view.picker = null;
+    if (marched || empty(party)) {
+      closePicker();
       view.party = null;
+    }
+    if (marched) {
+      view.marchedAt = view.time;
+      coach.done = true;
+      // Off they go, and off goes the window's attention: say where to, so the child knows it worked.
+      const who = route.target !== null && route.target !== undefined ? colorName(game, route.target) : '';
+      if (who) addToast(UI_WORDS.marched(pname(pk.party), who));
     }
   }
 
@@ -587,23 +865,33 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     const pk = view.picker;
     if (pk && pk.kind === 'barracks') {
       if (send({ type: 'assign', building: pk.building, mode: 'party', party: i }, { party: i })) {
-        view.picker = null;
+        const b = game.buildingById(pk.building);
+        closePicker();
         say('ui_pick');
+        addToast(UI_WORDS.barracksFeeds(buildingName(b), pname(i)));
       }
       return;
     }
     if (pk && pk.kind === 'party' && pk.party === i) { march(); return; }
+    // Nobody in it and nobody out: its roads could only be refused, so say what to do instead.
+    const party = me().parties[i];
+    if (party && empty(party)) { refuse(UI_WORDS.emptyParty(pname(i), word(PARTY_BUTTONS[i]))); return; }
     openPartyPicker(i);
   }
 
   function fireAction() {
     const c = view.cursor;
+    const p = me();
+    const name = FACTIONS[p.faction].action.name;
+    // An action with a ring that has nobody in it is spent for nothing. Say so, kindly.
+    const r = finite(p.action.radius);
+    const someone = !(r > 0) || game.units.some((u) => u && !u.dead && u.team !== p.team && Math.hypot(u.x - c.x, u.y - c.y) <= r + finite(u.radius));
     if (send({ type: 'action', x: c.x, y: c.y })) {
       view.aiming = false;
       // "It is ready" is old news now.
-      const p = me();
-      const ready = toast('ready', { name: FACTIONS[p.faction].action.name });
+      const ready = toast('ready', { name });
       view.toasts = view.toasts.filter((t) => t.text !== ready);
+      if (!someone) addToast(UI_WORDS.caught(name));
     }
   }
 
@@ -612,17 +900,25 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     const c = view.cursor;
     switch (m.kind) {
       case 'build':
-        send({ type: 'build', kind: m.key, spot: m.spot }, { key: m.key });
+        // It worked, so any "point at a glowing spot" still showing is old news.
+        if (send({ type: 'build', kind: m.key, spot: m.spot }, { key: m.key })) clearRefusals();
         return;
       case 'nospot':
-        refuse(m.why === 'taken' ? UI_WORDS.taken : m.why === 'notYours' ? refusal('spot', info()) : UI_WORDS.noSpot);
+        refuse(m.why === 'taken' ? UI_WORDS.taken : m.why === 'mine' ? UI_WORDS.mine : m.why === 'notYours' ? refusal('spot', info()) : UI_WORDS.noSpot);
         return;
+      case 'unitcard': {
+        const [b, y, x] = PARTY_BUTTONS.map(word);
+        refuse(UI_WORDS.unitCard(`${b}, ${y}, or ${x}`));
+        return;
+      }
       case 'confirm': {
         const pk = view.picker;
         const o = pk.options[pk.index];
         if (o && send({ type: 'assign', building: pk.building, mode: 'route', target: o.target })) {
-          view.picker = null;
+          const b = game.buildingById(pk.building);
+          closePicker();
           say('ui_pick');
+          addToast(UI_WORDS.barracksAt(buildingName(b), colorName(game, o.target)));
         }
         return;
       }
@@ -637,16 +933,29 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
       case 'look': lookAtMinimap(); dragLook = true; return;
       case 'action': fireAction(); return;
       case 'barracks': openBarracksPicker(m.building); return;
-      case 'order':
-        if (send({ type: 'order', party: m.party, x: c.x, y: c.y }, { party: m.party })) view.picker = null;
+      case 'order': {
+        // Which parties were out on a road: an order turns them round, and that should not be a surprise.
+        const p = me();
+        const was = p.parties.map((q) => q.state === 'marching' && q.count > 0);
+        if (!send({ type: 'order', party: m.party, x: c.x, y: c.y }, { party: m.party })) return;
+        closePicker(false);
+        const turned = [0, 1, 2].filter((i) => was[i] && (m.party === null || m.party === i) && p.parties[i].state !== 'marching');
+        if (turned.length) addToast(UI_WORDS.stopped(turned.map(pname), m.party === null));
         return;
+      }
       default:
     }
   }
 
   function pressLT() {
     if (view.armed || view.aiming) { putAway(); say('ui_back'); return; }
-    if (view.picker) { view.picker = null; say('ui_back'); return; }
+    if (view.picker) {
+      // One press of B picked the party and opened its roads, so one press of LT lets both go.
+      if (view.picker.kind === 'party') view.party = null;
+      closePicker();
+      say('ui_back');
+      return;
+    }
     if (view.party !== null) { view.party = null; say('ui_back'); }
   }
 
@@ -666,7 +975,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     // Keep the world point under the cursor where it is.
     const before = { x: view.cursor.x, y: view.cursor.y };
     view.zoomStep = next;
-    view.cam.zoom = zoomFor(view);
+    view.cam.zoom = zoomFor(view, getLayout());
     view.cam.x = before.x - (view.cursor.sx - view.rect.w / 2) / view.cam.zoom;
     view.cam.y = before.y - (view.cursor.sy - view.rect.h / 2) / view.cam.zoom;
     clampCam(view, game.map);
@@ -682,12 +991,17 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
       cam.x += mv.x * CAM_SPEED * dt / cam.zoom;
       cam.y += mv.y * CAM_SPEED * dt / cam.zoom;
     }
-    // The right stick moves the cursor, gently for a light touch and fast for a full push.
+    // The right stick moves the cursor, gently for a light touch and fast for a full push. Over a
+    // card, a badge, the action, or a spot we may build on, it slows down, so a thumb pushing hard
+    // can still stop on the thing it was going for.
     const ax = input.aim.x, ay = input.aim.y, m = Math.min(1, Math.hypot(ax, ay));
     let pushX = 0, pushY = 0;
     if (m > 0) {
       mouseLed = false;
-      const speed = CURSOR_SPEED * (0.25 * m + 0.75 * m * m);
+      const h = view.hoverHud;
+      const onTarget = (h && (h.type === 'card' || h.type === 'party' || h.type === 'action'))
+        || (view.armed && view.armed.kind === 'building' && view.hoverSpot >= 0 && game.canBuild(view.player, view.hoverSpot));
+      const speed = CURSOR_SPEED * (0.25 * m + 0.75 * m * m) * (onTarget ? FRICTION : 1);
       const nx = cursor.sx + (ax / Math.hypot(ax, ay)) * speed * dt;
       const ny = cursor.sy + (ay / Math.hypot(ax, ay)) * speed * dt;
       // Pushing past the edge scrolls the window instead.
@@ -787,7 +1101,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     const old = (list, life) => {
       for (const it of list) it.t += dt;
       let k = 0;
-      for (let i = 0; i < list.length; i++) if (list[i].t < life) list[k++] = list[i];
+      for (let i = 0; i < list.length; i++) if (list[i].t < (list[i].life || life)) list[k++] = list[i];
       list.length = k;
     };
     old(view.flags, LIFE.flag);
@@ -796,23 +1110,86 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     view.shake = view.shake > 0.05 ? view.shake * Math.exp(-dt * 7) : 0;
   }
 
+  // Is anything of ours (a unit or a building) inside the window?
+  function oursInView() {
+    const { cam, rect } = view;
+    const hw = rect.w / 2 / cam.zoom, hh = rect.h / 2 / cam.zoom;
+    const near = (o) => o && !o.dead && o.owner === view.player && Math.abs(o.x - cam.x) < hw && Math.abs(o.y - cam.y) < hh;
+    return game.buildings.some(near) || game.units.some(near);
+  }
+
+  // The first-game coach: a lesson when the money has had a moment to grow, one when a unit card is
+  // first in hand, and one after the first recruit. Each shows once; the first march ends it.
+  // Each lesson takes the place of the one before, and a lesson that no longer fits what is in hand
+  // goes: "Press B to add it" with a mine in hand, or "Press B twice" after the march, would fib.
+  function coachSay(text) {
+    unCoach();
+    coach.said = text;
+    addToast(text, 'news', LIFE.coach);
+  }
+  function unCoach() {
+    if (coach.said) view.toasts = view.toasts.filter((t) => t.text !== coach.said);
+    coach.said = '';
+  }
+
+  function coachStep() {
+    if (coach.done || game.phase !== 'fight' || game.round > 1) {
+      coach.done = true;
+      if (coach.said) unCoach();
+      return;
+    }
+    const holdingUnit = !!(view.armed && view.armed.kind === 'unit');
+    if (!coach.recruited) {
+      if (coach.step < 1 && view.time >= 3 && !view.armed && !view.picker) {
+        const next = nextCard(view, game, 1);
+        if (next && next.kind === 'unit') coachSay(UI_WORDS.coachCard(word('rb'), thingName(game, view.player, 'unit', next.key)));
+        coach.step = 1;
+      }
+      if (coach.step < 2 && holdingUnit) {
+        coachSay(UI_WORDS.coachAdd(word('b'), pname(0)));
+        coach.step = 2;
+      }
+      // Stepped on to a building card: "add it to party B" no longer fits.
+      if (coach.step === 2 && !holdingUnit && coach.said) unCoach();
+      return;
+    }
+    if (coach.step < 3) {
+      const b = word(PARTY_BUTTONS[coach.party]);
+      coachSay(holdingUnit ? UI_WORDS.coachMarchHolding(word('lt'), b) : UI_WORDS.coachMarch(b));
+      coach.step = 3;
+    }
+  }
+
+  // Every round starts with empty hands: a party picked or a card held two minutes and a round of
+  // cards ago is forgotten, and would only make RT do something surprising.
+  function emptyHands() {
+    closePicker();
+    view.party = null;
+    view.armed = null;
+    view.aiming = false;
+  }
+
   function update(state, dt) {
     dt = clamp(finite(dt), 0, 0.25);
     const input = tidyInput(state);
+    if (input.style) view.padStyle = input.style;
+    if (input.pointer) view.pointing = true;
     view.time += dt;
     age(dt);
     const p = me();
     view.out = !!p && !p.alive;
 
     if (game.phase !== lastPhase) {
-      if (game.phase === 'intermission') { view.pickIndex = 0; view.picker = null; view.aiming = false; }
-      if (game.phase === 'over') { view.picker = null; view.aiming = false; view.armed = null; view.party = null; }
+      if (game.phase === 'intermission') { view.pickIndex = 0; view.fresh = null; view.freshFirst = false; emptyHands(); }
+      if (game.phase === 'fight' || game.phase === 'over') emptyHands();
       lastPhase = game.phase;
     }
     if (!p) { view.rtWill = null; return; }
 
     if (game.phase === 'intermission') {
-      intermission(input, getLayout());
+      const L = getLayout();
+      intermission(input, L);
+      view.clear = L && L.clear ? { ...L.clear } : null;
       view.rtWill = null;
       return;
     }
@@ -824,7 +1201,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     hover(getLayout(), false);
 
     if (game.phase === 'over' || !p.alive) {
-      if (!p.alive) { view.armed = null; view.picker = null; view.party = null; view.aiming = false; }
+      if (!p.alive) emptyHands();
       view.rtWill = null;
       return;
     }
@@ -841,19 +1218,26 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     if (pr.rt) pressRT();
     else if (dragLook && input.held.rt && view.hoverHud && view.hoverHud.type === 'minimap') lookAtMinimap();
     if (pr.l3) {
-      if (game.buildingById(p.home)) { lookHome(); syncCursor(view); } else refuse(UI_WORDS.noHome);
+      if (game.buildingById(p.home)) { savedCam = null; lookHome(); syncCursor(view); view.jumpedAt = -99; view.exiledAt = -99; } else refuse(UI_WORDS.noHome);
     }
     if (pr.r3) {
       const last = view.alerts[view.alerts.length - 1];
-      if (last) jumpTo(last.x, last.y); else addToast(UI_WORDS.quiet);
+      if (last) { jumpTo(last.x, last.y); view.jumpedAt = view.time; } else addToast(UI_WORDS.quiet);
     }
 
-    // The action coming back is news.
+    // The action coming back is news, and has a little sound of its own.
     const cd = p.action.cooldown;
-    if (lastCooldown > 0 && cd <= 0 && game.phase === 'fight') addToast(toast('ready', { name: FACTIONS[p.faction].action.name }));
+    if (lastCooldown > 0 && cd <= 0 && game.phase === 'fight') {
+      addToast(toast('ready', { name: FACTIONS[p.faction].action.name }));
+      say('ready');
+    }
     lastCooldown = cd;
 
-    hover(getLayout(), false);
+    coachStep();
+    view.away = !oursInView();
+    const L = getLayout();
+    hover(L, false);
+    view.clear = L && L.clear ? { ...L.clear } : null;
     view.rtWill = rtMeaning(view, game);
   }
 
@@ -865,7 +1249,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     view.rect = { x: finite(rect.x), y: finite(rect.y), w, h };
     view.cursor.sx *= kx;
     view.cursor.sy *= ky;
-    view.cam.zoom = zoomFor(view);
+    view.cam.zoom = zoomFor(view, getLayout());
     clampCam(view, game.map);
     syncCursor(view);
   }
@@ -886,6 +1270,13 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
         case 'order':
           if (ev.player === id) view.flags.push({ x: ev.x, y: ev.y, t: 0, party: ev.party ?? null });
           break;
+        // The coach follows what really happened, however it came about.
+        case 'recruit':
+          if (ev.player === id && !coach.recruited) { coach.recruited = true; coach.party = ev.party ?? 0; }
+          break;
+        case 'march':
+          if (ev.player === id) coach.done = true;
+          break;
         case 'captured': {
           const zone = game.zones[ev.zone];
           const name = zone ? zone.name : undefined;
@@ -896,15 +1287,40 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
         case 'razed':
           if (ev.owner === id && ev.kind !== 'keep' && p) addToast(toast('razed', { name: thingName(game, id, 'building', ev.kind) }));
           break;
+        case 'built': {
+          // A new barracks picks its own target. Say which, and how to change it.
+          if (ev.owner !== id || ev.kind !== 'barracks') break;
+          const b = game.buildingById(ev.building);
+          if (!b || !b.assign || b.assign.mode !== 'route') break;
+          const kind = glyphKind(view);
+          addToast(UI_WORDS.barracksBuilt(thingName(game, id, 'building', 'barracks'), colorName(game, b.assign.target), UI_WORDS.pointAndPress(kind === 'kbm' ? null : word('rt'))), 'news', LIFE.coach);
+          break;
+        }
         case 'exiled':
-          if (ev.player === id) addToast(toast('exiled'));
-          else if (ev.host === id && game.players[ev.player]) addToast(toast('host', { name: game.players[ev.player].name }));
+          if (ev.player === id) {
+            addToast(toast('exiled'));
+            addToast(UI_WORDS.couch(colorName(game, ev.host)), 'news', LIFE.coach);
+            view.exiledAt = view.time;
+          } else if (ev.host === id && game.players[ev.player]) addToast(toast('host', { name: colorName(game, ev.player) }));
           break;
         case 'eliminated':
           if (ev.player === id) addToast(toast('eliminated'));
           break;
+        case 'pick': {
+          // A new card is news for the next round: it gets a tag, and the first RB lands on it.
+          if (ev.player !== id || !p) break;
+          const up = game.upgradeInfo(id, ev.upgrade);
+          if (!up || up.kind !== 'unlock' || !up.key) break;
+          view.fresh = { kind: FACTIONS[p.faction].units[up.key] ? 'unit' : 'building', key: up.key };
+          break;
+        }
         case 'round_start':
           if (ev.round > 1) addToast(toast('roundStart', { round: ev.round, rounds: game.rounds }));
+          if (view.fresh && p) {
+            const i = cardList(game, id).findIndex((c) => c.kind === view.fresh.kind && c.key === view.fresh.key);
+            if (i >= 0) { view.lastCard = i; view.freshFirst = true; }
+            addToast(toast('unlocked', { name: thingName(game, id, view.fresh.kind, view.fresh.key) }));
+          }
           break;
         case 'boom': {
           // A big bang on screen gives the window a little wobble. shake is in CSS px.

@@ -33,6 +33,25 @@ test('the keyboard and each gamepad are devices', () => {
   for (const name of BUTTONS) assert.ok(LABELS.pad[name] && LABELS.kbm[name], name);
 });
 
+test('a gamepad says what its buttons are called, so a PlayStation pad sees its own', () => {
+  const { input, pad } = rig();
+  assert.equal(input.poll('pad0').style, 'xbox', 'a pad with no name gets the Xbox names');
+  pad.id = 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)';
+  assert.equal(input.poll('pad0').style, 'ps');
+  pad.id = 'Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)';
+  assert.equal(input.poll('pad0').style, 'switch');
+  assert.equal(input.poll('kbm').style, null, 'the keyboard has no pad style');
+});
+
+test('a tap or a pointer lifting counts as a gesture, so the band can start', () => {
+  const { input, fire } = rig();
+  let n = 0;
+  input.onGesture = () => { n++; };
+  fire('pointerup');
+  fire('touchend');
+  assert.equal(n, 2);
+});
+
 test('a gamepad button is pressed for one frame, held after, and released once', () => {
   const { input, pad } = rig();
   pad.buttons[7] = { pressed: false, value: 0.9 }; // the right trigger, squeezed

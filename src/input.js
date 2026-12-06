@@ -20,7 +20,9 @@
 //   for (const id of input.devices()) { const s = input.poll(id); if (s.pressed.rt) ... }
 //   input.endFrame();   // once, after every device has been polled
 //
-// poll(id) gives { id, move: {x, y}, aim: {x, y}, pointer, held, pressed, released, nav }.
+// poll(id) gives { id, move: {x, y}, aim: {x, y}, pointer, held, pressed, released, nav, style }.
+// style is what a gamepad's buttons are called ('xbox' | 'ps' | 'switch', see padStyle), or null
+// for the keyboard.
 // y is positive downward, like the screen. held, pressed, and released have one true or false for
 // each button name. pressed is true only on the frame the button went down. nav is for menus:
 // { left, right, up, down }, true for one frame when a stick or the D-pad is pushed that way, and
@@ -48,6 +50,16 @@ export const LABELS = {
   kbm: { move: 'W A S D', aim: 'Mouse', rt: 'Click', lt: 'Right click', a: 'Space', b: '1', y: '2', x: '3', lb: 'Q', rb: 'E', up: 'Up arrow', down: 'Down arrow', left: 'Left arrow', right: 'Right arrow', l3: 'H', r3: 'G', start: 'Esc', back: 'Tab' },
 };
 export const deviceKind = (id) => (id.startsWith('pad') ? 'pad' : 'kbm');
+
+// What a gamepad's buttons are called, from the id string the browser gives it, so a PlayStation
+// or Switch pad is shown its own buttons. Sony is vendor 054c, Nintendo 057e. Anything else gets
+// the Xbox names. poll() passes it on as state.style.
+export function padStyle(id) {
+  const s = String(id || '').toLowerCase();
+  if (/054c|dualsense|dualshock|playstation/.test(s)) return 'ps';
+  if (/057e|nintendo|joy-con|switch pro/.test(s)) return 'switch';
+  return 'xbox';
+}
 export const deviceName = (id) => (id.startsWith('pad') ? `Gamepad ${Number(id.slice(3)) + 1}` : 'Keyboard and mouse');
 
 const DEAD = 0.18;
@@ -92,6 +104,9 @@ export class Input {
       if (e.button === 0) this.mouse.left = false;
       if (e.button === 2) this.mouse.right = false;
     });
+    // A TV browser's remote or a touch screen may send only these. Each counts as a gesture, so
+    // the band can start.
+    for (const type of ['pointerup', 'touchend']) target.addEventListener(type, () => { if (this.onGesture) this.onGesture(); }, { passive: true });
     target.addEventListener('contextmenu', (e) => { if (!typing(e)) e.preventDefault(); });
     target.addEventListener('wheel', (e) => { this.mouse.wheel += Math.sign(e.deltaY); }, { passive: true });
   }
@@ -107,7 +122,7 @@ export class Input {
   // What a device is doing right now, with no memory of the frame before.
   read(id) {
     const held = Object.fromEntries(BUTTONS.map((name) => [name, false]));
-    let move = { x: 0, y: 0 }, aim = { x: 0, y: 0 }, pointer = null;
+    let move = { x: 0, y: 0 }, aim = { x: 0, y: 0 }, pointer = null, style = null;
     if (id.startsWith('pad')) {
       const pad = (this.getGamepads() || [])[Number(id.slice(3))];
       if (pad) {
@@ -117,6 +132,7 @@ export class Input {
         }
         move = stick(pad.axes[0] || 0, pad.axes[1] || 0);
         aim = stick(pad.axes[2] || 0, pad.axes[3] || 0);
+        style = padStyle(pad.id);
       }
     } else {
       const d = (code) => this.down.has(code);
@@ -130,7 +146,7 @@ export class Input {
       move = { x: x / len, y: y / len };
       if (this.mouse.seen) pointer = { x: this.mouse.x, y: this.mouse.y, moved: this.mouse.moved };
     }
-    return { id, move, aim, pointer, held };
+    return { id, move, aim, pointer, held, style };
   }
 
   // Like read, and also which buttons went down or came up since this device was last polled.

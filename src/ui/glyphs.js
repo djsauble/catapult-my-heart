@@ -4,16 +4,22 @@
 //   const w = drawGlyph(ctx, 'pad', 'rt', x, y, 24);   // x is the left edge, y the middle. Gives back the width used.
 //   glyphWidth('kbm', 'a', 24)                          // the same width, without drawing
 //
-// deviceKind is 'pad' or 'kbm' (deviceKind() in src/input.js turns a device id into one). button is a
+// deviceKind is 'pad' or 'kbm' (deviceKind() in src/input.js turns a device id into one), or a
+// pad's own style: 'ps' (PlayStation) or 'switch' (Nintendo). 'pad' is the Xbox look. button is a
 // name from src/input.js ('a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt', 'l3', 'r3', 'up', 'down',
 // 'left', 'right', 'start', 'back'), or 'move' and 'aim' for the sticks, or 'dpad', 'leftright', and
 // 'updown' for the D-pad with no arm, or two arms, lit. An unknown name draws a plain blank key,
 // never throws. size is the height in CSS pixels.
 //
-// A gamepad gets round colored face buttons, bumper bars, trigger tabs, sticks, and a D-pad.
-// A keyboard gets keycaps with the key's name, and a little mouse for clicks.
+// A gamepad gets round face buttons, bumper bars, trigger tabs, sticks, and a D-pad. An Xbox pad's
+// face buttons wear their colored letters; a PlayStation pad's wear a cross, circle, square, and
+// triangle; a Switch pad's are named by where they sit (its bottom button says B).
+// A keyboard gets keycaps with the key's name. Clicks get a keycap that says which click.
+//
+//   buttonWord(deviceKind, button)   // the button's name for a sentence: 'RB', 'R1', 'E', ...
+//   padStyle(gamepadId)              // 'ps', 'switch', or 'xbox', from a Gamepad's id string
 
-import { LABELS } from '../input.js';
+import { LABELS, padStyle } from '../input.js';
 
 const SERIF = 'Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif';
 const INK = '#1d1b1a';        // outlines, so a glyph reads on dark panels and bright grass alike
@@ -31,6 +37,33 @@ const FACE = {
 };
 
 const ARROWS = { up: 'up', down: 'down', left: 'left', right: 'right' };
+
+// Other pads. The standard mapping is by position, so the game's 'a' is always the bottom button.
+const STYLES = {
+  ps: {
+    face: { a: 'cross', b: 'circle', x: 'square', y: 'triangle' },
+    lb: 'L1', rb: 'R1', lt: 'L2', rt: 'R2', start: 'Options', back: 'Create',
+    words: { a: 'Cross', b: 'Circle', x: 'Square', y: 'Triangle' },
+  },
+  switch: {
+    face: { a: 'B', b: 'A', x: 'Y', y: 'X' },
+    lb: 'L', rb: 'R', lt: 'ZL', rt: 'ZR', start: '+', back: '-',
+    words: { a: 'B', b: 'A', x: 'Y', y: 'X' },
+  },
+};
+const PAD_WORDS = { a: 'A', b: 'B', x: 'X', y: 'Y', lb: 'LB', rb: 'RB', lt: 'LT', rt: 'RT', l3: 'L3', r3: 'R3', start: 'Start', back: 'Back' };
+
+// A button's name, for a sentence: "Press RB", "Press R1", "Press E".
+export function buttonWord(deviceKind, button) {
+  if (deviceKind === 'kbm') return LABELS.kbm[button] || String(button).toUpperCase();
+  const st = STYLES[deviceKind];
+  if (st) return st.words[button] || st[button] || PAD_WORDS[button] || String(button).toUpperCase();
+  return PAD_WORDS[button] || LABELS.pad[button] || String(button).toUpperCase();
+}
+
+// What a gamepad's buttons are called, from the id string the browser gives it. The rule lives in
+// src/input.js, which reads the id and passes it on as state.style.
+export { padStyle };
 
 // How wide each picture is, as a share of its height.
 function padShare(button) {
@@ -69,7 +102,7 @@ const atLeast = (px, size) => Math.round(Math.max(Math.min(10, size * 0.7), px))
 const keyFont = (size, text) => `bold ${atLeast(size * (text.length > 2 ? 0.5 : 0.58), size)}px ${SERIF}`;
 
 function kbmWidth(button, size, ctx) {
-  if (button === 'rt' || button === 'lt' || button === 'aim') return size * 0.74;
+  if (button === 'aim') return size * 0.74;
   if (ARROWS[button] || button === 'dpad' || button === 'leftright' || button === 'updown') return size;
   const text = keyText(button);
   if (!text) return size;
@@ -86,7 +119,7 @@ export function drawGlyph(ctx, deviceKind, button, x, y, size) {
   ctx.save();
   let w;
   try {
-    w = deviceKind === 'kbm' ? drawKey(ctx, button, x, y, size) : drawPad(ctx, button, x, y, size);
+    w = deviceKind === 'kbm' ? drawKey(ctx, button, x, y, size) : drawPad(ctx, button, x, y, size, STYLES[deviceKind] || null);
   } finally {
     ctx.restore();
   }
@@ -97,19 +130,21 @@ export function drawGlyph(ctx, deviceKind, button, x, y, size) {
 // Gamepad
 // ------------------------------------------------------------------------------------------------
 
-function drawPad(ctx, button, x, y, size) {
+function drawPad(ctx, button, x, y, size, style) {
   const w = size * padShare(button);
   const lw = Math.max(1.5, size * 0.08);
   ctx.lineWidth = lw;
   ctx.lineJoin = 'round';
   ctx.strokeStyle = INK;
   const top = y - size / 2;
+  const named = (b) => (style && style[b]) || b.toUpperCase();
 
   if (FACE[button]) {
     const r = size / 2 - lw / 2;
     ctx.beginPath();
     ctx.arc(x + size / 2, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = FACE[button].fill;
+    // Other pads have dark buttons with pale marks, as the real ones do.
+    ctx.fillStyle = style ? '#3a3634' : FACE[button].fill;
     ctx.fill();
     ctx.stroke();
     // A little shine on the top left, so it looks like a button and not a sticker.
@@ -117,7 +152,9 @@ function drawPad(ctx, button, x, y, size) {
     ctx.arc(x + size * 0.36, y - size * 0.2, size * 0.1, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(255,255,255,0.35)';
     ctx.fill();
-    letter(ctx, button.toUpperCase(), x + size / 2, y + size * 0.03, size * 0.6, FACE[button].text);
+    const mark = style && style.face[button];
+    if (style === STYLES.ps) psMark(ctx, mark, x + size / 2, y, size);
+    else letter(ctx, mark || button.toUpperCase(), x + size / 2, y + size * 0.03, size * 0.6, style ? PAPER : FACE[button].text);
     return w;
   }
 
@@ -127,7 +164,7 @@ function drawPad(ctx, button, x, y, size) {
     ctx.fillStyle = KEY;
     ctx.fill();
     ctx.stroke();
-    letter(ctx, button.toUpperCase(), x + w / 2, y + size * 0.03, size * 0.56, INK);
+    letter(ctx, named(button), x + w / 2, y + size * 0.03, size * 0.56, INK);
     return w;
   }
 
@@ -145,7 +182,7 @@ function drawPad(ctx, button, x, y, size) {
     ctx.fillStyle = KEY;
     ctx.fill();
     ctx.stroke();
-    letter(ctx, button.toUpperCase(), x + w / 2, y + size * 0.12, size * 0.54, INK);
+    letter(ctx, named(button), x + w / 2, y + size * 0.12, size * 0.54, INK);
     return w;
   }
 
@@ -174,7 +211,8 @@ function drawPad(ctx, button, x, y, size) {
     ctx.fillStyle = '#4a4644';
     ctx.fill();
     ctx.stroke();
-    letter(ctx, button === 'start' ? 'Start' : 'Back', x + w / 2, y + size * 0.03, size * 0.42, PAPER);
+    const label = style ? style[button] : button === 'start' ? 'Start' : 'Back';
+    letter(ctx, label, x + w / 2, y + size * 0.03, size * (label.length > 5 ? 0.34 : 0.42), PAPER);
     return w;
   }
 
@@ -226,8 +264,10 @@ function drawKey(ctx, button, x, y, size) {
   ctx.lineJoin = 'round';
   ctx.strokeStyle = INK;
 
-  if (button === 'rt' || button === 'lt' || button === 'aim') {
-    mouse(ctx, x, y, size, lw, button === 'rt' ? 'left' : button === 'lt' ? 'right' : null);
+  // Clicks are keycaps that say "Click" and "Right click": two little mice with a different half
+  // lit were too alike to tell apart from the couch. The plain mouse still stands for aiming.
+  if (button === 'aim') {
+    mouse(ctx, x, y, size, lw, null);
     return size * 0.74;
   }
   const w = kbmWidth(button, size, ctx);
@@ -316,6 +356,32 @@ function blank(ctx, x, y, size, lw) {
   ctx.fillStyle = KEY;
   ctx.fill();
   ctx.stroke();
+}
+
+// A PlayStation face button's mark, in pale lines: cross, circle, square, or triangle.
+function psMark(ctx, mark, cx, cy, size) {
+  const r = size * 0.2;
+  ctx.save();
+  ctx.lineWidth = Math.max(1.5, size * 0.09);
+  ctx.strokeStyle = PAPER;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  if (mark === 'cross') {
+    ctx.moveTo(cx - r, cy - r); ctx.lineTo(cx + r, cy + r);
+    ctx.moveTo(cx + r, cy - r); ctx.lineTo(cx - r, cy + r);
+  } else if (mark === 'circle') {
+    ctx.arc(cx, cy, r * 1.05, 0, Math.PI * 2);
+  } else if (mark === 'square') {
+    ctx.rect(cx - r * 0.9, cy - r * 0.9, r * 1.8, r * 1.8);
+  } else {
+    ctx.moveTo(cx, cy - r * 1.15);
+    ctx.lineTo(cx + r * 1.1, cy + r * 0.8);
+    ctx.lineTo(cx - r * 1.1, cy + r * 0.8);
+    ctx.closePath();
+  }
+  ctx.stroke();
+  ctx.restore();
 }
 
 function letter(ctx, text, cx, cy, px, color) {

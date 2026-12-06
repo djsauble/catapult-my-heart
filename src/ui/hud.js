@@ -1,6 +1,8 @@
-// The heads-up display: everything drawn over the world in one player's window. Money, the round
-// and the keeps, the minimap, the panel of cards, the war parties, the action, the hint line, the
-// pickers' banners, toasts, the upgrade cards between rounds, and the player's own cursor, last.
+// The heads-up display: everything drawn over the world in one player's window. A thin band in the
+// player's color along the top edge, money, the round and the keeps, the minimap, the panel of
+// cards, the war parties, the action, the hint line, the pickers' banners, toasts, the upgrade
+// cards between rounds, and the player's own cursor, last. A spectator's window (nobody playing)
+// gets the round, the keeps, the minimap, the song, and "Just watching", with how to stop.
 //
 //   import { createHud } from './ui/hud.js';
 //   const hud = createHud();
@@ -10,15 +12,23 @@
 // ctx is in CSS pixels. Everything is scaled by one number taken from the window's size, so the same
 // layout works from a 640 x 360 quarter of a small screen up to a whole 1920 x 1080 one. The design
 // is drawn for a 960 x 540 window; text is never under 10 px, and never under 13 px at 960 wide.
+// A short window (isCompact) gets a compact layout: one row at the top, one strip at the bottom.
+//
+// Beyond SPEC2 C.3, layout() also gives: compact (true or false); clear, the band of world between
+// the HUD's top and bottom, { x, y, w, h } (the controller frames home and roads in it); banner,
+// where a picker's banner hangs; and dock, top, money, hint, info, and blocks (where RT does nothing).
 //
 // The look is the menus' look, for the in-game parts: flat off-black panels, off-white text and
 // thick plain borders, and lime for whatever is picked. No gradients, no shadows on panels.
 
-import { FACTIONS, PARTIES, PLAYER_COLORS } from '../sim/config.js';
+import { FACTIONS, PARTIES, PLAYER_COLORS, RULES } from '../sim/config.js';
 import { drawIcon, drawCurrency, drawCrest } from '../gfx/sprites.js';
 import { drawGlyph, glyphWidth } from './glyphs.js';
-import { hintFor, cardList, PARTY_BUTTONS } from './controller.js';
+import { hintFor, cardList, colorName, partyLabel, PARTY_BUTTONS } from './controller.js';
 import { refusal } from '../words.js';
+
+// What share of the idle money an exile still gets (the rules say).
+const EXILE_SHARE = RULES && Number.isFinite(RULES.exileIncome) ? RULES.exileIncome : 0.6;
 
 export const SERIF = 'Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif';
 const INK = '#343231';
@@ -35,9 +45,14 @@ const PARTY_TEXT = ['#ff9488', '#ffd95e', '#8fc3ff'];
 // The HUD's own words. Short and plain, in the copy style. (The rest come from src/words.js.)
 export const HUD_WORDS = {
   round: (n, of) => `Round ${n} of ${of}`,
+  roundShort: (n) => `Round ${n}`,
   perSecond: (n) => `+${n} a second`,
   room: 'room',
   couch: 'On the couch',
+  slower: (share) => `money -${Math.round((1 - share) * 100)}%`,
+  fresh: 'New',
+  always: 'Always:',
+  comesBack: (n) => `Comes back ${n} seconds after you use it.`,
   states: { home: 'At home', marching: 'Marching', holding: 'Holding' },
   home: (n) => `${n} home`,
   out: (n) => `${n} out`,
@@ -58,6 +73,9 @@ export const HUD_WORDS = {
   lose: 'You lose.',
   draw: 'A draw.',
   nowPlaying: (title) => `Now playing: ${title}`,
+  watching: 'Just watching.',
+  or: 'or',
+  toStop: 'to stop.',
   youHave: (n) => (n === 1 ? 'You have 1.' : `You have ${n}.`),
   stat: { hp: 'Health', dmg: 'Harm', speed: 'Speed' },
   over: 'Over',
@@ -100,11 +118,21 @@ function keepOrder(view, game) {
   return teams.map((t) => groups.get(t));
 }
 
+// A window is compact when the full layout's two bands (268 design px between them) would take
+// more than about a third of its height: every window of a three or four player game, and a whole
+// laptop-sized screen. Compact puts the money, the round, and the keeps on one short row at the top,
+// and every card, the parties, and the action on one strip at the bottom, so the world gets the middle.
+export function isCompact(rect) {
+  return 268 * hudScale(rect) > 0.32 * finite(rect && rect.h, 540);
+}
+
 function layoutFor(view, game) {
   const W = view.rect.w, H = view.rect.h;
   const s = hudScale(view.rect);
   const m = 10 * s;
   const map = game.map;
+  const spectator = view.player === null || view.player === undefined || !game.players[view.player];
+  const compact = !spectator && isCompact(view.rect);
 
   // The minimap: top right, the map's own shape.
   const k = Math.min((176 * s) / map.width, (150 * s) / map.height);
@@ -112,50 +140,83 @@ function layoutFor(view, game) {
 
   // The top bar: the round, the clock, and every keep. It sits in the middle if it can, and
   // always between the money and the minimap; with many keeps in a small window, the bars shrink.
+  // A compact one fills the room between the money and the minimap, all on one line (drawTop
+  // works out the keeps' width there, once it can measure the words).
   const groups = keepOrder(view, game);
   const nKeeps = groups.reduce((n, g) => n + g.length, 0);
-  const teamGap = 16 * s;
-  const spectator = view.player === null || view.player === undefined || !game.players[view.player];
-  const roomL = spectator ? m : m + 218 * s + 8 * s, roomR = minimap.x - 8 * s;
-  const keepW = Math.min(78 * s, (roomR - roomL - 20 * s - (groups.length - 1) * teamGap) / Math.max(1, nKeeps));
-  const topW = Math.min(roomR - roomL, Math.max(210 * s, nKeeps * keepW + (groups.length - 1) * teamGap + 20 * s));
-  const top = { x: clamp((W - topW) / 2, roomL, roomR - topW), y: m, w: topW, h: 64 * s, keepW, teamGap };
+  let top, money = null;
+  if (compact) {
+    money = { x: m, y: m, w: 176 * s, h: 40 * s };
+    const tx = money.x + money.w + 6 * s;
+    top = { x: tx, y: m, w: minimap.x - 6 * s - tx, h: 40 * s, keepW: 0, teamGap: 10 * s, compact: true };
+  } else {
+    const teamGap = 16 * s;
+    const roomL = spectator ? m : m + 218 * s + 8 * s, roomR = minimap.x - 8 * s;
+    const keepW = Math.min(78 * s, (roomR - roomL - 20 * s - (groups.length - 1) * teamGap) / Math.max(1, nKeeps));
+    const topW = Math.min(roomR - roomL, Math.max(210 * s, nKeeps * keepW + (groups.length - 1) * teamGap + 20 * s));
+    top = { x: clamp((W - topW) / 2, roomL, roomR - topW), y: m, w: topW, h: 64 * s, keepW, teamGap };
+    if (!spectator) money = { x: m, y: m, w: 218 * s, h: 64 * s };
+  }
 
-  const hintH = 32 * s;
+  const hintH = (compact ? 30 : 32) * s;
   const hint = { x: m, y: H - m - hintH, w: W - 2 * m, h: hintH };
   const out = {
-    scale: s, cards: [], parties: [], action: null, minimap, upgrades: [], panel: null, dock: null,
-    top, money: null, hint, info: null, blocks: [minimap, top],
+    scale: s, compact, cards: [], parties: [], action: null, minimap, upgrades: [], panel: null, dock: null,
+    top, money, hint, info: null, blocks: [minimap, top], clear: null, banner: null,
   };
-  if (view.player === null || view.player === undefined || !game.players[view.player]) {
+  if (spectator) {
     out.hint = null;
     return out;
   }
 
-  out.money = { x: m, y: m, w: 218 * s, h: 64 * s };
-
-  // The panel: the building row over the unit row.
-  const cw = 50 * s, ch = 62 * s, gap = 4 * s, pad = 8 * s, rowGap = 6 * s;
   const list = cardList(game, view.player);
-  const buildings = list.filter((c) => c.kind === 'building');
-  const units = list.filter((c) => c.kind === 'unit');
-  const cols = Math.max(buildings.length, units.length, 1);
-  const panel = { x: m, y: 0, w: cols * cw + (cols - 1) * gap + pad * 2, h: ch * 2 + rowGap + pad * 2 };
-  panel.y = hint.y - 6 * s - panel.h;
-  buildings.forEach((c, i) => out.cards.push({ ...c, x: panel.x + pad + i * (cw + gap), y: panel.y + pad, w: cw, h: ch }));
-  units.forEach((c, i) => out.cards.push({ ...c, x: panel.x + pad + i * (cw + gap), y: panel.y + pad + ch + rowGap, w: cw, h: ch }));
+  let panel, dock;
+  if (compact) {
+    // One strip: every card in one row (buildings, a little gap, then units), and the dock beside it.
+    const sh = 66 * s;
+    const sy = hint.y - 5 * s - sh;
+    const cw = 42 * s, ch = 56 * s, gap = 3 * s, pad = 5 * s, group = 4 * s;
+    let x = m + pad, last = null;
+    for (const c of list) {
+      if (last && last !== c.kind) x += group;
+      out.cards.push({ ...c, x, y: sy + pad, w: cw, h: ch });
+      x += cw + gap;
+      last = c.kind;
+    }
+    panel = { x: m, y: sy, w: x - gap + pad - m, h: sh };
+    const bw = 84 * s, dg = 4 * s;
+    dock = { x: W - m - (bw * 4 + dg * 3), y: sy, w: bw * 4 + dg * 3, h: sh };
+    out.parties = [0, 1, 2].map((party) => ({ party, x: dock.x + party * (bw + dg), y: sy, w: bw, h: sh }));
+    out.action = { x: dock.x + 3 * (bw + dg), y: sy, w: bw, h: sh };
+    out.info = { x: panel.x, y: sy - 4 * s - 70 * s, w: panel.w, h: 70 * s };
+    out.clear = { x: 0, y: m + 44 * s, w: W, h: sy - 4 * s - (m + 44 * s) };
+  } else {
+    // The panel: the building row over the unit row.
+    const cw = 50 * s, ch = 62 * s, gap = 4 * s, pad = 8 * s, rowGap = 6 * s;
+    const buildings = list.filter((c) => c.kind === 'building');
+    const units = list.filter((c) => c.kind === 'unit');
+    const cols = Math.max(buildings.length, units.length, 1);
+    panel = { x: m, y: 0, w: cols * cw + (cols - 1) * gap + pad * 2, h: ch * 2 + rowGap + pad * 2 };
+    panel.y = hint.y - 6 * s - panel.h;
+    buildings.forEach((c, i) => out.cards.push({ ...c, x: panel.x + pad + i * (cw + gap), y: panel.y + pad, w: cw, h: ch }));
+    units.forEach((c, i) => out.cards.push({ ...c, x: panel.x + pad + i * (cw + gap), y: panel.y + pad + ch + rowGap, w: cw, h: ch }));
+
+    // The dock: three party badges and the action button.
+    const bw = 102 * s, bh = 118 * s, aw = 112 * s, dg = 6 * s;
+    dock = { x: 0, y: hint.y - 6 * s - bh, w: bw * 3 + aw + dg * 3, h: bh };
+    dock.x = W - m - dock.w;
+    out.parties = [0, 1, 2].map((party) => ({ party, x: dock.x + party * (bw + dg), y: dock.y, w: bw, h: bh }));
+    out.action = { x: dock.x + 3 * (bw + dg), y: dock.y, w: aw, h: bh };
+
+    // The info box sits on top of the panel when there is a card to tell about.
+    out.info = { x: panel.x, y: panel.y - 6 * s - 78 * s, w: panel.w, h: 78 * s };
+    const cy = top.y + top.h + 8 * s;
+    out.clear = { x: 0, y: cy, w: W, h: Math.min(panel.y, dock.y) - 8 * s - cy };
+  }
   out.panel = panel;
-
-  // The dock: three party badges and the action button.
-  const bw = 102 * s, bh = 118 * s, aw = 112 * s, dg = 6 * s;
-  const dock = { x: 0, y: hint.y - 6 * s - bh, w: bw * 3 + aw + dg * 3, h: bh };
-  dock.x = W - m - dock.w;
   out.dock = dock;
-  out.parties = [0, 1, 2].map((party) => ({ party, x: dock.x + party * (bw + dg), y: dock.y, w: bw, h: bh }));
-  out.action = { x: dock.x + 3 * (bw + dg), y: dock.y, w: aw, h: bh };
-
-  // The info box sits on top of the panel when there is a card to tell about.
-  out.info = { x: panel.x, y: panel.y - 6 * s - 78 * s, w: panel.w, h: 78 * s };
+  // Where a picker's banner hangs (its width depends on its words).
+  out.banner = { x: 0, y: top.y + top.h + 8 * s, w: W, h: 60 * s };
 
   // The upgrade cards, between rounds: three in a row in the middle.
   const uw = Math.min(250 * s, (W - 4 * m) / 3 - 16 * s), uh = Math.min(286 * s, H - top.y - top.h - hintH - 110 * s);
@@ -166,7 +227,7 @@ function layoutFor(view, game) {
   const uy = areaTop + Math.max(0, (areaBottom - areaTop - block) / 2) + 40 * s;
   out.upgrades = [0, 1, 2].map((index) => ({ index, x: ux + index * (uw + ug), y: uy, w: uw, h: uh }));
 
-  out.blocks = [panel, dock, minimap, top, out.money];
+  out.blocks = [panel, dock, minimap, top, money];
   return out;
 }
 
@@ -496,32 +557,41 @@ export function createHud() {
 function drawAll(ctx, view, game, time, opts, L) {
   const s = L.scale;
   const p = view.player === null || view.player === undefined ? null : game.players[view.player];
-  const kind = opts.deviceKind || view.deviceKind || (typeof view.device === 'string' && view.device.startsWith('pad') ? 'pad' : 'kbm');
+  const base = opts.deviceKind || view.deviceKind || (typeof view.device === 'string' && view.device.startsWith('pad') ? 'pad' : 'kbm');
+  // A PlayStation or Switch pad gets its own button pictures.
+  const kind = base === 'pad' && (view.padStyle === 'ps' || view.padStyle === 'switch') ? view.padStyle : base;
   ctx.lineJoin = 'round';
 
   if (!p) {
     drawTop(ctx, view, game, L, s);
     drawMinimap(ctx, view, game, L, s, opts, time);
-    if (opts.audio && typeof opts.audio.nowPlaying === 'function') drawSong(ctx, view, L, s, opts.audio);
+    const songW = opts.audio && typeof opts.audio.nowPlaying === 'function' ? drawSong(ctx, view, L, s, opts.audio) : 0;
+    if (game.phase !== 'over') drawWatching(ctx, view, L, s, songW);
     return;
   }
 
   const phase = game.phase;
   if (phase === 'intermission') drawSheet(ctx, view, game, L, s, p);
+  // A thin band in the player's color along the window's top edge, so on a split screen each
+  // child can tell at a glance which window is theirs.
+  const own = PLAYER_COLORS[p.color] || PLAYER_COLORS[0];
+  ctx.fillStyle = own.main;
+  ctx.fillRect(0, 0, view.rect.w, Math.max(3, 5 * s));
   drawTop(ctx, view, game, L, s);
   drawMoney(ctx, view, game, L, s, p);
   drawMinimap(ctx, view, game, L, s, opts, time);
-  let below = L.top.y + L.top.h;
   if (phase === 'fight' && p.alive) {
     drawInfo(ctx, view, game, L, s, p);
     drawPanel(ctx, view, game, L, s, p);
     drawDock(ctx, view, game, L, s, p, kind);
-    below = Math.max(below, drawBanner(ctx, view, game, L, s, p, kind));
+    drawBanner(ctx, view, game, L, s, p, kind);
   }
   if (phase !== 'over') drawHint(ctx, view, game, L, s, kind);
-  if (phase !== 'over') drawToasts(ctx, view, game, L, s, below);
+  if (phase !== 'over') drawToasts(ctx, view, game, L, s, p);
   if (phase === 'over') drawEnding(ctx, view, game, s, p);
-  drawCursor(ctx, view, game, L, s, p, time);
+  // Between rounds a gamepad picks with left and right, and its cursor (left wherever the fight
+  // left it) would only sit on a card's name. A mouse that has moved still points and clicks.
+  if (phase === 'fight' || (kind === 'kbm' && view.pointing)) drawCursor(ctx, view, game, L, s, p, time);
 }
 
 // ---- top left: money and room -------------------------------------------------------------------
@@ -531,30 +601,43 @@ function drawMoney(ctx, view, game, L, s, p) {
   const f = FACTIONS[p.faction];
   panel(ctx, r, s);
   const pad = 10 * s;
-  const coin = 30 * s;
-  drawCurrency(ctx, p.faction, r.x + pad + coin / 2, r.y + 21 * s, coin);
   const amount = String(Math.floor(finite(p.gold)));
-  const big = font(23, s, { bold: true });
-  text(ctx, amount, r.x + pad + coin + 6 * s, r.y + 22 * s, big);
-  const aw = widthOf(ctx, amount, big);
-  text(ctx, fit(ctx, f.currency.name, r.w - pad * 2 - coin - aw - 12 * s, font(15, s)), r.x + pad + coin + 12 * s + aw, r.y + 23 * s, font(15, s), MUTED);
-  const y2 = r.y + 48 * s;
-  text(ctx, HUD_WORDS.perSecond(round1(finite(p.income))), r.x + pad, y2, font(15, s), PAPER);
-  // Room for units: "12 / 30", with a little somebody.
   const room = `${p.pop} / ${p.popCap}`;
-  const rf = font(15, s, { bold: true });
-  const rw = widthOf(ctx, room, rf);
   const full = p.pop >= p.popCap;
-  text(ctx, room, r.x + r.w - pad, y2, rf, full ? SHORT : PAPER, 'right');
-  person(ctx, r.x + r.w - pad - rw - 10 * s, y2, 16 * s, full ? SHORT : PAPER);
+  if (L.compact) {
+    // One line: the coin, the amount, and the room for units. The money's name and the rate go.
+    const coin = 24 * s, y = r.y + r.h / 2;
+    drawCurrency(ctx, p.faction, r.x + 8 * s + coin / 2, y, coin);
+    text(ctx, amount, r.x + 38 * s, y + 1, font(20, s, { bold: true }));
+    const rf = font(14, s, { bold: true });
+    const rw = widthOf(ctx, room, rf);
+    text(ctx, room, r.x + r.w - 8 * s, y + 1, rf, full ? SHORT : PAPER, 'right');
+    person(ctx, r.x + r.w - 8 * s - rw - 8 * s, y, 13 * s, full ? SHORT : PAPER);
+  } else {
+    const coin = 30 * s;
+    drawCurrency(ctx, p.faction, r.x + pad + coin / 2, r.y + 21 * s, coin);
+    const big = font(23, s, { bold: true });
+    text(ctx, amount, r.x + pad + coin + 6 * s, r.y + 22 * s, big);
+    const aw = widthOf(ctx, amount, big);
+    text(ctx, fit(ctx, f.currency.name, r.w - pad * 2 - coin - aw - 12 * s, font(15, s)), r.x + pad + coin + 12 * s + aw, r.y + 23 * s, font(15, s), MUTED);
+    const y2 = r.y + 48 * s;
+    text(ctx, HUD_WORDS.perSecond(round1(finite(p.income))), r.x + pad, y2, font(15, s), PAPER);
+    // Room for units: "12 / 30", with a little somebody.
+    const rf = font(15, s, { bold: true });
+    const rw = widthOf(ctx, room, rf);
+    text(ctx, room, r.x + r.w - pad, y2, rf, full ? SHORT : PAPER, 'right');
+    person(ctx, r.x + r.w - pad - rw - 10 * s, y2, 16 * s, full ? SHORT : PAPER);
+  }
   if (p.exiled) {
-    // A little tag hangs under the money: they are sleeping on a friend's couch.
+    // A little tag hangs under the money: they are sleeping on a friend's couch, and the money
+    // comes slower there, so the tag says by how much.
     const tf = font(15, s, { bold: true });
-    const tw = widthOf(ctx, HUD_WORDS.couch, tf) + 40 * s;
+    const words = `${HUD_WORDS.couch}, ${HUD_WORDS.slower(EXILE_SHARE)}`;
+    const tw = widthOf(ctx, words, tf) + 40 * s;
     const tag = { x: r.x, y: r.y + r.h + 4 * s, w: tw, h: 26 * s };
     panel(ctx, tag, s, { fill: '#7a4a2e', border: PAPER, lw: 2 });
     couch(ctx, tag.x + 16 * s, tag.y + tag.h / 2, 20 * s);
-    text(ctx, HUD_WORDS.couch, tag.x + 30 * s, tag.y + tag.h / 2 + 1, tf);
+    text(ctx, words, tag.x + 30 * s, tag.y + tag.h / 2 + 1, tf);
   }
 }
 
@@ -564,14 +647,43 @@ function drawTop(ctx, view, game, L, s) {
   const r = L.top;
   panel(ctx, r, s);
   const phase = game.phase;
-  const round = HUD_WORDS.round(Math.min(game.round, game.rounds), game.rounds);
+  const n0 = Math.min(game.round, game.rounds);
+  const round = HUD_WORDS.round(n0, game.rounds);
   const t = phase === 'intermission' ? clock(game.pickTimeLeft) : phase === 'over' ? HUD_WORDS.over : clock(game.roundTimeLeft);
+  const low = phase === 'fight' && game.roundTimeLeft <= 15;
+  if (r.compact) {
+    // One line: the round, the clock, then the keeps in whatever room is left.
+    const f = font(15, s, { bold: true });
+    const pad = 8 * s, y = r.y + r.h / 2;
+    const groups = keepOrder(view, game);
+    const n = groups.reduce((k, g) => k + g.length, 0);
+    const tw = widthOf(ctx, t, f);
+    const room = (w) => (r.w - pad * 2 - w - 6 * s - tw - 10 * s - (groups.length - 1) * r.teamGap) / Math.max(1, n);
+    let words = round;
+    let keepW = Math.min(64 * s, room(widthOf(ctx, words, f)));
+    if (keepW < 34 * s) { words = HUD_WORDS.roundShort(n0); keepW = Math.min(64 * s, room(widthOf(ctx, words, f))); }
+    const rw = widthOf(ctx, words, f);
+    text(ctx, words, r.x + pad, y + 1, f);
+    text(ctx, t, r.x + pad + rw + 6 * s, y + 1, f, low ? LIME : MUTED);
+    let x = r.x + pad + rw + 6 * s + tw + 10 * s;
+    groups.forEach((group, gi) => {
+      if (gi > 0) {
+        ctx.fillStyle = MUTED;
+        ctx.fillRect(x + r.teamGap / 2 - 1 * s, y - 8 * s, 2 * s, 16 * s);
+        x += r.teamGap;
+      }
+      for (const q of group) {
+        drawKeepBar(ctx, game, q, x, y, keepW, s, q.id === view.player, { crest: 18 * s, bh: 8 * s, inGap: 3 * s, outGap: 5 * s });
+        x += keepW;
+      }
+    });
+    return;
+  }
   const f = font(17, s, { bold: true });
   const gap = 14 * s;
   const w1 = widthOf(ctx, round, f), w2 = widthOf(ctx, t, f);
   const x0 = r.x + (r.w - w1 - gap - w2) / 2;
   text(ctx, round, x0, r.y + 18 * s, f);
-  const low = phase === 'fight' && game.roundTimeLeft <= 15;
   text(ctx, t, x0 + w1 + gap, r.y + 18 * s, f, low ? LIME : MUTED);
 
   // The keeps, as little health bars in their owners' colors.
@@ -594,10 +706,9 @@ function drawTop(ctx, view, game, L, s) {
   });
 }
 
-function drawKeepBar(ctx, game, q, x, y, w, s, mine) {
+function drawKeepBar(ctx, game, q, x, y, w, s, mine, { crest = 22 * s, bh = 10 * s, inGap = 6 * s, outGap = 8 * s } = {}) {
   const keep = game.slotKeeps ? game.slotKeeps[q.slot] : game.buildingById(q.keep);
   const col = PLAYER_COLORS[q.color] || PLAYER_COLORS[0];
-  const crest = 22 * s;
   const fallen = !keep || keep.dead || q.keep === null;
   const cx = x + crest / 2 + 2 * s;
   // A disc in the owner's color behind the crest, so two of one faction can be told apart.
@@ -612,7 +723,7 @@ function drawKeepBar(ctx, game, q, x, y, w, s, mine) {
   if (fallen) ctx.globalAlpha *= 0.5;
   drawCrest(ctx, q.faction, cx, y, crest * 0.86);
   ctx.restore();
-  const bx = x + crest + 6 * s, bw = Math.max(8 * s, w - crest - 14 * s), bh = 10 * s;
+  const bx = x + crest + inGap, bw = Math.max(6 * s, w - crest - inGap - outGap);
   if (fallen) {
     // Crossed out. Nobody is hurt: the keep is just having a lie down. An exile gets a couch
     // where the bar was.
@@ -626,7 +737,7 @@ function drawKeepBar(ctx, game, q, x, y, w, s, mine) {
     ctx.moveTo(cx - r, y + r);
     ctx.lineTo(cx + r, y - r);
     ctx.stroke();
-    if (q.exiled && q.alive) couch(ctx, bx + bw / 2, y, 24 * s);
+    if (q.exiled && q.alive) couch(ctx, bx + bw / 2, y, Math.min(24 * s, bw));
     else {
       ctx.fillStyle = 'rgba(250,249,246,0.35)';
       ctx.fillRect(bx, y - 1 * s, bw, 2 * s);
@@ -718,16 +829,39 @@ function plainMinimap(ctx, view, game, r, s, views) {
 
 // ---- the song, for a spectator -------------------------------------------------------------------
 
+// Gives back how far right it reached, so the line beside it can keep clear.
 function drawSong(ctx, view, L, s, audio) {
   let title = '';
   try { const np = audio.nowPlaying(); title = np && np.title; } catch { title = ''; }
-  if (!title) return;
+  if (!title) return 0;
   const f = font(15, s, { italic: true });
   const str = HUD_WORDS.nowPlaying(title);
   const w = Math.min(view.rect.w - 20 * s, widthOf(ctx, str, f) + 20 * s);
   const r = { x: 10 * s, y: view.rect.h - 10 * s - 28 * s, w, h: 28 * s };
   panel(ctx, r, s, { lw: 2 });
   text(ctx, fit(ctx, str, w - 20 * s, f), r.x + 10 * s, r.y + r.h / 2 + 1, f);
+  return r.x + r.w;
+}
+
+// Nobody is playing: say so, and how to stop. Any device may pause a bots-only game, so it shows
+// both the keyboard's key and the gamepad's button. Bottom right, clear of the song.
+function drawWatching(ctx, view, L, s, leftEdge = 0) {
+  // The Start button's word is small in its pill, so the pictures are a size up here.
+  const f = font(15, s, { bold: true }), g = Math.max(19, 32 * s), gap = 6 * s, pad = 10 * s, h = 36 * s;
+  const lead = HUD_WORDS.watching, or = HUD_WORDS.or, tail = HUD_WORDS.toStop;
+  const kw = glyphWidth('kbm', 'start', g), pw = glyphWidth('pad', 'start', g);
+  const w = pad * 2 + widthOf(ctx, lead, f) + gap + kw + gap + widthOf(ctx, or, f) + gap + pw + gap + widthOf(ctx, tail, f);
+  const x = view.rect.w - 10 * s - w;
+  if (x < leftEdge + 8 * s) return;   // too narrow to sit beside the song; the song matters less
+  const r = { x, y: view.rect.h - 10 * s - h, w, h };
+  panel(ctx, r, s, { lw: 2 });
+  const y = r.y + r.h / 2;
+  let cx = r.x + pad;
+  text(ctx, lead, cx, y + 1, f); cx += widthOf(ctx, lead, f) + gap;
+  cx += drawGlyph(ctx, 'kbm', 'start', cx, y, g) + gap;
+  text(ctx, or, cx, y + 1, f, MUTED); cx += widthOf(ctx, or, f) + gap;
+  cx += drawGlyph(ctx, 'pad', 'start', cx, y, g) + gap;
+  text(ctx, tail, cx, y + 1, f);
 }
 
 // ---- lower left: the panel of cards -------------------------------------------------------------
@@ -745,36 +879,56 @@ function drawPanel(ctx, view, game, L, s, p) {
     const over = hov && hov.kind === c.kind && hov.key === c.key;
     const cost = game.costOf(p.id, c.key);
     const short = !c.locked && !(p.gold + 1e-9 >= cost);
-    const lift = armed ? 3 * s : 0;
+    const tight = L.compact;
+    const lift = armed && !tight ? 3 * s : 0;
     const x = c.x, y = c.y - lift, w = c.w, h = c.h;
-    rrect(ctx, x, y, w, h, 5 * s);
+    rrect(ctx, x, y, w, h, (tight ? 4 : 5) * s);
     ctx.fillStyle = armed ? '#5b5753' : CARD;
     ctx.fill();
-    // The portrait, in our color. Dimmed when locked or when we cannot pay.
+    // The portrait, in our color. Faint when locked. Only a little dimmer when we cannot pay yet,
+    // so it can still be told apart; the cost in red already says "not yet".
     ctx.save();
     if (c.locked) ctx.globalAlpha *= 0.3;
-    else if (short) ctx.globalAlpha *= 0.5;
-    drawIcon(ctx, p.faction, c.key, p.color, x + w / 2, y + h * 0.37, Math.min(w, h * 0.66) * 0.86);
+    else if (short) ctx.globalAlpha *= 0.8;
+    if (tight) drawIcon(ctx, p.faction, c.key, p.color, x + w / 2, y + 19 * s, 34 * s);
+    else drawIcon(ctx, p.faction, c.key, p.color, x + w / 2, y + h * 0.37, Math.min(w, h * 0.66) * 0.86);
     ctx.restore();
-    if (c.locked) padlock(ctx, x + w / 2, y + h * 0.34, w * 0.5, s);
-    // The cost, on a strip along the bottom.
-    const sh = 19 * s;
+    if (c.locked) padlock(ctx, x + w / 2, y + (tight ? 17 * s : h * 0.34), w * 0.5, s);
+    // The cost, on a strip along the bottom. A compact card has no room for the coin.
+    const sh = (tight ? 15 : 19) * s;
+    const inset = (tight ? 1.5 : 2) * s;
     ctx.fillStyle = 'rgba(29,27,26,0.75)';
-    ctx.fillRect(x + 2 * s, y + h - sh - 2 * s, w - 4 * s, sh);
+    ctx.fillRect(x + inset, y + h - sh - inset, w - inset * 2, sh);
     if (!c.locked && Number.isFinite(cost)) {
       const cf = font(15, s, { bold: true });
       const label = String(cost);
-      const tw = widthOf(ctx, label, cf);
-      const coin = 13 * s;
-      const total = coin + 2 * s + tw;
-      const x0 = x + (w - total) / 2;
-      drawCurrency(ctx, p.faction, x0 + coin / 2, y + h - sh / 2 - 2 * s, coin);
-      text(ctx, label, x0 + coin + 2 * s, y + h - sh / 2 - 1 * s, cf, short ? SHORT : PAPER);
+      if (tight) text(ctx, label, x + w / 2, y + h - inset - sh / 2 + 1, cf, short ? SHORT : PAPER, 'center');
+      else {
+        const tw = widthOf(ctx, label, cf);
+        const coin = 13 * s;
+        const total = coin + 2 * s + tw;
+        const x0 = x + (w - total) / 2;
+        drawCurrency(ctx, p.faction, x0 + coin / 2, y + h - sh / 2 - 2 * s, coin);
+        text(ctx, label, x0 + coin + 2 * s, y + h - sh / 2 - 1 * s, cf, short ? SHORT : PAPER);
+      }
+    }
+    // A card unlocked between rounds wears a little lime tag for the round.
+    if (view.fresh && view.fresh.kind === c.kind && view.fresh.key === c.key && !c.locked) {
+      const tf = font(13, s, { bold: true });
+      const tw = widthOf(ctx, HUD_WORDS.fresh, tf) + 8 * s, th = 15 * s;
+      const tag = { x: x + (w - tw) / 2, y: y - th * 0.55, w: tw, h: th };
+      rrect(ctx, tag.x, tag.y, tag.w, tag.h, 4 * s);
+      ctx.fillStyle = LIME;
+      ctx.fill();
+      ctx.lineWidth = Math.max(1, 1.5 * s);
+      ctx.strokeStyle = OUTLINE;
+      ctx.stroke();
+      text(ctx, HUD_WORDS.fresh, tag.x + tag.w / 2, tag.y + tag.h / 2 + 1, tf, OUTLINE, 'center');
     }
     // How many of this building we have: a little number in the corner.
     if (c.kind === 'building' && !c.locked && p.owned && p.owned[c.key] > 0) {
       const n = String(p.owned[c.key]);
-      const rr = 9 * s;
+      const rr = (tight ? 7 : 9) * s;
       ctx.beginPath();
       ctx.arc(x + w - rr + 1 * s, y + rr - 1 * s, rr, 0, Math.PI * 2);
       ctx.fillStyle = PAPER;
@@ -782,12 +936,13 @@ function drawPanel(ctx, view, game, L, s, p) {
       ctx.lineWidth = Math.max(1, 1.5 * s);
       ctx.strokeStyle = OUTLINE;
       ctx.stroke();
-      text(ctx, n, x + w - rr + 1 * s, y + rr, font(14, s, { bold: true }), OUTLINE, 'center');
+      text(ctx, n, x + w - rr + 1 * s, y + rr, font(tight ? 13 : 14, s, { bold: true }), OUTLINE, 'center');
     }
     // A bright frame on the card in hand, a plain one under the cursor.
     if (armed || over) {
       const lw = armed ? Math.max(3, 4 * s) : Math.max(2, 2.5 * s);
-      rrect(ctx, x - lw / 2, y - lw / 2, w + lw, h + lw, 6 * s);
+      const out = tight ? lw / 4 : lw / 2;   // a compact card has only 3 px to its neighbours
+      rrect(ctx, x - out, y - out, w + out * 2, h + out * 2, (tight ? 5 : 6) * s);
       ctx.lineWidth = lw;
       ctx.strokeStyle = armed ? LIME : PAPER;
       ctx.stroke();
@@ -795,9 +950,36 @@ function drawPanel(ctx, view, game, L, s, p) {
   }
 }
 
+// The action: its name, what it does, and the faction's always-on knack, in a box over the dock.
+// Shown while the cursor rests on the action button, or while the action is in hand.
+function drawActionInfo(ctx, view, game, L, s, p) {
+  const f = FACTIONS[p.faction];
+  if (!f || !L.dock) return;
+  const pad = 10 * s;
+  const w = L.dock.w;
+  const lf = font(15, s);
+  const nf = font(L.compact ? 17 : 18, s, { bold: true });
+  const desc = L.compact ? [fit(ctx, f.action.desc || '', w - pad * 2, lf)] : wrap(ctx, f.action.desc || '', w - pad * 2, lf, 2);
+  const back = L.compact ? '' : HUD_WORDS.comesBack(Math.round(finite(p.action.max, f.action.cooldown)));
+  const always = `${HUD_WORDS.always} ${f.static.name}. ${f.static.desc || ''}`.trim();
+  const alwaysLines = wrap(ctx, always, w - pad * 2, lf, 2);
+  const lineH = 18 * s;
+  const h = pad + 22 * s + (desc.length + (back ? 1 : 0) + alwaysLines.length) * lineH + pad * 0.4;
+  const box = { x: L.dock.x + L.dock.w - w, y: L.dock.y - (L.compact ? 4 : 6) * s - h, w, h };
+  panel(ctx, box, s);
+  text(ctx, fit(ctx, f.action.name, box.w - pad * 2 - 30 * s, nf), box.x + pad, box.y + pad + 9 * s, nf);
+  drawCrest(ctx, p.faction, box.x + box.w - pad - 11 * s, box.y + pad + 9 * s, 22 * s);
+  let y = box.y + pad + 22 * s + lineH / 2;
+  for (const line of desc) { text(ctx, line, box.x + pad, y, lf, PAPER); y += lineH; }
+  if (back) { text(ctx, fit(ctx, back, box.w - pad * 2, font(15, s, { italic: true })), box.x + pad, y, font(15, s, { italic: true }), MUTED); y += lineH; }
+  for (const line of alwaysLines) { text(ctx, line, box.x + pad, y, lf, MUTED); y += lineH; }
+}
+
 // The name, one-line description, and cost of the card in hand (else the card under the cursor).
+// With the cursor on the action button, or the action in hand, the action's own box instead.
 function drawInfo(ctx, view, game, L, s, p) {
   const hov = cardUnder(view);
+  if (view.aiming || (view.hoverHud && view.hoverHud.type === 'action')) { drawActionInfo(ctx, view, game, L, s, p); return; }
   const card = view.armed || (hov ? { kind: hov.kind, key: hov.key } : null);
   if (!card || (card.kind !== 'building' && card.kind !== 'unit')) return;
   const f = FACTIONS[p.faction];
@@ -805,7 +987,8 @@ function drawInfo(ctx, view, game, L, s, p) {
   if (!def) return;
   const r = L.info;
   const pad = 10 * s;
-  const lines = wrap(ctx, def.desc || '', r.w - pad * 2, font(15, s), 2);
+  // A compact box has one line of description; the rest is cut short with "...".
+  const lines = L.compact ? [fit(ctx, def.desc || '', r.w - pad * 2, font(15, s))] : wrap(ctx, def.desc || '', r.w - pad * 2, font(15, s), 2);
   let note = '';
   if (card.kind === 'building') note = p.owned && p.owned[card.key] ? HUD_WORDS.youHave(p.owned[card.key]) : '';
   else note = unitNote(def);
@@ -814,11 +997,13 @@ function drawInfo(ctx, view, game, L, s, p) {
   // The meters, measured first, so the note can go beside them or on a line of its own.
   const lf = font(15, s), nf2 = font(15, s, { italic: true });
   const meterW = hasPips ? ['hp', 'dmg', 'speed'].reduce((w, k) => w + widthOf(ctx, HUD_WORDS.stat[k], lf) + 5 * s + 60 * s, 0) : 0;
-  const noteW = note ? widthOf(ctx, note, nf2) : 0;
-  const besides = !hasPips || meterW + noteW <= r.w - pad * 2;
+  let noteW = note ? widthOf(ctx, note, nf2) : 0;
+  let besides = !hasPips || meterW + noteW <= r.w - pad * 2;
+  // A compact box keeps to three lines: a note that will not fit beside the meters is left out.
+  if (L.compact && !besides) { note = ''; noteW = 0; besides = true; }
   const extra = (hasPips || note ? 22 * s : 0) + (besides ? 0 : 20 * s);
   const h = pad + 22 * s + lines.length * lineH + extra + pad * 0.6;
-  const box = { x: r.x, y: L.panel.y - 6 * s - h, w: r.w, h };
+  const box = { x: r.x, y: L.panel.y - (L.compact ? 4 : 6) * s - h, w: r.w, h };
   L.info = box;
   panel(ctx, box, s);
   // Name and cost.
@@ -869,43 +1054,64 @@ function drawInfo(ctx, view, game, L, s, p) {
 function drawDock(ctx, view, game, L, s, p, kind) {
   const f = FACTIONS[p.faction];
   const hov = view.hoverHud;
+  const tight = L.compact;
+  // Which parties a barracks of ours feeds, for a little barracks mark on their badges.
+  const fed = [false, false, false];
+  for (const b of game.buildings) {
+    if (b && !b.dead && b.owner === p.id && b.kind === 'barracks' && b.assign && b.assign.mode === 'party' && fed[b.assign.party] === false) fed[b.assign.party] = true;
+  }
   for (const b of L.parties) {
     const i = b.party;
     const party = p.parties[i];
-    const P = PARTIES[i];
     const lit = view.party === i;
     const over = hov && hov.type === 'party' && hov.party === i;
     panel(ctx, b, s, { fill: lit ? 'rgba(74,70,68,0.95)' : PANEL, border: lit ? LIME : over ? PAPER : 'rgba(250,249,246,0.75)', lw: lit ? 4 : 2.5 });
-    const pad = 8 * s;
-    // The button, and the party's flag in its color and shape.
-    const g = 26 * s;
-    drawGlyph(ctx, kind, PARTY_BUTTONS[i], b.x + pad, b.y + pad + g / 2, g);
-    partyFlag(ctx, i, b.x + b.w - pad - 30 * s, b.y + pad + g, g, s);
+    const pad = (tight ? 6 : 8) * s;
+    // The button, and the party's flag in its color and shape. Keycaps stay big enough for their words.
+    const g = (tight && kind !== 'kbm' ? 22 : 26) * s;
+    const gw = drawGlyph(ctx, kind, PARTY_BUTTONS[i], b.x + pad, b.y + (tight ? 17 * s : pad + g / 2), g);
+    const fs = (tight ? 20 : 26) * s;
+    const flagX = b.x + b.w - pad - fs * 1.15;
+    partyFlag(ctx, i, flagX, b.y + (tight ? 7 * s + fs : pad + g), fs, s);
+    if (fed[i]) {
+      const icon = (tight ? 16 : 20) * s;
+      const ix = (b.x + pad + gw + flagX) / 2;
+      if (flagX - (b.x + pad + gw) >= icon) drawIcon(ctx, p.faction, 'barracks', p.color, ix, b.y + (tight ? 16 * s : pad + g / 2), icon);
+    }
     // What it is doing, in the party's color once it is out.
     const st = HUD_WORDS.states[party.state] || HUD_WORDS.states.home;
-    const sf = font(16, s, { bold: true });
-    text(ctx, fit(ctx, st, b.w - pad * 2, sf), b.x + pad, b.y + 49 * s, sf, party.state === 'home' ? PAPER : PARTY_TEXT[i] || PAPER);
-    // The first few in the reserve, as tiny portraits.
+    // Bold if it fits; "Marching" in a compact badge does not, so it goes plain rather than short.
+    let sf = font(tight ? 15 : 16, s, { bold: true });
+    if (widthOf(ctx, st, sf) > b.w - pad * 2) sf = font(tight ? 15 : 16, s);
+    text(ctx, fit(ctx, st, b.w - pad * 2, sf), b.x + pad, b.y + (tight ? 37 : 49) * s, sf, party.state === 'home' ? PAPER : PARTY_TEXT[i] || PAPER);
     const res = party.reserve;
-    const icon = 22 * s;
-    let x = b.x + pad;
-    const show = Math.min(res.length, 3);
-    for (let k = 0; k < show; k++) {
-      drawIcon(ctx, p.faction, res[k], p.color, x + icon / 2, b.y + 73 * s, icon);
-      x += icon + 2 * s;
+    if (!tight) {
+      // The first few in the reserve, as tiny portraits.
+      const icon = 22 * s;
+      let x = b.x + pad;
+      const show = Math.min(res.length, 3);
+      for (let k = 0; k < show; k++) {
+        drawIcon(ctx, p.faction, res[k], p.color, x + icon / 2, b.y + 73 * s, icon);
+        x += icon + 2 * s;
+      }
+      if (res.length > show) text(ctx, `+${res.length - show}`, x + 1 * s, b.y + 74 * s, font(15, s, { bold: true }), MUTED);
     }
-    if (res.length > show) text(ctx, `+${res.length - show}`, x + 1 * s, b.y + 74 * s, font(15, s, { bold: true }), MUTED);
-    // How many wait at home (a little house), and how many are out (a little flag).
-    const cf = font(17, s, { bold: true });
-    const cy = b.y + b.h - pad - 9 * s;
-    house(ctx, b.x + pad + 8 * s, cy, 16 * s, res.length ? PAPER : MUTED);
-    text(ctx, String(res.length), b.x + pad + 20 * s, cy + 1 * s, cf, res.length ? PAPER : MUTED);
+    // How many wait at home (a little house), and how many are out (a little flag). New recruits
+    // waiting while the party is out light the house up, since they will not catch up by themselves.
+    const cf = font(tight ? 14 : 17, s, { bold: true });
+    const cy = tight ? b.y + 55 * s : b.y + b.h - pad - 9 * s;
+    const hs = (tight ? 12 : 16) * s;
+    const waiting = res.length && party.state !== 'home';
+    const homeCol = waiting ? LIME : res.length ? PAPER : MUTED;
+    house(ctx, b.x + pad + hs / 2, cy, hs, homeCol);
+    text(ctx, String(res.length), b.x + pad + hs + 4 * s, cy + 1 * s, cf, homeCol);
     const outStr = String(party.count);
     const ow = widthOf(ctx, outStr, cf);
     text(ctx, outStr, b.x + b.w - pad, cy + 1 * s, cf, party.count ? PAPER : MUTED, 'right');
     ctx.save();
     if (!party.count) ctx.globalAlpha *= 0.55;
-    partyFlag(ctx, i, b.x + b.w - pad - ow - 18 * s, cy + 8 * s, 16 * s, s * 0.7);
+    const ff = (tight ? 11 : 16) * s;
+    partyFlag(ctx, i, b.x + b.w - pad - ow - ff * 1.1, cy + ff / 2, ff, s * 0.7);
     ctx.restore();
   }
 
@@ -916,17 +1122,19 @@ function drawDock(ctx, view, game, L, s, p, kind) {
   const over = hov && hov.type === 'action';
   const aiming = !!view.aiming;
   panel(ctx, a, s, { border: aiming ? LIME : ready ? PAPER : 'rgba(250,249,246,0.6)', lw: aiming ? 4 : 2.5, fill: ready ? 'rgba(74,70,68,0.95)' : PANEL });
-  const pad = 8 * s;
-  const g = 26 * s;
-  const gw = drawGlyph(ctx, kind, 'a', a.x + pad, a.y + pad + g / 2, g);
-  const cx = a.x + a.w / 2, cy = a.y + 56 * s;
+  const pad = (tight ? 6 : 8) * s;
+  const g = (tight && kind !== 'kbm' ? 22 : 26) * s;
+  const gy = tight ? a.y + 17 * s : a.y + pad + g / 2;
+  const gw = drawGlyph(ctx, kind, 'a', a.x + pad, gy, g);
+  const cx = a.x + a.w / 2, cy = a.y + (tight ? 46 : 56) * s;
   // The faction's crest beside the button, when there is room for it (a Space bar is wide).
-  const crest = 28 * s;
-  if (a.w - pad * 2 - gw >= crest + 4 * s) drawCrest(ctx, p.faction, a.x + a.w - pad - crest / 2, a.y + pad + g / 2, crest);
+  const crest = (tight ? 22 : 28) * s;
+  if (a.w - pad * 2 - gw >= crest + (tight ? 8 : 4) * s) drawCrest(ctx, p.faction, a.x + a.w - pad - crest / 2, gy, crest);
   let nf = font(15, s, { bold: true });
   const longest = f.action.name.split(' ').reduce((w, word) => Math.max(w, widthOf(ctx, word, nf)), 0);
   if (longest > a.w - pad * 2) nf = font(15, s);
-  const nameLines = wrap(ctx, f.action.name, a.w - pad * 1.5, nf, 2);
+  // A compact button has no room for the name; the hint line already says "A Frenzy".
+  const nameLines = tight ? [] : wrap(ctx, f.action.name, a.w - pad * 1.5, nf, 2);
   let ny = a.y + a.h - pad - 8 * s - (nameLines.length - 1) * 17 * s;
   if (!ready) {
     // The wipe: the dark part shrinks from the top as the action comes back.
@@ -940,7 +1148,7 @@ function drawDock(ctx, view, game, L, s, p, kind) {
     ctx.restore();
     text(ctx, String(Math.ceil(act.cooldown)), cx, cy, font(24, s, { bold: true }), PAPER, 'center');
   } else {
-    text(ctx, HUD_WORDS.ready, cx, cy, font(18, s, { bold: true }), LIME, 'center');
+    text(ctx, HUD_WORDS.ready, cx, cy, font(tight ? 17 : 18, s, { bold: true }), LIME, 'center');
   }
   for (const line of nameLines) { text(ctx, line, cx, ny, nf, PAPER, 'center'); ny += 17 * s; }
   if (over && !aiming) {
@@ -960,7 +1168,7 @@ function drawBanner(ctx, view, game, L, s, p, kind) {
   let title = '', name = '', target = null, empty = false, count = 0, index = 0;
   if (pk.kind === 'party') {
     const route = pk.routes[pk.index];
-    title = HUD_WORDS.roadQuestion(PARTIES[pk.party].name);
+    title = HUD_WORDS.roadQuestion(partyLabel(view, pk.party));
     if (route) { name = route.name; target = game.players[route.target]; }
     const party = p.parties[pk.party];
     empty = !party.reserve.length && !party.count;
@@ -977,7 +1185,9 @@ function drawBanner(ctx, view, game, L, s, p, kind) {
   const tf = font(19, s, { bold: true }), lf = font(16, s), bf = font(16, s, { bold: true });
   const pad = 12 * s;
   const second = target ? (pk.kind === 'party' ? [name + ',', HUD_WORDS.to] : []) : [];
-  const targetName = target ? (pk.kind === 'party' ? `${target.name}.` : `${HUD_WORDS.keepOf(target.name)}.`) : '';
+  // People go by their color, as on the keep bars: "to Red", not "to Bot 3".
+  const who = target ? colorName(game, target.id) : '';
+  const targetName = target ? (pk.kind === 'party' ? `${who}.` : `${HUD_WORDS.keepOf(who)}.`) : '';
   const countStr = count > 1 ? HUD_WORDS.of(index + 1, count) : '';
   const sw = 14 * s;
   const lineW = second.reduce((w, t) => w + widthOf(ctx, t, lf) + 6 * s, 0) + sw + 6 * s + widthOf(ctx, targetName, bf) + (countStr ? 16 * s + widthOf(ctx, countStr, lf) : 0);
@@ -1029,6 +1239,17 @@ function hintParts(ctx, parts, s, kind, f, g) {
 function drawHint(ctx, view, game, L, s, kind) {
   const r = L.hint;
   if (!r) return;
+  // A refusal takes the hint box for a moment, right where the child is already reading.
+  const no = (view.toasts || []).filter((t) => t.kind === 'no').pop();
+  if (no) {
+    const nf = font(16, s, { bold: true });
+    const pad = 14 * s;
+    const w = Math.min(r.w, widthOf(ctx, no.text, nf) + pad * 2);
+    const box = { x: r.x + (r.w - w) / 2, y: r.y, w, h: r.h };
+    panel(ctx, box, s, { lw: 2.5, border: SHORT });
+    text(ctx, fit(ctx, no.text, w - pad * 2, nf), box.x + box.w / 2, box.y + box.h / 2 + 1, nf, PAPER, 'center');
+    return;
+  }
   let parts = hintFor(view, game);
   if (!parts.length) return;
   const f = font(16, s);
@@ -1059,26 +1280,25 @@ function drawHint(ctx, view, game, L, s, kind) {
 
 // ---- toasts ---------------------------------------------------------------------------------------
 
-// Stacked just above the hint line when they fit between the panel and the dock. In a narrower
-// window they hang from under the top bar (and the banner) instead, out of the cursor's way.
-function drawToasts(ctx, view, game, L, s, below) {
-  const list = view.toasts || [];
-  if (!list.length || !L.hint) return;
-  const f = font(17, s, { bold: true });
-  const pad = 14 * s, h = 30 * s, gap = 5 * s;
-  const widths = list.map((t) => Math.min(view.rect.w - 40 * s, widthOf(ctx, t.text, f) + pad * 2));
-  const widest = Math.max(...widths);
-  const cx = view.rect.w / 2;
-  const left = L.panel ? L.panel.x + L.panel.w : 0, right = L.dock ? L.dock.x : view.rect.w;
-  const low = game.phase !== 'fight' || !L.panel || (cx - widest / 2 >= left + 8 * s && cx + widest / 2 <= right - 8 * s);
-  for (let i = list.length - 1, k = 0; i >= 0; i--, k++) {
-    const w = widths[i];
-    // The newest is nearest the hint line, or nearest the top bar.
-    const y = low ? L.hint.y - 8 * s - h - k * (h + gap) : below + 8 * s + k * (h + gap);
-    const r = { x: cx - w / 2, y, w, h };
-    panel(ctx, r, s, { border: k === 0 ? PAPER : 'rgba(250,249,246,0.6)', lw: 2 });
-    text(ctx, fit(ctx, list[i].text, w - pad * 2, f), cx, r.y + h / 2 + 1, f, PAPER, 'center');
-  }
+// News hangs in a column under the money box, newest on top, so the middle of the window (where
+// the keep and the fighting are) stays clear. At most two in a compact window and three in a full
+// one. None while a picker is open: its banner has the reader's attention, and the toasts keep
+// ageing meanwhile. Refusals ('no') are not here: drawHint shows them.
+function drawToasts(ctx, view, game, L, s, p) {
+  const list = (view.toasts || []).filter((t) => t.kind !== 'no');
+  if (!list.length || !L.hint || !L.money || view.picker) return;
+  const f = font(16, s, { bold: true });
+  const pad = 10 * s, h = 24 * s, gap = 4 * s;
+  const x = L.money.x;
+  const most = Math.max(1, L.minimap.x - 8 * s - x);
+  let y = L.money.y + L.money.h + 4 * s + (p && p.exiled ? 30 * s : 0);
+  const shown = list.slice(-(L.compact ? 2 : 3)).reverse();
+  shown.forEach((t, k) => {
+    const w = Math.min(most, widthOf(ctx, t.text, f) + pad * 2);
+    panel(ctx, { x, y, w, h }, s, { border: k === 0 ? PAPER : 'rgba(250,249,246,0.6)', lw: 2 });
+    text(ctx, fit(ctx, t.text, w - pad * 2, f), x + pad, y + h / 2 + 1, f, PAPER);
+    y += h + gap;
+  });
 }
 
 // ---- between rounds: the upgrade cards -----------------------------------------------------------
@@ -1103,7 +1323,9 @@ function drawSheet(ctx, view, game, L, s, p) {
     const info = game.upgradeInfo(p.id, id);
     if (!info) return;
     const lit = view.pickIndex === i;
-    drawUpgrade(ctx, r, info, p, col, lit, p.picked, s);
+    // A new unit or building says what it will cost, as its card in the panel will.
+    const cost = info.kind === 'unlock' && info.key ? game.costOf(p.id, info.key) : NaN;
+    drawUpgrade(ctx, r, info, p, col, lit, p.picked, s, cost);
   });
   const by = cards.length ? cards[0].y + cards[0].h + 24 * s : H / 2;
   if (!p.picked) {
@@ -1115,7 +1337,7 @@ function drawSheet(ctx, view, game, L, s, p) {
     const lf = font(18, s, { bold: true }), nf = font(18, s, { bold: true });
     const first = HUD_WORDS.waiting;
     if (!waiting.length) { text(ctx, first, W / 2, by, lf, PAPER, 'center'); return; }
-    const names = waiting.map((q) => q.name);
+    const names = waiting.map((q) => colorName(game, q.id));
     const lead = `${first} ${HUD_WORDS.stillThinking} `;
     const total = widthOf(ctx, lead, lf) + names.reduce((w, n, i) => w + widthOf(ctx, n + (i < names.length - 1 ? ', ' : '.'), nf), 0);
     let x = W / 2 - total / 2;
@@ -1128,14 +1350,14 @@ function drawSheet(ctx, view, game, L, s, p) {
     }
     const ny = total > W - 20 * s ? by + 24 * s : by;
     waiting.forEach((q, i) => {
-      const str = q.name + (i < waiting.length - 1 ? ', ' : '.');
+      const str = names[i] + (i < waiting.length - 1 ? ', ' : '.');
       text(ctx, str, x, ny, nf, (PLAYER_COLORS[q.color] || PLAYER_COLORS[0]).light);
       x += widthOf(ctx, str, nf);
     });
   }
 }
 
-function drawUpgrade(ctx, r, info, p, col, lit, picked, s) {
+function drawUpgrade(ctx, r, info, p, col, lit, picked, s, cost = NaN) {
   const dim = picked && !lit;
   ctx.save();
   if (dim) ctx.globalAlpha *= 0.45;
@@ -1150,7 +1372,9 @@ function drawUpgrade(ctx, r, info, p, col, lit, picked, s) {
   const pad = 14 * s;
   const cx = r.x + r.w / 2;
   let y = r.y + pad + 8 * s;
-  text(ctx, fit(ctx, info.label, r.w - pad * 2, font(15, s, { bold: true })), cx, y, font(15, s, { bold: true }), lit ? LIME : MUTED, 'center');
+  // The taken card says so on its label line (a tag above it would sit on the round's title).
+  const label = picked && lit ? HUD_WORDS.taken : info.label;
+  text(ctx, fit(ctx, label, r.w - pad * 2, font(15, s, { bold: true })), cx, y, font(15, s, { bold: true }), lit ? LIME : MUTED, 'center');
   y += 14 * s;
   const pic = Math.min(84 * s, r.h * 0.3);
   if (info.key) drawIcon(ctx, p.faction, info.key, p.color, cx, y + pic / 2, pic);
@@ -1164,17 +1388,19 @@ function drawUpgrade(ctx, r, info, p, col, lit, picked, s) {
   for (const line of wrap(ctx, info.desc, r.w - pad * 2, df, 3)) { text(ctx, line, cx, y, df, PAPER, 'center'); y += 18 * s; }
   y += 4 * s;
   const ff = font(15, s, { italic: true });
-  const room = Math.max(1, Math.floor((r.y + r.h - pad - (info.kind === 'boost' && info.max > 1 ? 22 * s : 0) - y + 9 * s) / (18 * s)));
+  const foot = (info.kind === 'boost' && info.max > 1) || Number.isFinite(cost);
+  const room = Math.max(1, Math.floor((r.y + r.h - pad - (foot ? 22 * s : 0) - y + 9 * s) / (18 * s)));
   for (const line of wrap(ctx, info.flavor, r.w - pad * 2, ff, Math.min(3, room))) { text(ctx, line, cx, y, ff, MUTED, 'center'); y += 18 * s; }
+  if (Number.isFinite(cost)) {
+    const cf = font(15, s, { bold: true });
+    const label = String(Math.round(cost));
+    const coin = 15 * s, cw = coin + 4 * s + widthOf(ctx, label, cf);
+    const fy = r.y + r.h - pad - 4 * s;
+    drawCurrency(ctx, p.faction, cx - cw / 2 + coin / 2, fy, coin);
+    text(ctx, label, cx - cw / 2 + coin + 4 * s, fy + 1, cf, lit ? PAPER : MUTED);
+  }
   if (info.kind === 'boost' && info.max > 1) {
     text(ctx, HUD_WORDS.level(info.level + 1, info.max), cx, r.y + r.h - pad - 4 * s, font(15, s, { bold: true }), lit ? LIME : MUTED, 'center');
-  }
-  if (picked && lit) {
-    const tf = font(18, s, { bold: true });
-    const tw = widthOf(ctx, HUD_WORDS.taken, tf) + 24 * s;
-    const tag = { x: cx - tw / 2, y: r.y - 14 * s, w: tw, h: 28 * s };
-    panel(ctx, tag, s, { fill: '#2f6e2f', border: LIME, lw: 2.5 });
-    text(ctx, HUD_WORDS.taken, cx, tag.y + tag.h / 2 + 1, tf, PAPER, 'center');
   }
   ctx.restore();
 }

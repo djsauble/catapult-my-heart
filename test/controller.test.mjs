@@ -4,12 +4,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame, raze, spawnUnit } from '../src/sim/game.js';
+import { pointAlong } from '../src/sim/nav.js';
 import { TINY } from './helpers/tinymap.mjs';
 import { MAPS } from '../src/sim/maps.js';
 import {
-  createController, createSpectator, rtMeaning, hintFor, cardList, LIFE, ZOOMS, UI_WORDS,
+  createController, createSpectator, rtMeaning, hintFor, cardList, glyphKind, colorName, partyLabel, LIFE, ZOOMS, UI_WORDS, HINT_WORDS,
 } from '../src/ui/controller.js';
 import { refusal, toast } from '../src/words.js';
+import { FACTIONS } from '../src/sim/config.js';
+import { padStyle, buttonWord } from '../src/ui/glyphs.js';
+
+const FACTIONS_MEN = FACTIONS.men;
 
 const RECT = { x: 0, y: 0, w: 960, h: 540 };
 
@@ -47,7 +52,7 @@ function fakeHud() {
   };
 }
 
-function setup({ factions = ['men', 'orcs'], map = TINY, gold = 2000, sfx } = {}) {
+function setup({ factions = ['men', 'orcs'], map = TINY, gold = 2000, sfx, coach = false } = {}) {
   const game = createGame({
     map, seed: 3,
     players: map.slots.map((s, i) => ({ slot: i, faction: factions[i % factions.length], kind: i === 0 ? 'human' : 'bot' })),
@@ -55,7 +60,7 @@ function setup({ factions = ['men', 'orcs'], map = TINY, gold = 2000, sfx } = {}
   if (gold) game.grant(0, gold);
   const hud = fakeHud();
   const sounds = [];
-  const c = createController(game, { player: 0, device: 'pad0', rect: { ...RECT }, hud, sfx: sfx || ((n) => sounds.push(n)) });
+  const c = createController(game, { player: 0, device: 'pad0', rect: { ...RECT }, hud, sfx: sfx || ((n) => sounds.push(n)), coach });
   return { game, c, v: c.view, hud, sounds, p: game.players[0] };
 }
 
@@ -97,24 +102,38 @@ test('LB, RB, and the D-pad step through the cards, skip locked ones, and wrap',
   const seen = [];
   for (let i = 0; i < 6; i++) { c.update(press('rb'), 1 / 60); seen.push(v.armed.key); }
   // Men start with barracks, tower, mine, Militia, and Bowman. The Market and the rest are locked.
-  assert.deepEqual(seen, ['barracks', 'tower', 'mine', 'conscript', 'archer', 'barracks']);
+  // The first press lands on the first unit, so "RB, then B" buys somebody.
+  assert.deepEqual(seen, ['conscript', 'archer', 'barracks', 'tower', 'mine', 'conscript']);
   c.update(press('lb'), 1 / 60);
-  assert.equal(v.armed.key, 'archer');
+  assert.equal(v.armed.key, 'mine');
   c.update(press('left'), 1 / 60);
-  assert.equal(v.armed.key, 'conscript');
+  assert.equal(v.armed.key, 'tower');
   c.update(press('right'), 1 / 60);
-  assert.equal(v.armed.key, 'archer');
-  assert.equal(v.armed.kind, 'unit');
+  assert.equal(v.armed.key, 'mine');
+  assert.equal(v.armed.kind, 'building');
   assert.ok(sounds.filter((s) => s === 'ui_move').length >= 9);
+});
+
+test('with a card put away, the next step starts from it once somebody is in a party', () => {
+  const { c, v, p } = setup();
+  c.arm('building', 'tower');
+  c.update(press('lt'), 1 / 60);
+  c.update(press('rb'), 1 / 60);
+  assert.equal(v.armed.key, 'conscript', 'every party is empty: the first step is still a unit');
+  c.update(press('b'), 1 / 60);
+  assert.equal(p.parties[0].reserve.length, 1);
+  c.arm('building', 'tower');
+  c.update(press('lt'), 1 / 60);
+  c.update(press('rb'), 1 / 60);
+  assert.equal(v.armed.key, 'tower', 'now it lands on the card last held');
 });
 
 test('an unlocked card joins the steps once it is unlocked', () => {
   const { c, v, game } = setup();
   game.unlock(0, 'special');
-  c.update(press('rb'), 1 / 60);
-  c.update(press('rb'), 1 / 60);
-  c.update(press('rb'), 1 / 60);
-  c.update(press('rb'), 1 / 60);
+  c.update(press('lb'), 1 / 60);
+  assert.equal(v.armed.key, 'conscript');
+  c.update(press('lb'), 1 / 60);
   assert.equal(v.armed.key, 'special');
 });
 
@@ -162,11 +181,20 @@ test('a spot that is not ours gets a plain toast, and the army stays home', () =
   c.update(press('rt'), 1 / 60);
   assert.equal(lastToast(v), UI_WORDS.noSpot);
   assert.equal(game.players[0].parties.every((p) => p.order === null), true);
-  // A taken spot says so.
+  // A build that works clears the refusal, and the spot just built on reads as ours, not as trouble.
   c.arm('building', 'mine');
   aimAt(c, game.spots[0].x, game.spots[0].y);
   c.update(press('rt'), 1 / 60);
+  assert.equal(v.toasts.filter((t) => t.kind === 'no').length, 0, 'the old "point at a glowing spot" is gone');
   aimAt(c, game.spots[0].x, game.spots[0].y);
+  assert.deepEqual(rtMeaning(v, game), { kind: 'nospot', why: 'mine' });
+  assert.equal(hintFor(v, game)[0].text, 'Point at another glowing spot');
+  c.update(press('rt'), 1 / 60);
+  assert.equal(lastToast(v), UI_WORDS.mine);
+  // Somebody else's building on a spot is "taken".
+  game.spots[0].building = game.buildingById(game.players[1].keep).id;
+  c.pointAt(game.spots[0].x, game.spots[0].y);
+  assert.deepEqual(rtMeaning(v, game), { kind: 'nospot', why: 'taken' });
   c.update(press('rt'), 1 / 60);
   assert.equal(lastToast(v), UI_WORDS.taken);
 });
@@ -216,6 +244,10 @@ test('the first party press opens its picker on the last road; the second marche
 
 test('another party button while a picker is open switches to that party', () => {
   const { c, v } = setup();
+  c.arm('unit', 'conscript');
+  c.update(press('b'), 1 / 60);
+  c.update(press('x'), 1 / 60);
+  c.update(press('lt'), 1 / 60);
   c.update(press('b'), 1 / 60);
   assert.equal(v.picker.party, 0);
   c.update(press('x'), 1 / 60);
@@ -250,8 +282,12 @@ test('RT with a party picked orders only that party; with none it orders all', (
   assert.deepEqual(v.flags.map((f) => f.party), [0, null]);
 });
 
-test('LT puts away one thing per press: the card, then the picker, then the party', () => {
+test('LT puts away one thing per press: the card, then the picker (and its party), then the party', () => {
   const { c, v, sounds } = setup();
+  c.arm('unit', 'conscript');
+  c.update(press('b'), 1 / 60);
+  c.update(press('lt'), 1 / 60);
+  sounds.length = 0;
   c.update(press('b'), 1 / 60);            // party B picked, its picker open
   cursorAt(c, 10 + 1 * 50 + 10, 410);      // over the tower card
   assert.equal(v.hoverHud.type, 'card');
@@ -268,9 +304,12 @@ test('LT puts away one thing per press: the card, then the picker, then the part
   assert.equal(v.armed, null);
   assert.ok(v.picker);
   assert.equal(v.party, 0);
+  // One press of B picked the party and opened its roads, so one press of LT lets both go.
   c.update(press('lt'), 1 / 60);
   assert.equal(v.picker, null);
-  assert.equal(v.party, 0);
+  assert.equal(v.party, null);
+  // A party picked with no picker open (after an order) is let go by itself.
+  v.party = 1;
   c.update(press('lt'), 1 / 60);
   assert.equal(v.party, null);
   c.update(press('lt'), 1 / 60);            // nothing left: nothing happens
@@ -563,10 +602,15 @@ test('refusals from the sim become toasts in plain words', () => {
   assert.equal(lastToast(v), refusal('empty', { party: null }));
   assert.match(lastToast(v), /^Nobody to send/);
   c.update(press('b'), 1 / 60);
+  assert.equal(lastToast(v), UI_WORDS.emptyParty('B', 'B'));
+  assert.equal(lastToast(v), 'Party B has nobody in it. Pick a unit card, then press B.');
+  assert.equal(v.picker, null, 'an empty party opens no roads, so LB and RB still step through the cards');
+  assert.equal(v.party, null);
+  // Opened anyway (by a tool), a march refused as empty closes the picker.
+  c.openPartyPicker(0);
   c.update(press('b'), 1 / 60);
   assert.equal(lastToast(v), refusal('empty', { party: 0 }));
-  assert.equal(lastToast(v), 'Party B has nobody in it.');
-  assert.equal(v.picker, null, 'a march refused as empty closes the picker, so LB and RB step through the cards again');
+  assert.equal(v.picker, null);
   assert.equal(v.party, null);
   c.arm('unit', 'archer');
   for (let i = 0; i < 6; i++) c.update(press('y'), 1 / 60);
@@ -625,20 +669,306 @@ test('news for this player becomes a toast', () => {
   assert.equal(say({ type: 'captured', zone: mid, player: 1, from: 0 }), toast('lostZone', { zone: 'The Middle' }));
   assert.equal(say({ type: 'razed', owner: 0, kind: 'tower', building: 9 }), toast('razed', { name: 'Watch Tower' }));
   assert.equal(say({ type: 'round_start', round: 4 }), toast('roundStart', { round: 4, rounds: game.rounds }));
-  assert.equal(say({ type: 'exiled', player: 0, host: 1 }), toast('exiled'));
-  assert.equal(say({ type: 'exiled', player: 1, host: 0 }), toast('host', { name: 'Bot 2' }));
+  say({ type: 'exiled', player: 0, host: 1 });
+  assert.deepEqual(v.toasts.slice(-2).map((t) => t.text), [toast('exiled'), UI_WORDS.couch('Red')]);
+  assert.equal(say({ type: 'exiled', player: 1, host: 0 }), toast('host', { name: 'Red' }), 'people are called by their color');
   const n = v.toasts.length;
   c.onEvents([{ type: 'captured', zone: mid, player: 1, from: null }, { type: 'razed', owner: 1, kind: 'mine' }, null, 7, { nonsense: true }]);
   assert.equal(v.toasts.length, n, 'other people\'s news is not ours');
 });
 
-test('the action coming back makes a toast', () => {
-  const { c, v, p } = setup({ factions: ['dwarves', 'men'] });
+test('the action coming back makes a toast and a sound', () => {
+  const { c, v, p, sounds } = setup({ factions: ['dwarves', 'men'] });
   p.action.cooldown = 0.01;
   c.update(idle(), 1 / 60);
   p.action.cooldown = 0;
   c.update(idle(), 1 / 60);
   assert.equal(lastToast(v), toast('ready', { name: 'Earthshaker' }));
+  assert.ok(sounds.includes('ready'));
+});
+
+// ------------------------------------------------------------------------------------------------
+// What the reviewers found: a first game, the hint line, and news that was missing
+// ------------------------------------------------------------------------------------------------
+
+const lineOf = (v, game) => hintFor(v, game).map((h) => `[${h.buttons.join('][')}] ${h.text}`).join('   ');
+const some = (n, key = 'conscript') => (c) => { c.arm('unit', key); for (let i = 0; i < n; i++) c.update(press('b'), 1 / 60); c.update(press('lt'), 1 / 60); };
+
+test('the first-game coach says three things, once each, and stops after the first march', () => {
+  const { c, v, p } = setup({ coach: true });
+  wait(c, 2.9);
+  assert.equal(v.toasts.length, 0, 'it waits a moment first');
+  wait(c, 0.2);
+  assert.equal(lastToast(v), UI_WORDS.coachCard('RB', 'Militia'));
+  assert.equal(v.toasts[v.toasts.length - 1].life, LIFE.coach);
+  c.update(press('rb'), 1 / 60);
+  assert.equal(lastToast(v), UI_WORDS.coachAdd('B'));
+  c.update(press('y'), 1 / 60);
+  // The card is still in hand, where Y would only recruit another, so it says to put it away first.
+  assert.equal(lastToast(v), UI_WORDS.coachMarchHolding('LT', 'Y'), 'it follows the party the child used');
+  assert.ok(!v.toasts.some((t) => t.text === UI_WORDS.coachAdd('B')), 'and the lesson before it is gone');
+  c.update(press('lt'), 1 / 60);
+  c.update(press('y'), 1 / 60);
+  c.update(press('y'), 1 / 60);
+  assert.equal(p.parties[1].state, 'marching');
+  const said = v.toasts.map((t) => t.text);
+  c.update(press('rb'), 1 / 60);
+  wait(c, 4);
+  assert.ok(!v.toasts.some((t) => !said.includes(t.text) && /^Press|^Your money/.test(t.text)), 'nothing more after the first march');
+  // A keyboard player reads keys, and a player who already has somebody is not coached at all.
+  const game = createGame({ map: TINY, seed: 2, players: [{ slot: 0, faction: 'woodland', kind: 'human' }, { slot: 1, faction: 'men', kind: 'bot' }] });
+  const kb = createController(game, { player: 0, device: 'kbm', rect: RECT, hud: fakeHud() });
+  wait(kb, 3.1);
+  assert.equal(lastToast(kb.view), 'Your money grows by itself. Press E to pick a Hedgehog.');
+  game.players[0].parties[2].reserve.push('conscript');
+  const old = createController(game, { player: 0, device: 'pad0', rect: RECT, hud: fakeHud() });
+  wait(old, 4);
+  assert.equal(old.view.toasts.length, 0);
+});
+
+test('RT with a unit card in hand says to use B, Y, or X, and sends nobody', () => {
+  const { c, v, p, game } = setup();
+  some(1)(c);
+  c.arm('unit', 'archer');
+  aimAt(c, 700, 1100);
+  assert.deepEqual(rtMeaning(v, game), { kind: 'unitcard' });
+  c.update(press('rt'), 1 / 60);
+  assert.equal(lastToast(v), UI_WORDS.unitCard('B, Y, or X'));
+  assert.equal(v.toasts[v.toasts.length - 1].kind, 'no');
+  assert.equal(p.parties[0].order, null);
+  assert.equal(p.parties[0].state, 'home');
+  assert.ok(!lineOf(v, game).includes('[rt]'), 'B, Y, and X already say it');
+});
+
+test('right after a march, the party buttons come first; an order that turns marchers round says so', () => {
+  const { c, v, p, game } = setup();
+  some(3)(c);
+  c.update(press('b'), 1 / 60);
+  c.update(press('b'), 1 / 60);
+  assert.equal(p.parties[0].state, 'marching');
+  for (let i = 0; i < 90; i++) game.step(1 / 60);
+  c.update(idle(), 1 / 60);
+  aimAt(c, 600, 1200);
+  assert.match(lineOf(v, game), /^\[b\]\[y\]\[x\] Pick a party {3}\[rt\] Call everyone here/);
+  c.update(press('rt'), 1 / 60);
+  assert.equal(p.parties[0].state, 'holding');
+  assert.equal(lastToast(v), UI_WORDS.stopped(['B'], true));
+  assert.equal(lastToast(v), 'Party B stopped marching. Everyone is coming here.');
+  wait(c, 5.1);
+  assert.match(lineOf(v, game), /^\[rt\] Send everyone here/, 'later, RT comes first again');
+});
+
+test('a recruit for a party that is out waits at home, and says so', () => {
+  const { c, v, p, game } = setup();
+  some(1)(c);
+  c.update(press('b'), 1 / 60);
+  c.update(press('b'), 1 / 60);
+  for (let i = 0; i < 30; i++) game.step(1 / 60);
+  c.arm('unit', 'archer');
+  c.update(press('b'), 1 / 60);
+  assert.deepEqual(p.parties[0].reserve, ['archer']);
+  assert.equal(lastToast(v), UI_WORDS.waits('Bowman', 'B'));
+  assert.equal(lastToast(v), 'Your Bowman waits at home. Press B twice to send it along.');
+});
+
+test('every round starts with empty hands: no party picked and no card held', () => {
+  const { c, v, game } = setup();
+  some(1)(c);
+  v.party = 0;
+  c.arm('building', 'tower');
+  game.skipTo('intermission');
+  c.update(idle(), 1 / 60);
+  assert.equal(v.party, null);
+  assert.equal(v.armed, null);
+  assert.equal(v.picker, null);
+  assert.ok(!lineOf(v, game).includes('party B'));
+});
+
+test('a card unlocked between rounds is announced, tagged New, and first in line', () => {
+  const { c, v, game, p } = setup();
+  some(1)(c);
+  game.skipTo('intermission');
+  c.update(idle(), 1 / 60);
+  const info = game.upgradeInfo(0, p.offers[0]);
+  assert.equal(info.kind, 'unlock', 'the first card is an unlock');
+  c.update(press('a'), 1 / 60);
+  c.onEvents(game.takeEvents());
+  const kind = p.unlocked[info.key] && FACTIONS_MEN.units[info.key] ? 'unit' : 'building';
+  assert.deepEqual(v.fresh, { kind, key: info.key });
+  game.skipTo('fight');   // the bot picks its first card; nobody runs the bots in here
+  c.onEvents(game.takeEvents());
+  assert.equal(game.phase, 'fight');
+  c.update(idle(), 1 / 60);
+  assert.ok(v.toasts.some((t) => t.text === toast('unlocked', { name: info.name })), `toasts: ${v.toasts.map((t) => t.text)}`);
+  c.update(press('rb'), 1 / 60);
+  assert.equal(v.armed.key, info.key, 'the first RB of the round picks it up');
+  assert.deepEqual(v.fresh, { kind, key: info.key }, 'the tag stays for the round');
+});
+
+test('a fresh card is first in line even when every party is empty, and the hint names it', () => {
+  const { c, v, game, p } = setup();
+  game.skipTo('intermission');
+  c.update(idle(), 1 / 60);
+  const at = p.offers.findIndex((id) => game.upgradeInfo(0, id).kind === 'unlock');
+  assert.ok(at >= 0, 'an unlock is on offer');
+  const info = game.upgradeInfo(0, p.offers[at]);
+  v.pickIndex = at;
+  c.update(press('a'), 1 / 60);
+  c.onEvents(game.takeEvents());
+  game.skipTo('fight');
+  c.onEvents(game.takeEvents());
+  c.update(idle(), 1 / 60);
+  assert.ok(p.parties.every((q) => !q.reserve.length && !q.count), 'nobody in any party');
+  assert.ok(hintFor(v, game).some((h) => h.text === HINT_WORDS.pickNamed(info.name)), `hint: ${lineOf(v, game)}`);
+  c.update(press('rb'), 1 / 60);
+  assert.equal(v.armed.key, info.key, 'the first RB picks up the new card, not the first unit');
+  c.update(press('lt'), 1 / 60);
+  c.update(press('rb'), 1 / 60);
+  assert.equal(v.armed.kind, 'unit', 'after that, an empty party leads to a unit again');
+});
+
+test('a march says where the party is off to, and the lessons come down once it is done', () => {
+  const { c, v, game, p } = setup({ coach: true });
+  wait(c, 3.1);
+  c.update(press('rb'), 1 / 60);
+  c.update(press('b'), 1 / 60);
+  c.update(press('lt'), 1 / 60);
+  c.update(press('b'), 1 / 60);
+  const route = v.picker.routes[v.picker.index];
+  c.update(press('b'), 1 / 60);
+  assert.equal(p.parties[0].state, 'marching');
+  assert.equal(lastToast(v), UI_WORDS.marched('B', colorName(game, route.target)));
+  c.update(idle(), 1 / 60);
+  assert.ok(!v.toasts.some((t) => /^Press|^Put the card/.test(t.text)), `no lesson is left up: ${v.toasts.map((t) => t.text)}`);
+});
+
+test('an action with a ring that catches nobody says so', () => {
+  const { c, v, p, game } = setup({ factions: ['woodland', 'orcs'] });
+  p.action.cooldown = 0;
+  aimAt(c, 700, 1100);
+  c.update(press('a'), 1 / 60);
+  assert.ok(p.action.cooldown > 0, 'it was used');
+  assert.equal(lastToast(v), UI_WORDS.caught('Tangle'));
+  v.toasts.length = 0;
+  spawnUnit(game, 1, 'conscript', 720, 1100, {});
+  p.action.cooldown = 0;
+  c.update(press('a'), 1 / 60);
+  assert.equal(v.toasts.length, 0, 'somebody was in it: nothing to say');
+});
+
+test('a barracks says where it sends its troops when it is built, pointed, or told to feed a party', () => {
+  const { c, v, game } = setup();
+  assert.ok(game.command(0, { type: 'build', kind: 'barracks', spot: 0 }).ok);
+  const b = game.buildingById(game.spots[0].building);
+  for (let i = 0; i < 5 * 60; i++) game.step(1 / 60);
+  c.onEvents(game.takeEvents());
+  assert.equal(lastToast(v), UI_WORDS.barracksBuilt('Barracks', 'Red', UI_WORDS.pointAndPress('RT')));
+  assert.equal(lastToast(v), 'Your Barracks sends its troops at Red. Point at it and press RT to change that.');
+  aimAt(c, b.x, b.y);
+  c.update(press('rt'), 1 / 60);
+  assert.equal(v.picker.options.length, 1);
+  assert.ok(!lineOf(v, game).includes('[lb][rb]'), 'one keep to choose from: no LB and RB');
+  c.update(press('rt'), 1 / 60);
+  assert.equal(lastToast(v), UI_WORDS.barracksAt('Barracks', 'Red'));
+  c.update(press('rt'), 1 / 60);
+  c.update(press('y'), 1 / 60);
+  assert.equal(lastToast(v), 'Your Barracks sends its troops to party Y.');
+});
+
+test('the hint line offers R3 when there is trouble, L3 after a jump, and the left stick when lost', () => {
+  const { c, v, game } = setup();
+  some(1)(c);
+  const keep = game.buildingById(game.players[0].keep);
+  aimAt(c, keep.x, keep.y);
+  c.update(idle(), 1 / 60);
+  assert.ok(!lineOf(v, game).includes('[r3]'));
+  assert.ok(!lineOf(v, game).includes('[move]'), 'home is in view');
+  c.onEvents([{ type: 'alert', player: 0, kind: 'zone', x: 1200, y: 400 }]);
+  assert.match(lineOf(v, game), /\[r3\] Go see/);
+  c.update(press('r3'), 1 / 60);
+  assert.match(lineOf(v, game), /\[l3\] Go home/);
+  c.update(press('l3'), 1 / 60);
+  assert.ok(!lineOf(v, game).includes('[l3]'), 'home again: no need to say it');
+  wait(c, LIFE.alert);
+  assert.ok(!lineOf(v, game).includes('[r3]'), 'old trouble is not news');
+  c.jumpTo(game.map.width - 10, 10);
+  c.update(idle(), 1 / 60);
+  assert.match(lineOf(v, game), /\[move\] Look around$/);
+  // An exile is shown the way to the new home for a while.
+  c.onEvents([{ type: 'exiled', player: 0, host: 1 }]);
+  assert.match(lineOf(v, game), new RegExp(`\\[l3\\] ${HINT_WORDS.newHome}`));
+});
+
+test('a refusal is a short "no" toast: only the newest is kept, and it goes quickly', () => {
+  const { c, v, p } = setup({ gold: 0 });
+  p.gold = 0;
+  c.toast('Round 2. Off you go.');
+  c.update(press('b'), 1 / 60);
+  c.arm('unit', 'archer');
+  c.update(press('b'), 1 / 60);
+  const no = v.toasts.filter((t) => t.kind === 'no');
+  assert.equal(no.length, 1);
+  assert.equal(no[0].text, refusal('gold', { faction: 'men' }));
+  assert.equal(v.toasts.filter((t) => t.kind === 'news').length, 1, 'the news stays');
+  wait(c, LIFE.no + 0.05);
+  assert.equal(v.toasts.filter((t) => t.kind === 'no').length, 0);
+  assert.equal(v.toasts.filter((t) => t.kind === 'news').length, 1);
+});
+
+test('the cursor slows over a card, a badge, or a spot it can build on', () => {
+  const { c, v, game } = setup();
+  const push = () => { const x = v.cursor.sx; c.update({ aim: { x: 1, y: 0 } }, 1 / 60); return v.cursor.sx - x; };
+  cursorAt(c, 300, 200);
+  const open = push();
+  cursorAt(c, 15, 410);
+  assert.equal(v.hoverHud.type, 'card');
+  const card = push();
+  assert.ok(Math.abs(open - 15) < 0.01, `full speed on the map: ${open}`);
+  assert.ok(Math.abs(card - 15 * 0.4) < 0.01, `slow over a card: ${card}`);
+  c.arm('building', 'tower');
+  aimAt(c, game.spots[0].x, game.spots[0].y);
+  assert.equal(v.hoverSpot, 0);
+  assert.ok(push() < 7, 'slow over a spot we can build on');
+});
+
+test('PlayStation and Switch pads get their own button names and pictures', () => {
+  assert.equal(padStyle('DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)'), 'ps');
+  assert.equal(padStyle('054c-09cc-Wireless Controller'), 'ps');
+  assert.equal(padStyle('Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)'), 'switch');
+  assert.equal(padStyle('Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)'), 'xbox');
+  assert.equal(padStyle(undefined), 'xbox');
+  assert.equal(buttonWord('pad', 'rb'), 'RB');
+  assert.equal(buttonWord('kbm', 'rb'), 'E');
+  assert.equal(buttonWord('kbm', 'b'), '1');
+  assert.equal(buttonWord('ps', 'rb'), 'R1');
+  assert.equal(buttonWord('ps', 'b'), 'Circle');
+  assert.equal(buttonWord('switch', 'a'), 'B', 'a Switch names its bottom button B');
+  const names = ['a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt', 'l3', 'r3', 'start', 'back', 'up', 'move'];
+  for (const kind of ['ps', 'switch']) {
+    for (const b of names) {
+      const { ctx, fonts } = fakeCtx();
+      const w = drawGlyph(ctx, kind, b, 10, 20, 24);
+      assert.ok(Math.abs(w - glyphWidth(kind, b, 24)) < 0.01, `${kind} ${b}`);
+      for (const f of fonts) assert.ok(pxOf(f) >= 10, `${kind} ${b}: ${f}`);
+    }
+  }
+  // The controller takes the style from the input, and its words follow.
+  const { c, v } = setup();
+  c.update({ style: 'ps' }, 1 / 60);
+  assert.equal(v.padStyle, 'ps');
+  assert.equal(glyphKind(v), 'ps');
+  c.update(press('b'), 1 / 60);
+  // A PlayStation pad has no B: the party goes by its button's name.
+  assert.equal(lastToast(v), 'Party Circle has nobody in it. Pick a unit card, then press Circle.');
+  assert.equal(partyLabel(v, 2), 'Square');
+  // On a Switch the game's B button is the one marked A, so that party is party A.
+  c.update({ style: 'switch' }, 1 / 60);
+  c.update(press('b'), 1 / 60);
+  assert.equal(lastToast(v), 'Party A has nobody in it. Pick a unit card, then press A.');
+  // An Xbox pad and the keyboard keep B, Y, and X.
+  c.update({ style: 'xbox' }, 1 / 60);
+  assert.equal(partyLabel(v, 0), 'B');
+  assert.equal(refusal('empty', { party: 1, partyLabel: 'Triangle' }), 'Party Triangle has nobody in it.');
 });
 
 test('the hint line says what the buttons do right now', () => {
@@ -646,19 +976,25 @@ test('the hint line says what the buttons do right now', () => {
   const line = () => hintFor(v, game).map((h) => `[${h.buttons.join('][')}] ${h.text}`).join('   ');
   p.action.cooldown = 0;
   aimAt(c, 700, 1100);
-  assert.equal(line(), '[rt] Send everyone here   [b][y][x] Pick a party   [a] Arrow Storm   [lb][rb] Pick a card');
+  // Nobody in any party: sending can only be refused, so the line leads to the first unit card.
+  assert.equal(line(), '[lb][rb] Pick a Glade Guard   [a] Arrow Storm');
   c.arm('building', 'tower');
   aimAt(c, game.spots[0].x, game.spots[0].y);
   assert.equal(line(), '[rt] Build a Lookout Bough here   [lt] Put it away   [lb][rb] Other cards');
   aimAt(c, 300, 300);
   assert.match(line(), /^\[rt\] Point at a glowing spot/);
   c.arm('unit', 'conscript');
-  assert.match(line(), /^\[b\]\[y\]\[x\] Add a Glade Guard to that party {3}\[lt\] Put it away/);
+  c.update(idle(), 1 / 60);
+  assert.match(line(), /^\[b\]\[y\]\[x\] Add a Glade Guard to a party {3}\[lt\] Put it away {3}\[lb\]\[rb\] Other cards$/);
+  c.update(press('b'), 1 / 60);
   c.update(press('lt'), 1 / 60);
+  aimAt(c, 700, 1100);
+  // Nothing of ours is in this window, so the line ends with the left stick.
+  assert.equal(line(), '[rt] Send everyone here   [b][y][x] Pick a party   [a] Arrow Storm   [lb][rb] Pick a card   [move] Look around');
   c.update(press('b'), 1 / 60);
   aimAt(c, 700, 1100);
-  assert.equal(line(), '[b] March   [lb][rb] Change the road   [rt] Go to the cursor   [lt] Never mind');
-  c.update(press('lt'), 1 / 60);
+  assert.equal(line(), '[b] March   [lb][rb] Change the road   [rt] Go where you point   [lt] Never mind');
+  v.picker = null;
   assert.match(line(), /^\[rt\] Send party B here {3}\[b\] Pick a road {3}\[lt\] Let go of party B/);
   // Ranks say what to drop first.
   for (const h of hintFor(v, game)) assert.equal(typeof h.rank, 'number');
@@ -673,7 +1009,7 @@ test('the Men see Men words in the hint line', () => {
   aimAt(c, game.spots[0].x, game.spots[0].y);
   assert.equal(hintFor(v, game)[0].text, 'Build a Watch Tower here');
   c.arm('unit', 'conscript');
-  assert.equal(hintFor(v, game)[0].text, 'Add a Militia to that party');
+  assert.equal(hintFor(v, game)[0].text, 'Add a Militia to a party');
 });
 
 test('a knocked-out player can look around, and nothing throws', () => {
@@ -738,9 +1074,9 @@ test('when the game is over, the buttons do nothing', () => {
 
 test('two buttons in one frame make sense, and junk input does not throw', () => {
   const { c, v, p } = setup();
-  c.update({ ...press('rb', 'b') }, 1 / 60); // RB arms the barracks card; B then opens B's picker
-  assert.equal(v.armed, null);
-  assert.equal(v.picker.party, 0);
+  c.update({ ...press('rb', 'b') }, 1 / 60); // RB picks up the first unit; B then adds one to party B
+  assert.deepEqual(v.armed, { kind: 'unit', key: 'conscript' });
+  assert.deepEqual(p.parties[0].reserve, ['conscript']);
   for (const junk of [undefined, null, {}, { move: null }, { move: { x: NaN, y: 'x' } }, { pointer: { x: NaN } }, { pressed: { rt: true } }]) {
     c.update(junk, 1 / 60);
     c.update(junk, NaN);
@@ -767,7 +1103,13 @@ test('sounds: a move for a change, a pick for a pick, and a back for a cancel', 
   c.update(press('lt'), 1 / 60);
   assert.deepEqual(sounds, ['ui_move', 'ui_back']);
   c.update(press('b'), 1 / 60);
-  assert.deepEqual(sounds, ['ui_move', 'ui_back', 'ui_pick']);
+  assert.deepEqual(sounds, ['ui_move', 'ui_back', 'denied'], 'an empty party says no');
+  c.arm('unit', 'conscript');
+  c.update(press('b'), 1 / 60);
+  c.update(press('lt'), 1 / 60);
+  sounds.length = 0;
+  c.update(press('b'), 1 / 60);
+  assert.deepEqual(sounds, ['ui_pick']);
   // No sfx given: nothing breaks.
   const game = createGame({ map: TINY, seed: 1, players: [{ slot: 0, faction: 'men', kind: 'human' }, { slot: 1, faction: 'men', kind: 'bot' }] });
   const quiet = createController(game, { player: 0, rect: RECT });
@@ -846,7 +1188,7 @@ test('the spectator follows a marching party when nobody is fighting', () => {
 // every font it is asked for.
 // ------------------------------------------------------------------------------------------------
 
-import { createHud, hudScale } from '../src/ui/hud.js';
+import { createHud, hudScale, isCompact } from '../src/ui/hud.js';
 import { drawGlyph, glyphWidth } from '../src/ui/glyphs.js';
 
 function fakeCtx() {
@@ -953,13 +1295,13 @@ test('the HUD draws every state without throwing, and its text is never too smal
   ({ ctx, texts } = fakeCtx());
   hud.draw(ctx, c.view, game, 0);
   assert.ok(texts.some((t) => t.str.startsWith('Waiting for the others.')));
-  assert.ok(texts.some((t) => t.str.startsWith('Player 2')), 'names who is still thinking');
+  assert.ok(texts.some((t) => t.str.startsWith('Red')), 'names who is still thinking, by color');
   game.skipTo('fight');
   raze(game, game.buildingById(game.players[0].keep), 2);
   game.step(1 / 60);
   ({ ctx, texts } = fakeCtx());
   hud.draw(ctx, c.view, game, 0);
-  assert.ok(texts.some((t) => t.str === 'On the couch'));
+  assert.ok(texts.some((t) => t.str === 'On the couch, money -40%'), 'the couch tag says the money comes slower');
   raze(game, game.buildingById(game.players[1].keep), 2);
   game.step(1 / 60);
   assert.equal(game.phase, 'over');
@@ -987,4 +1329,137 @@ test('button pictures: every button, both kinds of device, a width that matches'
   assert.ok(glyphWidth('pad', 'lb', 24) > glyphWidth('pad', 'b', 24), 'a bumper is wider than a face button');
   assert.equal(drawGlyph(null, 'pad', 'a', 0, 0, 24), 0);
   assert.equal(drawGlyph(fakeCtx().ctx, 'pad', 'a', NaN, 0, 24), 0);
+});
+
+// ------------------------------------------------------------------------------------------------
+// Small windows: the compact HUD, home framed in the world between its bands, and roads to pick
+// ------------------------------------------------------------------------------------------------
+
+function volcano4() {
+  const map = MAPS.volcano;
+  return createGame({ map, seed: 11, players: map.slots.map((sl, i) => ({ slot: i, faction: ['orcs', 'men', 'dwarves', 'woodland', 'elves', 'elementals'][i], kind: i < 4 ? 'human' : 'bot' })) });
+}
+
+test('short windows get the compact HUD; two-player and big single windows keep the full one', () => {
+  for (const [w, h] of [[638, 358], [681, 382], [718, 448], [958, 538], [1280, 720], [1366, 768], [1440, 900]]) assert.ok(isCompact({ w, h }), `${w}x${h}`);
+  for (const [w, h] of [[638, 718], [958, 1078], [1920, 1080], [800, 900]]) assert.ok(!isCompact({ w, h }), `${w}x${h}`);
+  const game = volcano4();
+  const hud = createHud();
+  for (const [W, H] of [[638, 358], [958, 538], [1280, 720]]) {
+    const c = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: W, h: H }, hud, coach: false });
+    const L = hud.layout(c.view, game);
+    assert.equal(L.compact, true);
+    // The bands take about a third of the window, not the 40 to 55% they took before.
+    assert.ok(L.clear.h / H > 0.65, `${W}x${H}: clear band ${L.clear.h.toFixed(0)} of ${H}`);
+    assert.ok(L.top.h < 45 * L.scale && L.money.h < 45 * L.scale);
+    assert.ok(L.panel.y >= L.clear.y + L.clear.h && L.dock.y >= L.clear.y + L.clear.h);
+    assert.equal(new Set(L.cards.map((k) => k.y)).size, 1, 'one row of cards');
+    assert.ok(L.panel.x + L.panel.w < L.dock.x, 'the cards and the dock share the strip');
+    c.update(idle(), 1 / 60);
+    assert.deepEqual(c.view.clear, L.clear, 'the view tells the renderer what the HUD leaves clear');
+  }
+});
+
+test('a new controller in a small window frames its keep and every home spot in the clear band', () => {
+  const game = volcano4();
+  const hud = createHud();
+  for (const [W, H, step] of [[638, 358, 0], [958, 538, 0], [958, 1078, 1]]) {
+    for (let pl = 0; pl < 4; pl++) {
+      const c = createController(game, { player: pl, device: 'pad0', rect: { x: 0, y: 0, w: W, h: H }, hud, coach: false });
+      const v = c.view, L = hud.layout(v, game);
+      assert.equal(v.zoomStep, step, `${W}x${H} p${pl}: zoom step`);
+      if (L.compact) assert.ok(Math.abs(v.cam.zoom - ZOOMS[step] * Math.min(1, Math.max(0.7, L.clear.h / 350))) < 1e-9);
+      const keep = game.buildingById(game.players[pl].keep);
+      const zone = game.zones.find((z) => z.home === pl);
+      for (const t of [keep, ...zone.spots.map((i) => game.spots[i])]) {
+        const sx = W / 2 + (t.x - v.cam.x) * v.cam.zoom, sy = H / 2 + (t.y - v.cam.y) * v.cam.zoom;
+        assert.ok(sx > 0 && sx < W && sy > L.clear.y - 2 && sy < L.clear.y + L.clear.h + 2, `${W}x${H} p${pl}: ${t.kind || 'spot'} at ${sx.toFixed(0)},${sy.toFixed(0)}`);
+      }
+      assert.ok(Math.abs(v.cursor.sy - (L.clear.y + L.clear.h / 2)) < 1, 'the cursor starts in the middle of the world we can see');
+    }
+  }
+});
+
+test('in a small window the road picker shows the road it is on, and puts the window back after', () => {
+  const game = volcano4();
+  const hud = createHud();
+  const c = createController(game, { player: 1, device: 'pad1', rect: { x: 0, y: 0, w: 638, h: 358 }, hud, coach: false });
+  const v = c.view;
+  game.players[1].parties[0].reserve.push('conscript', 'conscript');
+  const home = { x: v.cam.x, y: v.cam.y, zoom: v.cam.zoom };
+  c.update(press('b'), 1 / 60);
+  assert.equal(v.picker.kind, 'party');
+  const L = hud.layout(v, game);
+  const onScreen = (route) => {
+    let seen = 0, n = 0;
+    for (let d = 0; d < route.length; d += 20) {
+      const pt = pointAlong(route.points, d, route.cum);
+      const sx = 319 + (pt.x - v.cam.x) * v.cam.zoom, sy = 179 + (pt.y - v.cam.y) * v.cam.zoom;
+      n++;
+      if (sx > 0 && sx < 638 && sy > L.banner.y + L.banner.h && sy < L.clear.y + L.clear.h) seen++;
+    }
+    return seen;
+  };
+  const where = [];
+  for (let k = 0; k < v.picker.routes.length; k++) {
+    if (k) c.update(press('rb'), 1 / 60);
+    assert.ok(onScreen(v.picker.routes[v.picker.index]) > 15, `road ${k + 1} is on screen below the banner`);
+    where.push(`${Math.round(v.cam.x)},${Math.round(v.cam.y)}`);
+  }
+  assert.equal(new Set(where).size, where.length, 'each road gets its own view');
+  c.update(press('lt'), 1 / 60);
+  assert.equal(v.picker, null);
+  assert.equal(v.party, null);
+  assert.deepEqual({ x: v.cam.x, y: v.cam.y, zoom: v.cam.zoom }, home, 'the window is back home');
+  // A march puts it back too; an order from the picker leaves it where the player was pointing.
+  c.update(press('b'), 1 / 60);
+  c.update(press('b'), 1 / 60);
+  assert.equal(game.players[1].parties[0].state, 'marching');
+  assert.deepEqual({ x: v.cam.x, y: v.cam.y, zoom: v.cam.zoom }, home);
+  // A big window does not move at all.
+  const big = createController(game, { player: 1, device: 'pad1', rect: { x: 0, y: 0, w: 958, h: 1078 }, hud, coach: false });
+  const before = { ...big.view.cam };
+  big.update(press('y'), 1 / 60);
+  game.players[1].parties[1].reserve.push('conscript');
+  big.update(press('y'), 1 / 60);
+  assert.equal(big.view.picker.kind, 'party');
+  assert.deepEqual({ ...big.view.cam }, before);
+});
+
+test('the HUD shows a refusal in the hint box, news under the money, the action\'s info, and a New tag', () => {
+  const game = volcano4();
+  game.unlock(0, 'cavalry');
+  const hud = createHud();
+  for (const [W, H, dev] of [[638, 358, 'pad0'], [958, 538, 'kbm'], [958, 1078, 'pad0']]) {
+    const c = createController(game, { player: 0, device: dev, rect: { x: 0, y: 0, w: W, h: H }, hud, coach: false });
+    const v = c.view;
+    const draw = () => { const f = fakeCtx(); hud.draw(f.ctx, v, game, 1, { views: [v], deviceKind: v.deviceKind }); return f; };
+    const atLeast = W >= 958 ? 13 : 10;
+    c.toast('Round 2. Off you go.');
+    v.toasts.push({ text: 'Not enough Teeth.', t: 0, kind: 'no', life: LIFE.no });
+    let { texts, fonts } = draw();
+    const L = hud.layout(v, game);
+    const no = texts.find((t) => t.str === 'Not enough Teeth.');
+    assert.ok(no && no.y > L.hint.y && no.y < L.hint.y + L.hint.h, `${W}x${H}: the refusal is in the hint box`);
+    assert.ok(!texts.some((t) => t.str === hintFor(v, game)[0].text), 'the hint steps aside for it');
+    const news = texts.find((t) => t.str === 'Round 2. Off you go.');
+    assert.ok(news && news.y > L.money.y + L.money.h && news.x < W / 3, `${W}x${H}: news hangs under the money`);
+    assert.ok(Math.min(...fonts.map(pxOf)) >= atLeast);
+    v.toasts.length = 0;
+    v.hoverHud = { type: 'action' };
+    ({ texts, fonts } = draw());
+    assert.ok(texts.some((t) => t.str.startsWith('Always: Horde.')), `${W}x${H}: the static ability is named`);
+    assert.ok(texts.some((t) => t.str === 'Frenzy'), 'and the action');
+    assert.ok(Math.min(...fonts.map(pxOf)) >= atLeast);
+    v.hoverHud = null;
+    v.fresh = { kind: 'unit', key: 'cavalry' };
+    ({ texts } = draw());
+    assert.ok(texts.some((t) => t.str === 'New'));
+    v.fresh = null;
+    // No news under a picker's banner.
+    c.toast('Somebody is on your lawn.');
+    c.openPartyPicker(0);
+    ({ texts } = draw());
+    assert.ok(!texts.some((t) => t.str === 'Somebody is on your lawn.'));
+  }
 });

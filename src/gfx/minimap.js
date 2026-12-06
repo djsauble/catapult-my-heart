@@ -1,5 +1,7 @@
 // The little map in the corner: the whole map at a glance, with zones tinted by owner, buildings
-// as squares, units as dots, trouble blinking, and a frame for every window looking at it.
+// as squares, units as dots, trouble blinking, and a frame for every window looking at it. For
+// the view's own player it also shows the road being picked, the roads its parties are marching,
+// and its war parties as bigger dots in the party colors.
 //
 //   import { createMinimap } from './gfx/minimap.js';
 //   const minimap = createMinimap(terrain);                  // terrain: the renderer's
@@ -12,7 +14,7 @@
 // when the rect changes size. Nothing here touches the page until draw() is called.
 
 import { drawIcon } from './sprites.js';
-import { PLAYER_COLORS } from '../sim/config.js';
+import { PLAYER_COLORS, PARTIES } from '../sim/config.js';
 
 const OUTLINE = '#2b2420';
 const OFF_WHITE = '#faf9f6';
@@ -100,13 +102,22 @@ export function createMinimap(terrain) {
       }
       ctx.globalAlpha = 1;
 
-      // Units, as dots, one color at a time.
+      // The road being picked, when this view's route picker is open: the minimap is the only
+      // place a whole road can be seen at once.
+      const me = view && Number.isInteger(view.player) && game.players && game.players[view.player] ? view.player : null;
+      if (me !== null && view.picker) drawPicker(ctx, view.picker, game, me, X, Y, s);
+      // Marching parties' roads, faint, in the party's color.
+      if (me !== null) drawTrails(ctx, game, me, view, X, Y);
+
+      // Units, as dots, one color at a time. This view's own war parties come last, bigger, in the
+      // party's color (B red, Y gold, X blue) with a dark edge, so a child can find them.
       const dot = big ? Math.max(3, 34 * s) : Math.max(2.2, 30 * s);
       const units = game.units || [];
       for (let pi = 0; pi < (game.players || []).length; pi++) {
         ctx.fillStyle = colorAt(colorIndexOf(game, pi)).main;
         for (const u of units) {
           if (u.owner !== pi || u.dead || !finite(u.x)) continue;
+          if (pi === me && Number.isInteger(u.party)) continue;
           ctx.fillRect(X(u.x) - dot / 2, Y(u.y) - dot / 2, dot, dot);
         }
       }
@@ -137,6 +148,21 @@ export function createMinimap(terrain) {
         if (keep) { ctx.fillStyle = c.light; ctx.fillRect(X(b.x) - sz / 4, Y(b.y) - sz / 4, sz / 2, sz / 2); }
       }
       ctx.globalAlpha = 1;
+
+      // This view's own war parties, over everything, so they never hide under their own keep.
+      if (me !== null) {
+        const pd = Math.max(4, dot * 1.9);
+        for (let party = 0; party < PARTIES.length; party++) {
+          for (const pass of [0, 1]) {
+            ctx.fillStyle = pass ? PARTIES[party].color : OUTLINE;
+            const d = pass ? pd : pd + 2;
+            for (const u of units) {
+              if (u.owner !== me || u.party !== party || u.dead || !finite(u.x)) continue;
+              ctx.fillRect(X(u.x) - d / 2, Y(u.y) - d / 2, d, d);
+            }
+          }
+        }
+      }
     }
 
     // Trouble, blinking.
@@ -202,4 +228,76 @@ export function createMinimap(terrain) {
 function colorIndexOf(game, owner) {
   const p = game && game.players ? game.players[owner] : null;
   return p && Number.isInteger(p.color) ? p.color : owner;
+}
+
+const goodPoints = (pts) => Array.isArray(pts) && pts.length > 1 && pts.every((p) => p && finite(p.x) && finite(p.y));
+
+function polyline(ctx, pts, X, Y) {
+  ctx.beginPath();
+  ctx.moveTo(X(pts[0].x), Y(pts[0].y));
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i].x), Y(pts[i].y));
+}
+
+// The roads on offer in a route picker: the others thin and faint, the chosen one bold, and a
+// ring round the keep at its end.
+function drawPicker(ctx, pk, game, me, X, Y, s) {
+  const items = pk.kind === 'party' ? pk.routes : pk.kind === 'barracks' ? pk.options : null;
+  if (!Array.isArray(items) || !items.length) return;
+  const idx = Number.isInteger(pk.index) ? pk.index : 0;
+  const c = colorAt(colorIndexOf(game, me));
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.globalAlpha = 0.5;
+  ctx.lineWidth = 1.5; ctx.strokeStyle = c.main;
+  items.forEach((it, i) => { if (i !== idx && it && goodPoints(it.points)) { polyline(ctx, it.points, X, Y); ctx.stroke(); } });
+  ctx.globalAlpha = 1;
+  const ch = items[idx];
+  if (!ch || !goodPoints(ch.points)) return;
+  polyline(ctx, ch.points, X, Y);
+  ctx.lineWidth = 4; ctx.strokeStyle = OUTLINE; ctx.stroke();
+  ctx.lineWidth = 2.5; ctx.strokeStyle = c.light; ctx.stroke();
+  const q = game.players[ch.target];
+  const keep = q && q.keep !== null && q.keep !== undefined && game.buildingById ? game.buildingById(q.keep) : null;
+  if (keep && finite(keep.x)) {
+    const r = Math.max(5, 120 * s);
+    ctx.beginPath(); ctx.arc(X(keep.x), Y(keep.y), r, 0, TAU);
+    ctx.lineWidth = 4.5; ctx.strokeStyle = OUTLINE; ctx.stroke();
+    ctx.lineWidth = 3; ctx.strokeStyle = c.light; ctx.stroke();
+  }
+}
+
+// The road each marching party of this player took, dashed in the party's color.
+function partyRoute(game, party) {
+  const plan = party.plan;
+  if (plan && plan.kind === 'route' && plan.route && goodPoints(plan.route.points)) return plan.route.points;
+  if (party.route === null || party.route === undefined) return null;
+  const all = game.nav && game.nav.routes;
+  if (all) for (const list of Object.values(all)) {
+    if (!Array.isArray(list)) continue;
+    for (const r of list) if (r && r.id === party.route && goodPoints(r.points)) return r.points;
+  }
+  return null;
+}
+
+function drawTrails(ctx, game, me, view, X, Y) {
+  const p = game.players[me];
+  if (!p || !Array.isArray(p.parties)) return;
+  const pk = view.picker;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'butt';
+  for (let i = 0; i < p.parties.length && i < PARTIES.length; i++) {
+    const party = p.parties[i];
+    if (!party || party.state !== 'marching') continue;
+    if (pk && pk.kind === 'party' && pk.party === i) continue;
+    const pts = partyRoute(game, party);
+    if (!pts) continue;
+    polyline(ctx, pts, X, Y);
+    ctx.setLineDash([4, 3]);
+    ctx.globalAlpha = 0.85;
+    ctx.lineWidth = 2; ctx.strokeStyle = PARTIES[i].color;
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.lineCap = 'round';
+  ctx.globalAlpha = 1;
 }

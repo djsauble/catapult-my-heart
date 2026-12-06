@@ -1168,7 +1168,7 @@ function greatOak(ctx, p) {
 
   // The canopy in front: leaves, some turning, and acorns.
   for (const [x, y, r, fill, s] of [
-    [-94, -146, 24, W.leaf, 11], [-58, -174, 30, W.amber, 12], [-18, -208, 32, W.leaf, 13], [26, -214, 30, W.leafLight, 14],
+    [-92, -146, 24, W.leaf, 11], [-58, -174, 30, W.amber, 12], [-18, -208, 32, W.leaf, 13], [26, -214, 30, W.leafLight, 14],
     [62, -178, 32, W.leaf, 15], [96, -146, 22, W.autumn, 16], [2, -226, 24, W.leaf, 17], [-30, -160, 18, W.leafLight, 18], [34, -160, 18, W.leaf, 19],
   ]) {
     const clump = (b) => fleecePath(b, x, y, r, r * 0.8, 7 + (s % 3), 0.22);

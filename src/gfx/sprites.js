@@ -267,13 +267,17 @@ const BUILDING_KINDS = new Set(['keep', 'barracks', 'tower', 'mine', 'special'])
 const bounds = new Map();
 
 // Where the ink is, in art units: [x0, y0, x1, y1]. Found once per thing by looking at pixels.
+// It looks with room to spare round the box, because live() parts (chimney smoke, flags) may
+// rise over the top of it, and an icon should fit the whole picture.
+const INK_MARGIN = 40;
 function inkBounds(id, box, draw) {
   if (bounds.has(id)) return bounds.get(id);
-  const res = 1;
-  const c = makeCanvas(box.w * res, box.h * res);
+  const res = 1, M = INK_MARGIN;
+  const c = makeCanvas((box.w + M * 2) * res, (box.h + M * 2) * res);
   if (!c) return null;   // no canvas here (Node): callers fall back to the box
   const g = c.getContext('2d', { willReadFrequently: true });
-  g.setTransform(res, 0, 0, res, (box.w / 2) * res, (box.h - 12) * res);
+  const ox = box.w / 2 + M, oy = box.h - 12 + M;
+  g.setTransform(res, 0, 0, res, ox * res, oy * res);
   artFrame(g);
   try { draw(g); } catch { /* the real draw below will complain */ }
   let found = null;
@@ -285,35 +289,40 @@ function inkBounds(id, box, draw) {
         if (data[(y * c.width + x) * 4 + 3] > 24) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
       }
     }
-    if (x1 >= x0) found = [x0 / res - box.w / 2, y0 / res - (box.h - 12), (x1 + 1) / res - box.w / 2, (y1 + 1) / res - (box.h - 12)];
+    if (x1 >= x0) found = [x0 / res - ox, y0 / res - oy, (x1 + 1) / res - ox, (y1 + 1) / res - oy];
   } catch { /* no pixels to read: use the box */ }
   found = found || [-box.w / 2, -box.h + 12, box.w / 2, 12];
   bounds.set(id, found);
   return found;
 }
 
-// The resting picture of a unit (idle, t 0) or a building (finished), and where its ink is.
-function still(faction, key, col) {
+// The resting picture of a unit (idle, t 0) or a building (finished, or as far along as built),
+// and where its ink is.
+function still(faction, key, col, built = 1) {
   const isBuilding = BUILDING_KINDS.has(key);
   const art = isBuilding ? buildingArt(faction, key) : unitArt(faction, key);
   const entry = art || (isBuilding ? placeholderBuilding : placeholderUnit);
   const box = boxOf(entry, isBuilding ? placeholderBuilding : placeholderUnit);
-  const p = isBuilding ? { built: 1, color: col, time: 0, hurt: 0, active: 0 } : { anim: 'idle', t: 0, color: col, time: 0 };
+  const b = isBuilding && built < 1 && Number.isFinite(built) ? Math.floor(clamp(built) * 8) / 8 : 1;
+  const p = isBuilding ? { built: b, color: col, time: 0, hurt: 0, active: 0 } : { anim: 'idle', t: 0, color: col, time: 0 };
   const draw = (g) => { entry.draw(g, p); if (entry.live) entry.live(g, p); };
-  return { art, box, draw, ink: () => inkBounds(`${isBuilding ? 'b' : 'u'}|${art ? faction : '?'}|${art ? key : '?'}`, box, draw) };
+  const id = `${isBuilding ? 'b' : 'u'}|${art ? faction : '?'}|${art ? key : '?'}${b < 1 ? `|${b}` : ''}`;
+  return { art, box, draw, ink: () => inkBounds(id, box, draw) };
 }
 
 // How far above the ground the top of a thing's resting picture is (a negative y, in art
-// units). Handy for health bars and pennants. Falls back to the top of its box.
+// units). Handy for health bars and pennants. Smoke and flags that rise over the box do not
+// count: the answer is never above the top of the box. Falls back to the top of its box.
 export function unitTop(faction, type) {
   const s = still(faction, type, NEUTRAL);
   const b = s.ink();
-  return b ? b[1] : -s.box.h + 12;
+  return b ? Math.max(b[1], -s.box.h + 12) : -s.box.h + 12;
 }
-export function buildingTop(faction, kind) {
-  const s = still(faction, BUILDING_KINDS.has(kind) ? kind : 'keep', NEUTRAL);
+// built (optional, 0..1) is for a building going up: the top of its scaffold.
+export function buildingTop(faction, kind, built = 1) {
+  const s = still(faction, BUILDING_KINDS.has(kind) ? kind : 'keep', NEUTRAL, built);
   const b = s.ink();
-  return b ? b[1] : -s.box.h + 12;
+  return b ? Math.max(b[1], -s.box.h + 12) : -s.box.h + 12;
 }
 
 export function drawIcon(ctx, faction, key, color, x, y, size) {

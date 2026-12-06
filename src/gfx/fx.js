@@ -9,7 +9,8 @@
 //   fx.draw(ctx, rect, time)        // particles. ctx in world units. After units.
 //   fx.drawText(ctx, game, cam)     // floating words and speech bubbles, in CSS px. cam says where the world is.
 //   fx.say(unitId, text, seconds)   // a speech bubble over a unit
-//   fx.cheer(thing)                 // a firework (or confetti) over a winner's unit or building
+//   fx.cheer(thing, { sky })        // a firework (or confetti) over a winner's unit or building.
+//                                   // sky (optional) is the world y it bursts at.
 //   fx.shake(rect)                  // how hard a window over this world rect should shake right now (CSS px)
 //   fx.count                        // live particles
 //
@@ -29,6 +30,7 @@ const MAX_BUBBLES = 6;          // speech bubbles alive in the whole game
 const BUBBLES_PER_WINDOW = 3;   // and in one window
 const MAX_FLOATERS = 24;
 const MAX_DECALS = 24;
+const TEXT_MIN = 13;            // CSS px: no floating word or bubble is smaller than this
 const SERIF = 'Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif';
 
 // words.js may be mid-edit while others build, so it is fetched politely. Until it arrives (or if
@@ -571,15 +573,20 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
   }
 
   // Fireworks (or, for somebody cheering, now and then a shower of confetti) over a winner's thing.
-  function launch(at) {
-    if (!at || !Number.isFinite(at.x)) return;
+  // A rocket climbs well over the rooftops before it bursts. sky, if given, is the world y it
+  // should burst at (high in a window), and it climbs to there.
+  function launch(at, sky) {
+    if (!at || !Number.isFinite(at.x) || !Number.isFinite(at.y)) return;
     const c = colorOfPlayer(at.owner);
     if (at.type !== undefined && rnd() < 0.3) {
       confetti(at.x, at.y, 26, [c.main, c.light, '#ffffff', '#ffd84a'], { r: 60, zMin: 90, zMax: 150 });
       return;
     }
-    const p = spawn(ROCKET, at.x + R(-120, 120), at.y + R(-40, 40), R(0.75, 1.05));
-    p.vz = R(250, 320); p.z = 10;
+    const life = R(0.8, 1.05);
+    const y = at.y + R(-40, 40);
+    const height = Number.isFinite(sky) ? clamp(y - sky, 320, 900) : R(400, 520);
+    const p = spawn(ROCKET, at.x + R(-120, 120), y, life);
+    p.z = 10; p.vz = (height - 10) / life;
     p.color = rnd() < 0.7 ? c.main : ['#ffd84a', c.light][Math.floor(rnd() * 2)];
     p.color2 = rnd() < 0.5 ? '#ffffff' : ['#ffd84a', c.light, '#ff7ab8', '#8eeae1'][Math.floor(rnd() * 4)];
   }
@@ -663,7 +670,14 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
       f.age += dt;
       if (f.age >= f.life) floaters.splice(i, 1);
     }
-    for (let i = bubbles.length - 1; i >= 0; i--) { bubbles[i].age += dt; if (bubbles[i].age >= bubbles[i].life) bubbles.splice(i, 1); }
+    const finder = game && typeof game.unitById === 'function' ? game : null;
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+      const b = bubbles[i];
+      b.age += dt;
+      // The speaker has gone home: the bubble goes with the poof.
+      if (finder) { const u = finder.unitById(b.unit); if (!u || u.dead) b.life = Math.min(b.life, b.age + 0.3); }
+      if (b.age >= b.life) bubbles.splice(i, 1);
+    }
     for (let i = decals.length - 1; i >= 0; i--) { decals[i].age += dt; if (decals[i].age >= decals[i].life) decals.splice(i, 1); }
     for (let i = blasts.length - 1; i >= 0; i--) { blasts[i].age += dt; if (blasts[i].age > 0.8) blasts.splice(i, 1); }
     if (pendingBarks.size) for (const [k, until] of pendingBarks) if (until < clock) pendingBarks.delete(k);
@@ -708,14 +722,15 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
   function draw(ctx, rect, time = 0) {
     const m = ctx.getTransform();
     const A = m.a, E = m.e, F = m.f;
-    const x0 = rect.x - 40, y0 = rect.y - 40, x1 = rect.x + rect.w + 40, y1 = rect.y + rect.h + 300;
+    // Culled by where they show (high fireworks stand far over their spot on the ground).
+    const x0 = rect.x - 40, y0 = rect.y - 60, x1 = rect.x + rect.w + 40, y1 = rect.y + rect.h + 60;
     let drawn = 0;
     for (let i = 0; i < CAP; i++) {
       const p = P[i];
       if (p.life <= 0 || p.delay > 0) continue;
-      if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
-      const u = p.age / p.life;
       const sy = p.y - p.z;
+      if (p.x < x0 || p.x > x1 || sy < y0 || sy > y1) continue;
+      const u = p.age / p.life;
       drawn++;
       switch (p.k) {
         case PUFF: {
@@ -800,12 +815,17 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
     return drawn;
   }
 
-  // Floating words and speech bubbles, in CSS px. cam = { ox, oy, zoom, rect, k }: a world point
-  // (x, y) is at ox + x * zoom, oy + y * zoom. k scales text a little with zoom.
+  // Floating words and speech bubbles, in CSS px. cam = { ox, oy, zoom, rect, k, ts, top }: a world
+  // point (x, y) is at ox + x * zoom, oy + y * zoom. k scales the gaps a little with zoom. ts
+  // scales the words with the window, like the HUD, and words never go under 13 px, so they can
+  // be read from the couch.
   function drawText(ctx, game, cam) {
     const { ox, oy, zoom, rect } = cam;
     const k = cam.k || 1;
+    const ts = Number.isFinite(cam.ts) && cam.ts > 0 ? cam.ts : clamp(Math.min(rect.w / 960, rect.h / 540), 0.62, 1.25);
     const rx0 = rect.x, ry0 = rect.y, rx1 = rect.x + rect.w, ry1 = rect.y + rect.h;
+    // Bubbles keep below this line (the HUD's top bar and toasts), when the renderer says where it is.
+    const top = Number.isFinite(cam.top) ? clamp(cam.top, ry0, ry1 - 40) : ry0;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
@@ -816,24 +836,26 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
       const u = f.age / f.life;
       const pop = u < 0.08 ? 0.6 + 0.4 * (u / 0.08) * 1.15 : u < 0.14 ? 1.15 - (u - 0.08) / 0.06 * 0.15 : 1;
       const sy = sy0 - f.rise * (1 - Math.pow(1 - u, 2));
-      const size = Math.round(f.size * k * pop);
+      const size = Math.round(Math.max(TEXT_MIN, f.size * ts * 1.1));
       ctx.font = `bold ${size}px ${SERIF}`;
       ctx.globalAlpha = u < 0.65 ? 1 : 1 - (u - 0.65) / 0.35;
       ctx.lineWidth = Math.max(3, size * 0.24);
       ctx.strokeStyle = OUTLINE;
-      ctx.strokeText(f.text, sx, sy);
       ctx.fillStyle = f.color;
-      ctx.fillText(f.text, sx, sy);
+      // The pop is a quick squash and stretch of the whole word, not a smaller font.
+      if (pop !== 1) { ctx.save(); ctx.translate(sx, sy); ctx.scale(pop, pop); ctx.strokeText(f.text, 0, 0); ctx.fillText(f.text, 0, 0); ctx.restore(); }
+      else { ctx.strokeText(f.text, sx, sy); ctx.fillText(f.text, sx, sy); }
     }
     ctx.globalAlpha = 1;
     // Newest bubbles first, and only a few in one window.
     let shown = 0;
-    const size = Math.round(13 * k);
+    const size = Math.round(Math.max(TEXT_MIN, 17 * ts));
+    const bk = size / 13;   // the bubble's gaps grow with its words
     const font = `${size}px ${SERIF}`;
     for (let i = bubbles.length - 1; i >= 0 && shown < BUBBLES_PER_WINDOW; i--) {
       const b = bubbles[i];
       const u = game && game.unitById ? game.unitById(b.unit) : null;
-      if (u) {
+      if (u && !u.dead) {
         b.x = u.x; b.y = u.y;
         b.top = topOf(u.faction, u.type);
       }
@@ -846,22 +868,22 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
       const age = b.age, life = b.life;
       const pop = age < 0.12 ? 0.4 + 0.6 * (age / 0.12) : 1;
       ctx.globalAlpha = age > life - 0.3 ? Math.max(0, (life - age) / 0.3) : 1;
-      const w = b.w + 14 * k, h = size + 10 * k;
+      const w = b.w + 14 * bk, h = size + 10 * bk;
       // Keep the bubble inside the window, but the tail still points at the speaker. It pops
       // out of the speaker's head, so it grows from there.
       let bx = sx - w * 0.3;
       bx = Math.max(rx0 + 4, Math.min(rx1 - w - 4, bx));
-      const by = Math.max(ry0 + 4, sy - h - 7 * k);
+      const by = Math.max(top + 4, sy - h - 7 * bk);
       if (pop !== 1) { ctx.save(); ctx.translate(sx, sy); ctx.scale(pop, pop); ctx.translate(-sx, -sy); }
       ctx.beginPath();
-      const r = Math.min(8 * k, h / 2);
+      const r = Math.min(8 * bk, h / 2);
       ctx.moveTo(bx + r, by);
       ctx.arcTo(bx + w, by, bx + w, by + h, r);
       ctx.arcTo(bx + w, by + h, bx, by + h, r);
       const tx = Math.max(bx + r + 4, Math.min(bx + w - r - 4, sx));
-      ctx.lineTo(tx + 5 * k, by + h);
+      ctx.lineTo(tx + 5 * bk, by + h);
       ctx.lineTo(sx, Math.max(by + h + 2, sy));
-      ctx.lineTo(tx - 3 * k, by + h);
+      ctx.lineTo(tx - 3 * bk, by + h);
       ctx.arcTo(bx, by + h, bx, by, r);
       ctx.arcTo(bx, by, bx + w, by, r);
       ctx.closePath();
@@ -904,7 +926,8 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
     shake,
     // A firework (or confetti) over a winner's unit or building. The renderer calls this for each
     // window at the end, so every window looking at winners gets a show.
-    cheer(thing) { launch(thing); },
+    // opts.sky is the world y to burst at, high in the window that asked.
+    cheer(thing, opts) { launch(thing, opts && opts.sky); },
     setTheme(id) { dust = DUST[id] || DUST.meadow; },
     get count() { return live; },
     get clock() { return clock; },

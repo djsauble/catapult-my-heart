@@ -19,11 +19,14 @@
 //
 // What drawWorld draws, in order, clipped to view.rect:
 //   the ground and its glow; zone rings and capture arcs; scorch marks and cracks; build spots
-//   (a For Sale sign, or a glow and a ghost when a building card is armed); route lines; areas;
-//   ground shadows and owner rings; props, buildings, and units sorted by y; projectiles; puffs
-//   and sparks. Then, in screen pixels so they stay readable at any zoom: party pennants, health
-//   bars, status marks, floating words and speech bubbles, order flags, alerts, other humans'
-//   cursors, and the action ring at this player's cursor.
+//   (a For Sale sign, or a glow and a ghost when a building card is armed); route lines, and the
+//   roads this player's parties are marching; areas; ground shadows and owner rings; props,
+//   buildings, and units sorted by y (units standing behind a building are drawn again over it,
+//   see-through); projectiles; puffs and sparks. Then, in screen pixels so they stay readable at
+//   any zoom: zone names, party pennants, health bars (a building going up gets a progress bar),
+//   status marks, order flags, floating words and speech bubbles, a sign on the edge for each
+//   party out of sight, alerts, other humans' cursors, and the action ring at this player's
+//   cursor. Signs that must be seen keep clear of the HUD (see safeArea).
 //
 // Speed: everything is culled to the window, only what is visible is sorted, and every small
 // picture is drawn once and blitted after that. Nothing here throws because of odd game state:
@@ -47,6 +50,87 @@ export const DIVIDER = 4;   // CSS px between windows
 const now = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
 const NEUTRAL = { main: '#a39b90', dark: '#6f685f', light: '#d8d2c8' };
 const colorAt = (i) => (Number.isInteger(i) && i >= 0 ? PLAYER_COLORS[i % PLAYER_COLORS.length] : NEUTRAL);
+// How strongly a zone is shaded in its owner's color, by theme. Pale snow takes a color easily;
+// dark volcano rock needs more of it to show.
+const ZONE_FILL = { meadow: 0.17, desert: 0.17, snow: 0.16, volcano: 0.24 };
+// The bar over a building that is going up: sawdust and fresh planks, not health.
+const BUILD_TINT = { main: '#e0b25a', light: '#fff1c9' };
+
+// The part of a window the HUD does not cover, in CSS px: { x0, y0, x1, y1 }. Signs that must be
+// seen (trouble, and where your parties went) are kept inside it. The HUD may say what it leaves
+// clear in either of two ways, and this takes the first it finds:
+//   view.safe = { top, right, bottom, left }   insets from the window's edges, or
+//   view.clear = { x, y, w, h }                the band of world between the HUD's top and bottom
+//                                              (hud.layout().clear), relative to the window.
+// Without either, it guesses from the HUD's own sizes. The minimap hangs lower than the top bar,
+// so the box has a notch in its top right corner: { x, y }, the minimap's lower left corner. With
+// toasts: true and nothing from the HUD, it also keeps clear of toasts under the top bar; they
+// come and go, so only trouble steps round them.
+export function safeArea(view, g, rect, { toasts = false } = {}) {
+  const sv = view && view.safe, cv = view && view.clear;
+  const s = clamp(Math.min(rect.w / 960, rect.h / 540), 0.62, 1.25);
+  const m = 10 * s;
+  const W = g && g.map && g.map.width > 0 ? g.map.width : 1, H = g && g.map && g.map.height > 0 ? g.map.height : 1;
+  const mk = Math.min((176 * s) / W, (150 * s) / H);
+  const notch = { x: rect.x + rect.w - m - W * mk - 6 * s, y: rect.y + m + H * mk + 6 * s };
+  let ins = null;
+  if (sv && [sv.top, sv.right, sv.bottom, sv.left].every(Number.isFinite)) ins = { ...sv };
+  else if (cv && [cv.x, cv.y, cv.w, cv.h].every(Number.isFinite) && cv.w > 0 && cv.h > 0) {
+    ins = { top: cv.y, right: rect.w - cv.x - cv.w, bottom: rect.h - cv.y - cv.h, left: cv.x };
+    // News hangs in a column under the money box, inside the clear band (src/ui/hud.js
+    // drawToasts): two at most in a compact window, three in a full one, below the couch tag if
+    // there is one. Trouble steps below it while it shows.
+    if (toasts && view && Array.isArray(view.toasts) && !view.picker) {
+      const compact = 268 * s > 0.32 * rect.h;
+      const n = Math.min(compact ? 2 : 3, view.toasts.filter((t) => t && t.kind !== 'no').length);
+      const p = g && Number.isInteger(view.player) ? g.players[view.player] : null;
+      if (n) ins.top = Math.max(ins.top, m + (compact ? 44 : 68) * s + (p && p.exiled ? 30 * s : 0) + n * 28 * s);
+    }
+  } else {
+    // The HUD's layout (src/ui/hud.js): a short window gets one row at the top and one strip at
+    // the bottom; a tall one gets the top bar, and the panel and party badges over the hint line.
+    const compact = 268 * s > 0.32 * rect.h;
+    ins = compact
+      ? { top: m + 44 * s, right: 0, bottom: m + 30 * s + 5 * s + 66 * s + 4 * s, left: 0 }
+      : { top: m + 64 * s + 8 * s, right: 0, bottom: m + 32 * s + 6 * s + 146 * s + 8 * s, left: 0 };
+    const n = toasts && view && Array.isArray(view.toasts) ? Math.min(3, view.toasts.length) : 0;
+    if (n) ins.top = Math.max(ins.top, m + (compact ? 44 : 72) * s + n * 28 * s + 4 * s);
+  }
+  let x0 = rect.x + Math.max(0, ins.left), x1 = rect.x + rect.w - Math.max(0, ins.right);
+  let y0 = rect.y + Math.max(0, ins.top), y1 = rect.y + rect.h - Math.max(0, ins.bottom);
+  // A window too small for its HUD still gets a strip in the middle.
+  if (x1 - x0 < 60) { const c = (x0 + x1) / 2; x0 = Math.max(rect.x, c - 30); x1 = Math.min(rect.x + rect.w, c + 30); }
+  if (y1 - y0 < 50) { const c = clamp((y0 + y1) / 2, rect.y + 25, rect.y + rect.h - 25); y0 = c - 25; y1 = c + 25; }
+  // HUD insets that already reach under the minimap need no notch.
+  if (notch.y <= y0 || notch.x >= x1) return { x0, y0, x1, y1, notch: null };
+  notch.y = Math.min(notch.y, y1 - 30);
+  return { x0, y0, x1, y1, notch };
+}
+
+// Is (x, y) in the box, and not in its notch?
+function inBox(box, x, y, m = 0) {
+  if (x < box.x0 + m || x > box.x1 - m || y < box.y0 + m || y > box.y1 - m) return false;
+  return !(box.notch && x > box.notch.x - m && y < box.notch.y + m);
+}
+
+// Where a sign pointing at (tx, ty) sits on the edge of a box { x0, y0, x1, y1, notch }, m inside
+// it: { x, y, ang }, where ang points from the box's middle toward the target.
+function edgePoint(box, tx, ty, m) {
+  const cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
+  const dx = tx - cx, dy = ty - cy;
+  const hw = Math.max(2, (box.x1 - box.x0) / 2 - m), hh = Math.max(2, (box.y1 - box.y0) / 2 - m);
+  const t = Math.min(hw / Math.max(1e-6, Math.abs(dx)), hh / Math.max(1e-6, Math.abs(dy)));
+  let x = cx + dx * t, y = cy + dy * t;
+  // Under the minimap: slide down the line toward the middle until it is clear of it.
+  const n = box.notch;
+  if (n && x > n.x - m && y < n.y + m) {
+    const ny = n.y + m;
+    const k = Math.abs(dy) > 1e-6 ? (ny - cy) / dy : 0;
+    if (dy < 0 && k > 0 && k < t && cx + dx * k > n.x - m) { x = cx + dx * k; y = ny; }
+    else { const kx = Math.abs(dx) > 1e-6 ? (n.x - m - cx) / dx : 0; if (kx > 0 && kx < t) { x = cx + dx * kx; y = cy + dy * kx; } }
+  }
+  return { x, y, ang: Math.atan2(dy, dx) };
+}
 
 // -------------------------------------------------------------------------------------------------
 // Windows on one screen
@@ -418,11 +502,13 @@ export function createRenderer(canvas) {
     if (!b) { b = isBuilding ? buildingBox(faction, key) : unitBox(faction, key); boxes.set(k, b); }
     return b;
   };
-  const topOf = (faction, key, isBuilding) => {
-    const k = `${isBuilding ? 'b' : 'u'}|${faction}|${key}`;
+  // built is for a building going up: its picture is cached in eighths, and so is its top.
+  const topOf = (faction, key, isBuilding, built = 1) => {
+    const b8 = isBuilding && built < 1 ? Math.floor(clamp(built, 0, 1) * 8) / 8 : 1;
+    const k = `${isBuilding ? 'b' : 'u'}|${faction}|${key}|${b8}`;
     let t = tops.get(k);
     if (t === undefined) {
-      try { t = isBuilding ? buildingTop(faction, key) : unitTop(faction, key); } catch { t = isBuilding ? -110 : -60; }
+      try { t = isBuilding ? buildingTop(faction, key, b8) : unitTop(faction, key); } catch { t = isBuilding ? -110 : -60; }
       if (!Number.isFinite(t)) t = isBuilding ? -110 : -60;
       tops.set(k, t);
     }
@@ -535,7 +621,11 @@ export function createRenderer(canvas) {
     const wr = { x: (rect.x - ox) / zoom, y: (rect.y - oy) / zoom, w: rect.w / zoom, h: rect.h / zoom };
     const A = dpr * zoom, E = ox * dpr, F = oy * dpr;
     const k = clamp(Math.sqrt(zoom), 0.8, 1.2) * clamp(rect.h / 640, 0.85, 1);
-    const S = { g, view, me, rect, zoom, ox, oy, wr, A, E, F, k, cursorUnit: null };
+    // Words on the world are sized by the window, the way the HUD is, not by the zoom, so they
+    // stay readable from the couch in a small window.
+    const ts = clamp(Math.min(rect.w / 960, rect.h / 540), 0.62, 1.25);
+    const S = { g, view, me, rect, zoom, ox, oy, wr, A, E, F, k, ts, cursorUnit: null, safe: null, clear: null };
+    if (me !== null) { S.safe = safeArea(view, g, rect); S.clear = safeArea(view, g, rect, { toasts: true }); }
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -557,7 +647,7 @@ export function createRenderer(canvas) {
     ctx.setTransform(A, 0, 0, A, E, F);
     ctx.globalAlpha = 1;
     fenced('gather', () => gather(S));
-    if (g.phase === 'over') fenced('fireworks', () => fireworksIn(view, g));
+    if (g.phase === 'over') fenced('fireworks', () => fireworksIn(view, g, wr));
     fenced('ground marks', () => drawFeet(S));
     fenced('things', () => drawSorted(S));
     ctx.setTransform(A, 0, 0, A, E, F);
@@ -576,12 +666,17 @@ export function createRenderer(canvas) {
     if (me !== null) fenced('pennants', () => drawPennants(S));
     fenced('bars', () => drawBars(S));
     fenced('marks', () => drawMarks(S));
+    // Order flags stand on the ground, so speech bubbles go over them, not the other way round.
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    fenced('words', () => fx.drawText(ctx, g, { ox, oy, zoom, rect, k }));
+    ctx.globalAlpha = 1;
+    if (me !== null) fenced('flags', () => drawFlags(S));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = 1;
+    fenced('words', () => fx.drawText(ctx, g, { ox, oy, zoom, rect, k, ts, top: S.clear ? S.clear.y0 : rect.y }));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;
     if (me !== null) {
-      fenced('flags', () => drawFlags(S));
+      fenced('party marks', () => drawPartyMarks(S));
       fenced('alerts', () => drawAlerts(S));
       fenced('action ring', () => drawActionRing(S));
     }
@@ -594,8 +689,9 @@ export function createRenderer(canvas) {
     stats.worldMs += now() - t0;
   }
 
-  // At the end, every window with winners in it gets its own fireworks now and then.
-  function fireworksIn(view, g) {
+  // At the end, every window with winners in it gets its own fireworks now and then. They burst
+  // high in this window's sky, so they read as fireworks and not as sparks in the crowd.
+  function fireworksIn(view, g, wr) {
     let t = showT.get(view);
     if (t === undefined) t = 0;
     t -= frameDt;
@@ -605,7 +701,7 @@ export function createRenderer(canvas) {
       const pool = [];
       for (const u of visUnits) if (win(u)) pool.push(u);
       for (const b of visBuildings) if (win(b)) pool.push(b);
-      if (pool.length) fx.cheer(pool[Math.floor(hash(++luck) * pool.length) % pool.length]);
+      if (pool.length) fx.cheer(pool[Math.floor(hash(++luck) * pool.length) % pool.length], { sky: wr.y + wr.h * (0.24 + hash(++luck) * 0.16) });
     }
     showT.set(view, t);
   }
@@ -617,6 +713,7 @@ export function createRenderer(canvas) {
   function drawZones(S) {
     const { g, wr } = S;
     const theme = terrain.theme || THEMES.meadow;
+    const fill = ZONE_FILL[g.map && g.map.theme] || ZONE_FILL.meadow;
     ctx.lineCap = 'round';
     for (const z of g.zones) {
       if (!Number.isFinite(z.x) || !Number.isFinite(z.r)) continue;
@@ -626,7 +723,7 @@ export function createRenderer(canvas) {
       if (z.owner !== null && z.owner !== undefined) {
         const c = colorAt(colorIndexOf(z.owner));
         const lw = z.home !== null && z.home !== undefined ? 11 : 7;
-        ctx.globalAlpha = 0.07;
+        ctx.globalAlpha = fill;
         ctx.fillStyle = c.main;
         ctx.beginPath(); ctx.arc(z.x, z.y, r, 0, TAU); ctx.fill();
         ctx.globalAlpha = 0.55;
@@ -676,17 +773,18 @@ export function createRenderer(canvas) {
     ctx.globalAlpha = 1;
   }
 
-  // A zone's name under its ring, small, so a child can say "Goose Corner" out loud.
+  // A zone's name under its ring, so a child can say "Goose Corner" out loud.
   function drawZoneNames(S) {
-    const { g, wr, zoom, ox, oy, k } = S;
+    const { g, wr, zoom, ox, oy, ts } = S;
     if (zoom < 0.6) return;
+    const size = Math.round(Math.max(12, 15 * ts));
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `italic ${Math.round(13 * k)}px ${SERIF}`;
+    ctx.font = `italic ${size}px ${SERIF}`;
     ctx.lineJoin = 'round';
     for (const z of g.zones) {
       if (!z.name || outside(wr, z.x, z.y + z.r, 40)) continue;
-      const sx = ox + z.x * zoom, sy = oy + (z.y + z.r) * zoom + 14 * k;
+      const sx = ox + z.x * zoom, sy = oy + (z.y + z.r) * zoom + size;
       ctx.globalAlpha = 0.85;
       ctx.lineWidth = 3.5; ctx.strokeStyle = OUTLINE;
       ctx.strokeText(z.name, sx, sy);
@@ -812,9 +910,51 @@ export function createRenderer(canvas) {
     ctx.setLineDash([]);
   }
 
+  // The road a marching party took, faint and dashed in the party's color, so its player can see
+  // where it went after it walks out of the window.
+  function partyRoute(g, party) {
+    const plan = party.plan;
+    if (plan && plan.kind === 'route' && plan.route && validPoints(plan.route.points)) return plan.route.points;
+    if (party.route === null || party.route === undefined) return null;
+    const all = g.nav && g.nav.routes;
+    if (all) for (const list of Object.values(all)) {
+      if (!Array.isArray(list)) continue;
+      for (const r of list) if (r && r.id === party.route && validPoints(r.points)) return r.points;
+    }
+    return null;
+  }
+
+  function drawTrails(S) {
+    const { g, view, me } = S;
+    const p = g.players[me];
+    if (!p || !Array.isArray(p.parties)) return;
+    const pk = view.picker;
+    ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
+    for (let i = 0; i < p.parties.length && i < PARTIES.length; i++) {
+      const party = p.parties[i];
+      if (!party || party.state !== 'marching') continue;
+      if (pk && pk.kind === 'party' && pk.party === i) continue;   // the picker shows this one
+      const pts = partyRoute(g, party);
+      const info = pts ? pathOf(pts) : null;
+      if (!info) continue;
+      ctx.setLineDash([20, 16]);
+      ctx.lineDashOffset = -time * 24 + i * 12;
+      ctx.globalAlpha = 0.3;
+      ctx.lineWidth = 10; ctx.strokeStyle = OUTLINE;
+      ctx.stroke(info.path);
+      ctx.globalAlpha = 0.62;
+      ctx.lineWidth = 5.5; ctx.strokeStyle = PARTIES[i].color;
+      ctx.stroke(info.path);
+    }
+    ctx.setLineDash([]);
+    ctx.lineCap = 'round';
+    ctx.globalAlpha = 1;
+  }
+
   function drawLines(S) {
     const { g, view, me, wr } = S;
     if (me === null) return;
+    drawTrails(S);
     const c = colorAt(colorIndexOf(me));
     // The hovered barracks' road, when it is ours.
     if (view.hoverBuilding !== null && view.hoverBuilding !== undefined && !view.picker) {
@@ -1065,17 +1205,45 @@ export function createRenderer(canvas) {
         try { ctx.translate(o.x, o.y); o.draw(ctx, time); } catch (err) { complain('prop ' + o.kind, err); } finally { ctx.restore(); }
       } else if (e.t === 1) {
         drawOneBuilding(o);
+        ghostsBehind(o, i);
       } else {
-        const ci = colors[o.owner] ?? o.owner;
-        const t = animPhase(o.anim, o.animT, o.attackDur);
-        let y = o.y;
-        if (o.cheering) y -= Math.abs(Math.sin(time * 7 + o.id * 1.7)) * 9;
-        unitOpts.facing = o.facing < 0 ? -1 : 1;
-        unitOpts.alpha = o.life > 0 && o.life < 0.5 ? 0.4 + o.life * 1.2 : 1;
-        drawUnit(ctx, o.faction, o.type, ci, o.anim, t, o.x, y, unitOpts);
+        drawOneUnit(o, 1);
       }
     }
     ctx.setTransform(A, 0, 0, A, E, F);
+  }
+
+  function drawOneUnit(o, fade) {
+    const ci = colors[o.owner] ?? o.owner;
+    const t = animPhase(o.anim, o.animT, o.attackDur);
+    let y = o.y;
+    if (o.cheering) y -= Math.abs(Math.sin(time * 7 + o.id * 1.7)) * 9;
+    unitOpts.facing = o.facing < 0 ? -1 : 1;
+    unitOpts.alpha = (o.life > 0 && o.life < 0.5 ? 0.4 + o.life * 1.2 : 1) * fade;
+    drawUnit(ctx, o.faction, o.type, ci, o.anim, t, o.x, y, unitOpts);
+  }
+
+  // Units standing behind a building (north of it, inside its picture) are drawn again on top of
+  // it, see-through, with their owner's ring. So a child defending the keep sees who is knocking.
+  // The list is sorted by y, so only the entries just before this building need a look.
+  function ghostsBehind(b, i) {
+    const box = boxOf(b.faction, b.kind, true);
+    const top = b.y + Math.max(topOf(b.faction, b.kind, true), -box.h + 12) + 10;
+    const hw = box.w * 0.42;
+    for (let j = i - 1; j >= 0; j--) {
+      const e = list[j];
+      if (e.y <= top) break;
+      if (e.t !== 2) continue;
+      const u = e.o;
+      if (u.y >= b.y || Math.abs(u.x - b.x) > hw) continue;
+      const foot = footDisc(colors[u.owner] ?? u.owner, footBucket(u.radius));
+      ctx.globalAlpha = 0.55;
+      if (foot) blit(ctx, foot, u.x, u.y + 1, (u.radius || 12) / FOOT_SIZES[footBucket(u.radius)]);
+      ctx.globalAlpha = 1;
+      drawOneUnit(u, 0.5);
+    }
+    unitOpts.alpha = 1;
+    ctx.globalAlpha = 1;
   }
 
   function drawOneBuilding(b) {
@@ -1184,24 +1352,38 @@ export function createRenderer(canvas) {
   }
 
   function drawBars(S) {
-    const { g, view, me, zoom, ox, oy, k } = S;
+    const { g, view, me, zoom, ox, oy, k, ts } = S;
     const hoverB = view.hoverBuilding;
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     for (const b of visBuildings) {
       const isKeep = b.kind === 'keep';
-      const hurt = b.hp < b.maxHp - 0.5;
+      const built = Number.isFinite(b.built) ? clamp(b.built, 0, 1) : 1;
+      const going = built < 1;
+      // A building going up starts at part health, so it counts as hurt only below what it
+      // should have by now.
+      const expect = going ? b.maxHp * (RULES.buildStartHp + (1 - RULES.buildStartHp) * built) : b.maxHp;
+      const hurt = b.hp < expect - 0.5;
       const hovered = hoverB !== null && hoverB !== undefined && hoverB === b.id;
       const c = colorAt(colors[b.owner] ?? b.owner);
-      const top = topOf(b.faction, b.kind, true);
+      // The top of the picture as it stands now: a scaffold is lower than the finished thing.
+      const top = topOf(b.faction, b.kind, true, going ? built : 1);
       const sx = ox + b.x * zoom;
-      if (isKeep || hurt || hovered) {
+      let sy = oy + (b.y + top) * zoom - 12 * k;
+      if (going) {
+        // Going up: a sawdust-colored bar of how far along it is, with a little hammer.
+        const w = Math.round(54 * k), h = Math.max(4, Math.round(6 * k));
+        bar(sx - w / 2, sy, w, h, built, BUILD_TINT);
+        const hm = PICS.hammer();
+        if (hm) blit(ctx, hm, sx - w / 2 - 8 * k, sy + h / 2, 0.75 * k);
+        sy -= h + 4;
+      }
+      if (isKeep || hurt || (hovered && !going)) {
         const w = Math.round((isKeep ? 96 : 54) * k), h = Math.max(4, Math.round((isKeep ? 8 : 6) * k));
-        const sy = oy + (b.y + top) * zoom - 12 * k;
         bar(sx - w / 2, sy, w, h, b.hp / (b.maxHp || 1), c);
         const owner = g.players[b.owner];
         if (isKeep && owner && owner.id !== me) {
-          ctx.font = `bold ${Math.round(14 * k)}px ${SERIF}`;
+          ctx.font = `bold ${Math.round(Math.max(12, 15 * ts))}px ${SERIF}`;
           ctx.textAlign = 'left';
           ctx.lineWidth = 3.5; ctx.strokeStyle = OUTLINE;
           const tx = sx + w / 2 + 6 * k, ty = sy + h / 2;
@@ -1210,12 +1392,22 @@ export function createRenderer(canvas) {
           ctx.fillText(owner.name || '', tx, ty);
         }
       }
-      // A barracks' next troop, as a little bar under it.
-      if (b.kind === 'barracks' && b.built >= 1 && Number.isFinite(b.train)) {
+      // A barracks' next troop, as a little bar under it. When it is waiting (its troops are all
+      // out, or the party it feeds is full), the bar goes dim and the barracks snoozes.
+      if (b.kind === 'barracks' && !going && Number.isFinite(b.train)) {
         const owner = g.players[b.owner];
         const every = (b.def && b.def.train ? b.def.train.every : RULES.barracks.every) / (owner && owner.mods ? owner.mods.trainSpeed || 1 : 1);
         const w = Math.round(40 * k), h = Math.max(3, Math.round(4 * k));
-        bar(sx - w / 2, oy + b.y * zoom + 16 * k, w, h, b.train / (every || 9), { main: c.light, light: '#ffffff' });
+        const f = b.train / (every || 9);
+        const by = oy + b.y * zoom + 16 * k;
+        if (f >= 0.999) {
+          ctx.globalAlpha = 0.5;
+          bar(sx - w / 2, by, w, h, 1, { main: '#cfc8bf', light: '#ffffff' });
+          ctx.globalAlpha = 1;
+          snooze(sx + w / 2 + 3 * k, by + h / 2, k, ts, b.id);
+        } else {
+          bar(sx - w / 2, by, w, h, f, { main: c.light, light: '#ffffff' });
+        }
       }
     }
     const cu = S.cursorUnit;
@@ -1228,6 +1420,25 @@ export function createRenderer(canvas) {
       const sx = ox + u.x * zoom, sy = oy + (u.y + top) * zoom - 7 * k - (me !== null && u.owner === me && Number.isInteger(u.party) ? 20 * k : 0);
       bar(sx - w / 2, sy, w, h, u.hp / (u.maxHp || 1), c);
     }
+  }
+
+  // Two little z's drifting up from a barracks that has nothing to do.
+  function snooze(x, y, k, ts, id) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < 2; i++) {
+      const f = (time * 0.45 + i * 0.5 + id * 0.137) % 1;
+      const size = Math.round(Math.max(11, (13 + 4 * f) * ts));
+      ctx.globalAlpha = Math.sin(f * Math.PI) * 0.95;
+      ctx.font = `italic bold ${size}px ${SERIF}`;
+      const zx = x + 4 * k + f * 9 * k, zy = y - 2 * k - f * 16 * k;
+      ctx.lineWidth = 3; ctx.strokeStyle = OUTLINE;
+      ctx.strokeText('z', zx, zy);
+      ctx.fillStyle = OFF_WHITE;
+      ctx.fillText('z', zx, zy);
+    }
+    ctx.globalAlpha = 1;
   }
 
   function drawMarks(S) {
@@ -1292,43 +1503,99 @@ export function createRenderer(canvas) {
     ctx.globalAlpha = 1;
   }
 
+  // An arrow head at (ex, ey) pointing along ang, turned by hand so nothing needs a save and a
+  // restore.
+  function arrowHead(ex, ey, ang, size, color) {
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const pt = (px, py) => [ex + px * ca - py * sa, ey + px * sa + py * ca];
+    const p1 = pt(14 * size, 0), p2 = pt(-4 * size, -11 * size), p3 = pt(-4 * size, 11 * size);
+    ctx.beginPath();
+    ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.lineTo(p3[0], p3[1]);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineWidth = 2.4; ctx.strokeStyle = OUTLINE; ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+
+  // Trouble. On show: a bouncing "!" over it. Out of the window, or under the HUD: an arrow on
+  // the edge of the part of the window the HUD leaves clear, pointing at it.
   function drawAlerts(S) {
-    const { view, zoom, ox, oy, k, rect } = S;
+    const { view, zoom, ox, oy, k } = S;
     if (!Array.isArray(view.alerts)) return;
     const s = alertSign();
     if (!s) return;
-    const cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
+    const box = S.clear || { x0: S.rect.x, y0: S.rect.y, x1: S.rect.x + S.rect.w, y1: S.rect.y + S.rect.h };
     for (const al of view.alerts) {
       if (!al || !Number.isFinite(al.x) || !Number.isFinite(al.y)) continue;
       const age = Number.isFinite(al.t) ? al.t : 0;
       const a = age < 5 ? 1 : clamp(1 - (age - 5), 0, 1);
       if (a <= 0) continue;
       const sx = ox + al.x * zoom, sy = oy + al.y * zoom;
-      const m = 24 * k;
       const bob = Math.abs(Math.sin(time * 6)) * 8 * k;
       ctx.globalAlpha = a;
-      if (sx > rect.x + m && sx < rect.x + rect.w - m && sy > rect.y + m + 40 * k && sy < rect.y + rect.h - m) {
-        blit(ctx, s, sx, sy - 60 * k - bob, k * 1.2);
+      if (inBox(box, sx, sy, 12 * k)) {
+        let y = Math.max(box.y0 + 16 * k, sy - 60 * k - bob);
+        if (box.notch && sx > box.notch.x - 12 * k) y = Math.max(y, box.notch.y + 16 * k);
+        blit(ctx, s, sx, Math.min(y, sy), k * 1.2);
         continue;
       }
-      // Off the window: an arrow on the edge, pointing at the trouble.
-      const dx = sx - cx, dy = sy - cy;
-      const hw = rect.w / 2 - m, hh = rect.h / 2 - m;
-      const t = Math.min(hw / Math.max(1e-6, Math.abs(dx)), hh / Math.max(1e-6, Math.abs(dy)));
-      const ex = cx + dx * t, ey = cy + dy * t, ang = Math.atan2(dy, dx);
-      const pulse = 1 + Math.sin(time * 8) * 0.08;
-      // An arrow head pointing at it, turned by hand so nothing needs a save and a restore.
-      const ca = Math.cos(ang), sa = Math.sin(ang);
-      const pt = (px, py) => [ex + px * ca - py * sa, ey + px * sa + py * ca];
-      const p1 = pt(14 * k * pulse, 0), p2 = pt(-4 * k, -11 * k * pulse), p3 = pt(-4 * k, 11 * k * pulse);
-      ctx.beginPath();
-      ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.lineTo(p3[0], p3[1]);
-      ctx.closePath();
-      ctx.fillStyle = '#e0453a';
-      ctx.fill();
-      ctx.lineWidth = 2.4; ctx.strokeStyle = OUTLINE; ctx.lineJoin = 'round';
-      ctx.stroke();
-      blit(ctx, s, ex - Math.cos(ang) * 22 * k, ey - Math.sin(ang) * 22 * k, k);
+      const e = edgePoint(box, sx, sy, 24 * k);
+      arrowHead(e.x, e.y, e.ang, k * 1.25 * (1 + Math.sin(time * 8) * 0.08), '#e0453a');
+      blit(ctx, s, e.x - Math.cos(e.ang) * 28 * k, e.y - Math.sin(e.ang) * 28 * k, k * 1.25);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Where your war parties went. A party with members on the map but none of them in sight gets
+  // a sign on the edge of the window: its flag and letter, and an arrow pointing at its middle.
+  const partyAt = [0, 1, 2].map(() => ({ n: 0, x: 0, y: 0, seen: false }));
+  function drawPartyMarks(S) {
+    const { g, me, view, zoom, ox, oy, k } = S;
+    const p = g.players[me];
+    if (!p || !p.alive || g.phase === 'over') return;
+    const box = S.safe;
+    if (!box) return;
+    for (const q of partyAt) { q.n = 0; q.x = 0; q.y = 0; q.seen = false; }
+    for (const u of g.units) {
+      if (!u || u.dead || u.owner !== me || !Number.isInteger(u.party) || !Number.isFinite(u.x) || !Number.isFinite(u.y)) continue;
+      const q = partyAt[u.party];
+      if (!q) continue;
+      q.n++; q.x += u.x; q.y += u.y;
+      if (!q.seen) {
+        if (inBox(box, ox + u.x * zoom, oy + (u.y - 20) * zoom)) q.seen = true;
+      }
+    }
+    const placed = [];
+    const picked = Number.isInteger(view.party) ? view.party : null;
+    for (let i = 0; i < partyAt.length; i++) {
+      const q = partyAt[i];
+      if (!q.n || q.seen) continue;
+      const tx = ox + (q.x / q.n) * zoom, ty = oy + (q.y / q.n - 20) * zoom;
+      const e = edgePoint(box, tx, ty, 26 * k);
+      // Two parties headed the same way would sit on one spot: slide the later one along the edge.
+      let x = e.x, y = e.y;
+      for (let tries = 0; tries < 3; tries++) {
+        const near = placed.find((o) => Math.hypot(o.x - x, o.y - y) < 46 * k);
+        if (!near) break;
+        const along = Math.abs(Math.cos(e.ang)) > Math.abs(Math.sin(e.ang)) ? [0, 1] : [1, 0];
+        x = clamp(x + along[0] * 48 * k, box.x0 + 20 * k, box.x1 - 20 * k);
+        y = clamp(y + along[1] * 48 * k, box.y0 + 20 * k, box.y1 - 20 * k);
+      }
+      placed.push({ x, y });
+      const ang = Math.atan2(ty - y, tx - x);
+      const lit = picked === i;
+      const sc = k * (lit ? 1.4 : 1.2);
+      ctx.globalAlpha = picked === null || lit ? 1 : 0.75;
+      arrowHead(x, y, ang, sc * 0.9, PARTIES[i].color);
+      // A pale disc behind the flag, so it reads on any ground.
+      const bx = x - Math.cos(ang) * 24 * sc, by = y - Math.sin(ang) * 24 * sc;
+      ctx.fillStyle = 'rgba(250,249,246,0.92)';
+      ctx.beginPath(); ctx.arc(bx, by, 16 * sc, 0, TAU); ctx.fill();
+      ctx.lineWidth = 2.4; ctx.strokeStyle = OUTLINE; ctx.stroke();
+      // The pennant's pole foot is its anchor; its middle is about 8 right and 9.5 up of that.
+      const pen = pennant(i, false), pk = sc * 1.25;
+      if (pen) blit(ctx, pen, bx - 8 * pk, by + 9.5 * pk, pk);
     }
     ctx.globalAlpha = 1;
   }
@@ -1395,7 +1662,7 @@ export function createRenderer(canvas) {
     ctx.fillText('The whole map', rect.x + pad, rect.y + pad + ts * 0.85);
     const tw = ctx.measureText('The whole map').width;
     const theme = g && g.map ? g.map.theme : 'meadow';
-    ctx.font = `italic ${Math.round(ts * 0.7)}px ${SERIF}`;
+    ctx.font = `italic ${Math.round(Math.max(12, ts * 0.7))}px ${SERIF}`;
     ctx.fillStyle = '#cfcac2';
     ctx.fillText(OVERVIEW_CAPTIONS[theme] || OVERVIEW_CAPTIONS.meadow, rect.x + pad + tw + ts * 0.6, rect.y + pad + ts * 0.85);
     const top = Math.round(pad * 1.6 + ts);

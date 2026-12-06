@@ -13,6 +13,39 @@
   <canvas id="view" aria-label="The battlefield"></canvas>
   <div id="ui"></div>
   <noscript><p class="noscript">Catapult My Heart needs JavaScript to run. The band needs it too, sadly.</p></noscript>
-  <script type="module" src="src/main.js" onerror="document.getElementById('ui').innerHTML = '&lt;p class=&quot;noscript&quot;&gt;The game did not load. The band is still looking for its keys. Try the page again in a moment.&lt;/p&gt;'"></script>
+  <script>
+    // If the game cannot start, say so, instead of leaving a dark, empty page. This is plain old
+    // script on purpose, so it runs in browsers that cannot run the game at all. The game says it
+    // is up by setting window.app at the end of src/main.js.
+    (function () {
+      var shown = null;
+      function didNotLoad(old) {
+        if (window.app || shown) return;
+        shown = document.createElement('p');
+        shown.className = 'noscript';
+        shown.textContent = 'The game did not load. The band is still looking for its keys. Try the page again in a moment.'
+          + (old ? ' If that does not help, try a newer browser.' : '');
+        document.getElementById('ui').appendChild(shown);
+      }
+      window.didNotLoad = didNotLoad;
+      // A mistake in the code, or a browser too old for it, before the game is up.
+      window.addEventListener('error', function (e) {
+        var err = e && e.error;
+        var old = !!err && (err.name === 'SyntaxError' || err.name === 'TypeError' || err.name === 'ReferenceError');
+        if (!window.app) didNotLoad(old);
+      });
+      // A browser that cannot run modules at all never tries, and never says why.
+      var probe = document.createElement('script');
+      if (!('noModule' in probe)) didNotLoad(true);
+      // Nothing at all after a long while. If the game turns up after all, the note goes.
+      setTimeout(function () { didNotLoad(false); }, 15000);
+      var check = setInterval(function () {
+        if (!window.app) return;
+        clearInterval(check);
+        if (shown && shown.parentNode) shown.parentNode.removeChild(shown);
+      }, 500);
+    })();
+  </script>
+  <script type="module" src="src/main.js" onerror="window.didNotLoad ? didNotLoad(false) : null"></script>
 </body>
 </html>

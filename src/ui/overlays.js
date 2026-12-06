@@ -2,18 +2,29 @@
 //
 //   import { createOverlays } from './ui/overlays.js';
 //   const overlays = createOverlays(document.getElementById('ui'), { audio, settings, onSettings, onResume, onQuit, onAgain });
-//   overlays.showPause({ device, lost })    // who paused. Shows the controls for that kind of device, and the song.
-//                                           // lost: true says the device wandered off, instead of "pressed pause".
-//   overlays.showEnding({ game, humans })   // humans: [playerId]. Who won, everyone's stats, and a few silly prizes.
+//   overlays.showPause({ device, lost, watching, hidden, color, waiting, mine })
+//                                           // who paused. Shows the controls for that kind of device, and the song.
+//                                           // mine: optional { faction, color } of whoever paused: their side's
+//                                           //   always-on knack and big trick, in case they forgot.
+//                                           // lost: true says the device wandered off, instead of "pressed pause",
+//                                           //   and color ('Blue') and waiting (['Blue', 'Red']) say whose seats wait for a gamepad.
+//                                           // watching: true when nobody is playing (bots only): "Stop watching" replaces "Give up".
+//                                           // hidden: true when the game paused itself because the page was hidden.
+//   overlays.showEnding({ game, humans, devices })
+//                                           // humans: [playerId]. Who won, everyone's stats, and a few silly prizes.
+//                                           // devices: optional { [playerId]: deviceId }, shown under each person's color.
 //   overlays.update(states, dt)             // every frame while one shows: one Input.poll() result per device
 //   overlays.hide()    overlays.active      // null | 'pause' | 'ending'
-//   overlays.trouble(error)                 // shows an error in a corner. It never stops the game.
+//   overlays.trouble(error)                 // shows an error in a corner. It never stops the game, and goes by itself.
 //
-// Pause: Start or Esc carries on (onResume). B or Backspace asks "Really give up?", and then A or
-// Space says yes (onQuit). Music and sound can be switched there, which calls onSettings(settings).
-// The ending: A, RT, or Enter plays again (onAgain). B or Backspace goes to the title page (onQuit).
-// Both screens work with the mouse, too. The ending ignores buttons for its first moment, so a
-// button mashed in the last second of a fight does not skip it.
+// On both screens, up and down (or left and right) move the lit button, and A, RT, Space, or Enter
+// press it. Nothing else answers to A, so a child mashing A only ever presses what is lit.
+// Pause: Start or Esc carries on (onResume). B or Backspace asks "Really give up?", which starts
+// with No lit, and B or Backspace there means no. Yes calls onQuit. Music and sound can be
+// switched there, which calls onSettings(settings).
+// The ending: the lit button starts on Play again (onAgain). B or Backspace always goes to the
+// title page (onQuit). Both screens work with the mouse, too. The ending ignores buttons for its
+// first moment, so a button mashed in the last second of a fight does not skip it.
 //
 // Extras, for tools and tests: overlays.element, overlays.awards(game, humans) (the prizes it would give).
 
@@ -21,7 +32,7 @@ import { PLAYER_COLORS, FACTIONS } from '../sim/config.js';
 import { deviceKind, deviceName } from '../input.js';
 import { makeRng } from '../sim/rng.js';
 import { PAUSE, ENDINGS, AWARDS, TURNED_UP, LOBBY, listOf } from '../words.js';
-import { el, keyed, nowPlayingPanel, controlsTable, clickWatcher, pictures } from './lobby.js';
+import { el, keyed, nowPlayingPanel, controlsTable, clickWatcher, pictures, fullScreen } from './lobby.js';
 
 const GUARD = 0.8;   // seconds the ending ignores buttons
 const MAX_AWARDS = 4, MIN_AWARDS = 3;
@@ -132,17 +143,23 @@ export function createOverlays(root, options = {}) {
     active: null,
     device: 'kbm', kind: 'kbm',
     lost: false,         // the device that paused went missing, and the card says so
+    watching: false,     // nobody is playing, so the card offers "Stop watching"
+    hidden: false,       // the game paused itself because the page was hidden
+    color: null,         // the color of the seat whose gamepad went missing (lost only)
+    waiting: [],         // every seat waiting for a gamepad, by color, that one first
     confirm: false,      // "Really give up?" is showing
     focus: 0,            // the lit button
     fresh: false,        // the first update after a show ignores buttons
     guard: 0,            // seconds left that the ending ignores buttons
-    game: null, humans: [],
+    game: null, humans: [], devices: null,
+    refused: false,      // the browser said no to full screen, so the card says how
     dirty: false,
   };
   let now = null;
+  fullScreen.listen(() => { S.refused = false; if (S.active) S.dirty = true; });
 
   // The buttons on each screen, in order, for up and down.
-  const PAUSE_ITEMS = ['resume', 'music', 'sfx', 'quit'];
+  const PAUSE_ITEMS = fullScreen.able ? ['resume', 'music', 'sfx', 'full', 'quit'] : ['resume', 'music', 'sfx', 'quit'];
   const REALLY_ITEMS = ['yes', 'no'];
   const ENDING_ITEMS = ['again', 'quit'];
   const items = () => (S.active === 'ending' ? ENDING_ITEMS : S.confirm ? REALLY_ITEMS : PAUSE_ITEMS);
@@ -151,11 +168,17 @@ export function createOverlays(root, options = {}) {
     switch (what) {
       case 'resume': sfx('ui_pick'); call(options.onResume); break;
       case 'quit':
-        if (S.active === 'ending') { sfx('ui_back'); call(options.onQuit); } else { S.confirm = true; S.focus = 1; sfx('ui_back'); S.dirty = true; }
+        // Watching the bots has nothing to give up, so it stops at once.
+        if (S.active === 'ending' || S.watching) { sfx('ui_back'); call(options.onQuit); } else { S.confirm = true; S.focus = 1; sfx('ui_back'); S.dirty = true; }
         break;
       case 'yes': sfx('ui_back'); call(options.onQuit); break;
       case 'no': S.confirm = false; S.focus = 0; sfx('ui_back'); S.dirty = true; break;
       case 'again': sfx('ui_pick'); call(options.onAgain); break;
+      case 'full':
+        sfx('ui_pick');
+        // A gamepad's press is refused by the browser: then the card says to press F or click.
+        fullScreen.toggle().then((ok) => { S.refused = !ok; S.dirty = true; });
+        break;
       case 'music': case 'sfx':
         settings[what] = !settings[what];
         sfx('ui_pick');
@@ -178,10 +201,12 @@ export function createOverlays(root, options = {}) {
 
   // ---- Drawing
 
+  // The lit button gets a lime ring. Music and sound say On or Off in words: lime means lit, and
+  // only lit, so a switch that is on never looks like the one you are on.
   const btn = (act, label, keys, i) => el('button', {
     type: 'button', 'data-act': act,
-    className: `btn${S.focus === i ? ' is-focus' : ''}${(act === 'music' || act === 'sfx') && settings[act] ? ' is-on' : ''}`,
-    'aria-pressed': act === 'music' || act === 'sfx' ? String(!!settings[act]) : null,
+    className: `btn${S.focus === i ? ' is-focus' : ''}`,
+    'aria-pressed': act === 'music' || act === 'sfx' ? String(!!settings[act]) : act === 'full' ? String(fullScreen.on) : null,
   }, el('span', { text: label }), keys ? el('span', { className: 'btn-keys' }, keyed(keys)) : null);
 
   function renderPause() {
@@ -189,28 +214,52 @@ export function createOverlays(root, options = {}) {
     const panel = nowPlayingPanel(audio, 'now ink');
     now = panel;
     const onOff = (v) => (v ? LOBBY.on : LOBBY.off);
+    const at = (act) => (S.confirm ? -1 : PAUSE_ITEMS.indexOf(act));
     const side = [panel.panel,
       el('section', {}, el('h3', { text: PAUSE.settings }),
         el('div', { className: 'row', style: 'margin-top: 0.4rem' },
-          btn('music', `${LOBBY.music}: ${onOff(settings.music)}`, null, S.confirm ? -1 : 1),
-          btn('sfx', `${LOBBY.sound}: ${onOff(settings.sfx)}`, null, S.confirm ? -1 : 2)))];
+          btn('music', `${LOBBY.music}: ${onOff(settings.music)}`, null, at('music')),
+          btn('sfx', `${LOBBY.sound}: ${onOff(settings.sfx)}`, null, at('sfx')),
+          PAUSE_ITEMS.includes('full') ? btn('full', `${LOBBY.fullScreen}: ${onOff(fullScreen.on)}`, LOBBY.fullKeys, at('full')) : null))];
     if (S.confirm) {
+      // While the question is up, its own line says what the buttons do, and the usual hint goes.
       side.push(el('div', { className: 'really' },
         el('h2', { text: PAUSE.really }),
         el('p', {}, keyed(PAUSE.reallyKeys[kind])),
         el('div', { className: 'row' }, btn('yes', PAUSE.yes, null, 0), btn('no', PAUSE.no, null, 1))));
     } else {
       side.push(el('div', { className: 'actions' },
-        btn('resume', PAUSE.resume, PAUSE.resumeKeys[kind], 0),
-        btn('quit', PAUSE.quit, PAUSE.quitKeys[kind], 3)));
+        // While a seat waits for a gamepad, only the keyboard may carry on without it.
+        btn('resume', PAUSE.resume, S.lost ? PAUSE.lostKeys : PAUSE.resumeKeys[kind], 0),
+        btn('quit', S.watching ? PAUSE.stop : PAUSE.quit, PAUSE.quitKeys[kind], at('quit'))));
+      side.push(el('p', { className: 'hint' }, keyed(S.refused ? LOBBY.fullRefused : PAUSE.moveHint[kind])));
     }
-    side.push(el('p', { className: 'hint' }, keyed(PAUSE.moveHint[kind])));
+    // The side of whoever paused, and what its two knacks do.
+    if (S.mine && !S.watching && !S.confirm) {
+      const f = FACTIONS[S.mine.faction];
+      side.push(el('section', { className: 'yours' },
+        el('h3', { text: PAUSE.yours(S.mine.color, f.name) }),
+        el('p', {}, el('b', { text: `${PAUSE.always} ` }), `${f.static.name}. ${f.static.desc || ''}`),
+        el('p', {}, el('b', { text: `${PAUSE.action[kind] || PAUSE.action.pad} ` }), `${f.action.name}. ${f.action.desc || ''}`)));
+    }
+    const name = deviceName(S.device);
+    const others = S.waiting.filter((c) => c !== S.color);
+    const who = S.lost ? `${PAUSE.lost(name, kind, S.color)}${others.length ? ` ${PAUSE.alsoWaiting(listOf(others), others.length)}` : ''}`
+      : S.hidden ? PAUSE.hidden
+        : S.watching ? PAUSE.watchingWho : S.mine && S.mine.color ? PAUSE.whoColor(S.mine.color) : PAUSE.who(name, kind);
     return el('div', { className: 'card pause-card', role: 'dialog', 'aria-label': PAUSE.title },
-      el('header', {}, el('h1', { text: PAUSE.title }), el('p', { className: 'who', text: `${(S.lost ? PAUSE.lost : PAUSE.who)(deviceName(S.device))} ${PAUSE.quip}` })),
+      el('header', {}, el('h1', { text: PAUSE.title }), el('p', { className: 'who', text: `${who} ${PAUSE.quip}` })),
       el('div', { className: 'cols' },
         el('section', {}, el('h3', { text: PAUSE.controls, style: 'margin-bottom: 0.4rem' }), controlsTable([kind], { menu: false })),
         el('div', { className: 'side' }, side)));
   }
+
+  // Under a person's color on the ending: what they played on, if main.js said, or their name.
+  const playedOn = (p) => {
+    const dev = S.devices && S.devices[p.id];
+    if (!dev) return p.name || '';
+    return deviceKind(dev) === 'kbm' ? ENDINGS.keyboard : deviceName(dev);
+  };
 
   function renderEnding() {
     now = null;
@@ -225,7 +274,7 @@ export function createOverlays(root, options = {}) {
       const f = FACTIONS[p.faction];
       return el('tr', { className: won.has(p.id) ? 'is-winner' : null },
         el('td', { className: 'who' }, el('span', { className: 'swatch', style: `--pc: ${c.main}` }), c.name,
-          el('small', { text: p.kind === 'bot' ? LOBBY.bot : (p.name || '') }),
+          el('small', { text: p.kind === 'bot' ? LOBBY.bot : playedOn(p) }),
           won.has(p.id) ? el('span', { className: 'won', text: ENDINGS.won }) : null),
         el('td', { className: 'fac' }, pictures.crest(p.faction, '', 72), f ? f.name : p.faction),
         ENDINGS.stats.map((s) => { let v = 0; try { v = s.get(p); } catch { v = 0; } return el('td', { text: Number(v || 0).toLocaleString('en-US') }); }));
@@ -242,9 +291,12 @@ export function createOverlays(root, options = {}) {
       el('header', {}, el('h1', { text: d.title }), el('p', { className: 'how', text: `${d.how} ${d.took}` }), el('p', { className: 'band', text: d.band })),
       el('table', { className: 'scores' }, el('thead', {}, head), el('tbody', {}, rows)),
       awards.length ? el('section', {}, el('h2', { text: ENDINGS.awards, style: 'margin-bottom: 0.5rem' }), el('div', { className: 'awards' }, awards)) : null,
+      // The keys that press the lit button show on the lit one. B always goes back, so Back
+      // shows its own keys while it is not lit.
       el('footer', { className: 'actions' },
-        btn('again', ENDINGS.again, ENDINGS.againKeys, 0),
-        btn('quit', ENDINGS.title, ENDINGS.titleKeys, 1)));
+        btn('again', ENDINGS.again, S.focus === 0 ? ENDINGS.againKeys : null, 0),
+        btn('quit', ENDINGS.title, S.focus === 1 ? ENDINGS.againKeys : ENDINGS.titleKeys, 1),
+        el('p', { className: 'hint' }, keyed(ENDINGS.moveHint))));
   }
 
   function render() {
@@ -269,7 +321,7 @@ export function createOverlays(root, options = {}) {
 
     if (S.active === 'ending') {
       if (S.guard > 0) return;
-      if (p.a || rt) press('again');
+      if (p.a || rt) press(ENDING_ITEMS[S.focus]);
       else if (p.b || p.lt) press('quit');
       else if (nav.left || nav.up) move(-1);
       else if (nav.right || nav.down) move(1);
@@ -279,8 +331,8 @@ export function createOverlays(root, options = {}) {
     // pause
     if (p.start) { press('resume'); return; }
     if (S.confirm) {
-      if (p.a) press('yes');
-      else if (rt) press(REALLY_ITEMS[S.focus]);
+      // A presses the lit one, like everywhere else. No is lit first, so B then A keeps playing.
+      if (p.a || rt) press(REALLY_ITEMS[S.focus]);
       else if (p.b || p.lt) press('no');
       else if (nav.left || nav.up) move(-1);
       else if (nav.right || nav.down) move(1);
@@ -312,10 +364,19 @@ export function createOverlays(root, options = {}) {
   }
 
   // lost: true when the game paused itself because this device went missing.
-  function showPause({ device = 'kbm', lost = false } = {}) {
+  // device: who paused. lost: that device wandered off, and color (and waiting, every seat that
+  // waits for a gamepad) say whose seat it was. watching: nobody is playing. hidden: the page was
+  // hidden, so the game paused itself.
+  function showPause({ device = 'kbm', lost = false, watching = false, hidden = false, color = null, waiting = [], mine = null } = {}) {
     S.active = 'pause';
     S.device = device || 'kbm';
+    S.mine = mine && FACTIONS[mine.faction] ? { faction: mine.faction, color: String(mine.color || '') } : null;
     S.lost = !!lost;
+    S.watching = !!watching;
+    S.hidden = !!hidden;
+    S.refused = false;
+    S.color = color || null;
+    S.waiting = Array.isArray(waiting) ? waiting.filter(Boolean) : [];
     S.kind = deviceKind(S.device);
     S.confirm = false;
     S.focus = 0;
@@ -324,10 +385,12 @@ export function createOverlays(root, options = {}) {
     render();
   }
 
-  function showEnding({ game, humans = null } = {}) {
+  // devices: { [playerId]: deviceId }, optional, so the table can say who played on what.
+  function showEnding({ game, humans = null, devices = null } = {}) {
     if (!game) return;
     S.active = 'ending';
     S.game = game;
+    S.devices = devices && typeof devices === 'object' ? devices : null;
     S.humans = humans && humans.length ? [...humans] : (game.players || []).filter((p) => p.kind === 'human').map((p) => p.id);
     S.confirm = false;
     S.focus = 0;
@@ -348,24 +411,29 @@ export function createOverlays(root, options = {}) {
 
   // ---- Trouble
 
-  const T = { seen: new Map(), msg: '', hidden: null };
+  // The box goes by itself once the trouble has stopped for a few seconds, because a pad or the
+  // keyboard cannot reach its Hide link, and it sits over a corner of somebody's window. How
+  // often it happened is for the console (main.js counts it there), not for the couch.
+  const QUIET_FOR = 5000;   // ms without the trouble before the box goes
+  const T = { msg: '', hidden: null, timer: 0 };
   const tMsg = el('p', { className: 'msg' });
   const tWhere = el('p', { className: 'where' });
-  const tCount = el('span');
   const tHide = el('button', { type: 'button', className: 'link', text: 'Hide' });
-  box.append(el('b', { text: 'Something went wrong. The game carried on.' }), tMsg, tWhere, el('div', { className: 'foot' }, tCount, tHide));
-  tHide.addEventListener('click', (e) => { e.preventDefault(); T.hidden = T.msg; box.hidden = true; });
+  box.append(el('b', { text: 'Something went wrong. The game carried on.' }), tMsg, tWhere, el('div', { className: 'foot' }, tHide));
+  tHide.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); T.hidden = T.msg; box.hidden = true; });
+  const goQuiet = () => { T.timer = 0; box.hidden = true; T.msg = ''; T.hidden = null; };
 
   function trouble(error) {
     const msg = String((error && (error.message || error)) || 'Something odd happened.').slice(0, 400);
-    const n = (T.seen.get(msg) || 0) + 1;
-    T.seen.set(msg, n);
     if (msg !== T.msg) {
       T.msg = msg;
       tMsg.textContent = msg;
       tWhere.textContent = firstFrame(error);
     }
-    tCount.textContent = n > 1 ? `Seen ${n.toLocaleString('en-US')} times.` : 'Seen once.';
+    if (typeof setTimeout === 'function') {
+      if (T.timer) clearTimeout(T.timer);
+      T.timer = setTimeout(goQuiet, QUIET_FOR);
+    }
     if (T.hidden === msg) return;   // hidden on purpose, and it is the same trouble as before
     T.hidden = null;
     box.hidden = false;

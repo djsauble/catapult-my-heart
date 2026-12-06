@@ -27,6 +27,7 @@
 //   &pads=N            plug in N fake gamepads (humans - 1 by default)
 //   &ready=1           and press ready for them
 //   &device=pad0       who pressed pause (kbm)
+//   &watching=1        the pause card of a game with nobody playing ("Stop watching")
 //   &outcome=draw      make the ending a draw, whatever happened
 //   &trouble=1         show the trouble box, with a made-up error
 //   &seed=7            the seed for bots' factions and the ending's game
@@ -179,7 +180,7 @@ async function begin() {
   if (screen === 'pause') {
     shown = mapId; paintBackground();
     audio.setMusic(mapId);
-    overlays.showPause({ device: q.get('device') || 'kbm' });
+    overlays.showPause({ device: q.get('device') || 'kbm', watching: q.get('watching') === '1' });
   } else if (screen === 'ending') {
     shown = mapId; paintBackground();
     log('Playing a short game for the ending...');

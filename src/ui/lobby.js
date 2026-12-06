@@ -20,8 +20,14 @@
 // The lobby builds its own DOM inside root and never touches the game or the canvas. Pictures
 // (map thumbnails, crests, portraits) load on the side: if they fail, the words still work.
 //
+// Keys. Forward is A, RT (Enter), or a gamepad's Start: choose the map, sit down, then ready.
+// Back is B, LT (Backspace), or the keyboard's Esc: ready, then seated, then gone, then the maps.
+// Only the Watch button (Y, the 2 key, or a click) starts a game with nobody in it. Back or Tab
+// opens Controls and settings. F switches full screen anywhere (see fullScreen below).
+//
 // Extras, for tools and tests: lobby.join(device, slot?), lobby.state() (a copy of the seats and
-// such), lobby.element.
+// such), lobby.element. Shared with the overlays: el, keyed, nowPlayingPanel, bandWaiting,
+// controlsTable, clickWatcher, pictures, fullScreen.
 
 import { FACTIONS, FACTION_ORDER, DIFFICULTY, DIFFICULTY_ORDER, PLAYER_COLORS } from '../sim/config.js';
 import { MAPS, MAP_ORDER } from '../sim/maps.js';
@@ -69,6 +75,16 @@ export function keyed(text) {
   return out;
 }
 
+// True while the browser keeps the band quiet until somebody presses a key or clicks. A gamepad
+// does not count. audio.waiting says so when the audio has it; otherwise this works it out.
+export function bandWaiting(audio) {
+  if (!audio) return false;
+  if (typeof audio.waiting === 'boolean') return audio.waiting;
+  const o = audio.options || {};
+  if (o.music === false && o.sfx === false) return false;
+  return !(audio.ctx && audio.ctx.state === 'running');
+}
+
 // The song that is playing, karaoke style: the sung part of the line in lime.
 // Returns a function that repaints it, cheaply, and only when something changed.
 export function nowPlayingPanel(audio, className = 'now ink') {
@@ -79,7 +95,7 @@ export function nowPlayingPanel(audio, className = 'now ink') {
   let shown = null;
   const paint = () => {
     let key, np = null;
-    const awake = !!(audio && audio.ctx && audio.ctx.state === 'running');
+    const awake = !bandWaiting(audio);
     const musicOn = !(audio && audio.options && audio.options.music === false);
     if (audio && typeof audio.nowPlaying === 'function') {
       try { np = audio.nowPlaying(); } catch { np = null; }
@@ -194,6 +210,38 @@ export const pictures = {
 
 const sfxOf = (audio) => (name) => { if (audio && audio.sfx) { try { audio.sfx(name); } catch { /* quiet */ } } };
 
+// Full screen, for the TV. Browsers allow it only right after a key press or a click, so a
+// gamepad's press is refused: toggle() then resolves false and the menus say to press F or click.
+// The F key works anywhere, in a fight too. Where the browser allows it, Esc stays the game's
+// (pause, and back), and holding Esc leaves full screen.
+export const fullScreen = {
+  get able() {
+    return typeof document !== 'undefined' && !!document.documentElement && typeof document.documentElement.requestFullscreen === 'function' && document.fullscreenEnabled !== false;
+  },
+  get on() { return typeof document !== 'undefined' && !!document.fullscreenElement; },
+  toggle() {
+    if (!this.able) return Promise.resolve(false);
+    try {
+      if (this.on) return document.exitFullscreen().then(() => true, () => false);
+      return document.documentElement.requestFullscreen({ navigationUI: 'hide' }).then(() => {
+        try { if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock(['Escape']).catch(() => {}); } catch { /* not here */ }
+        return true;
+      }, () => false);
+    } catch {
+      return Promise.resolve(false);
+    }
+  },
+  // Calls fn whenever full screen starts or stops (Esc, F11, or our button), so labels stay true.
+  listen(fn) { if (typeof document !== 'undefined') document.addEventListener('fullscreenchange', fn); },
+};
+if (typeof window !== 'undefined') {
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyF' || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '')) return;
+    fullScreen.toggle();
+  });
+}
+
 // The title SVG: a small catapult flinging a heart.
 function logo() {
   const ns = 'http://www.w3.org/2000/svg';
@@ -247,9 +295,16 @@ export function createLobby(root, options = {}) {
     message: null, messageT: 0,
     ctl: 0,                   // which settings button is lit on the controls page
     fresh: true,              // the first update after show ignores buttons (they were for the last screen)
+    awake: false,             // whether the band could be heard, the last time the page was drawn
+    squeeze: 0,               // 1: the seats are drawn snug, 2: compact, because they did not fit
     dirty: true,
   };
   let now = null;             // the karaoke panel on the page, if any
+
+  // Browsers keep sound off until a key or a click (a gamepad does not count). Until then, every
+  // page says how to let the band in. With no audio at all, or everything switched off, it is quiet.
+  const bandAwake = () => !bandWaiting(audio);
+  const bandNote = () => (bandAwake() ? null : el('p', { className: 'band-note' }, LOBBY.bandAsleep));
 
   const empty = () => ({ device: null, faction: null, ready: false });
   const map = () => MAPS[S.map];
@@ -260,6 +315,8 @@ export function createLobby(root, options = {}) {
 
   pictures.listeners.add(dirty);
   pictures.load();
+  // A new window size may fit the seats differently.
+  if (typeof window !== 'undefined') window.addEventListener('resize', dirty);
 
   // ---- What the bots will play: each likes the factions in its own shuffled order, and takes
   // the first one nobody sitting down has picked, and no bot before it has taken.
@@ -285,6 +342,8 @@ export function createLobby(root, options = {}) {
   function go(step) {
     if (step === 'where' && S.step !== 'where') S.tipN++;
     if (step === 'who' && !S.map) chooseMap(S.focus, { quiet: true });
+    // A note was about the page it was said on. It does not follow anyone to the next one.
+    if (step !== S.step) S.message = null;
     S.step = step;
     S.count = null;
     dirty();
@@ -314,6 +373,7 @@ export function createLobby(root, options = {}) {
     save();
     setupSeats();
     if (!quiet) {
+      S.message = null;
       S.step = 'who';
       sfx('ui_pick');
       dirty();
@@ -452,7 +512,9 @@ export function createLobby(root, options = {}) {
 
   // ---- Controls and settings
 
-  const CTL = ['music', 'sfx', 'back'];
+  // Full screen is there only where the browser has it.
+  const CTL = fullScreen.able ? ['music', 'sfx', 'full', 'back'] : ['music', 'sfx', 'back'];
+  fullScreen.listen(dirty);
   function openControls() {
     S.back = S.step === 'controls' ? S.back : S.step;
     S.ctl = 0;
@@ -464,6 +526,11 @@ export function createLobby(root, options = {}) {
     sfx('ui_back');
   }
   function toggle(what) {
+    if (what === 'full') {
+      sfx('ui_pick');
+      fullScreen.toggle().then((ok) => { if (!ok) say(LOBBY.fullRefused); dirty(); });
+      return;
+    }
     if (what !== 'music' && what !== 'sfx') return;
     settings[what] = !settings[what];
     save();
@@ -478,12 +545,18 @@ export function createLobby(root, options = {}) {
 
   // ---- Buttons, one device at a time
 
+  // Going forward is A, RT (Enter), or a gamepad's Start. Going back is B, LT (Backspace), or the
+  // keyboard's Esc: a grown-up pressing Esc means "back", never "go". Esc is the keyboard's Start,
+  // so the keyboard's Start counts as back here. Only the Watch button starts a game with nobody
+  // in it (Y, the 2 key, or a click), so pressing on and on never lands in one by mistake.
   function handle(st, clicked) {
     const p = st.pressed || {};
     const nav = st.nav || {};
     const id = st.id;
-    const rt = p.rt && !(id === 'kbm' && clicked);
-    const back = p.b || p.lt;
+    const kbm = id === 'kbm';
+    const rt = p.rt && !(kbm && clicked);
+    const yes = p.a || rt || (p.start && !kbm);
+    const back = p.b || p.lt || (p.start && kbm);
 
     if (p.back) {
       if (S.step === 'controls') closeControls(); else openControls();
@@ -493,7 +566,7 @@ export function createLobby(root, options = {}) {
     if (S.step === 'where') {
       if (nav.left) focusMap(S.focus - 1);
       else if (nav.right) focusMap(S.focus + 1);
-      else if (p.a || rt || p.start) chooseMap(S.focus);
+      else if (yes) chooseMap(S.focus);
       return;
     }
 
@@ -509,13 +582,13 @@ export function createLobby(root, options = {}) {
     if (p.lb) turnDifficulty(-1);
     if (p.rb) turnDifficulty(1);
     if (i < 0) {
-      if (p.a) join(id);
+      if (yes) join(id);
       else if (back) stepBack(id);
-      else if ((p.start || (rt && id === 'kbm')) && humans() === 0) watch();
+      else if (p.y && humans() === 0) watch();
       return;
     }
     const s = S.seats[i];
-    if (p.a || rt) setReady(i, true);
+    if (yes) setReady(i, true);
     else if (back) stepBack(id);
     else if (!s.ready) {
       if (nav.left) turnFaction(i, -1);
@@ -565,6 +638,17 @@ export function createLobby(root, options = {}) {
 
   function render() {
     S.dirty = false;
+    draw(0);
+    // Long faction words on a small window can push a seat under the footer. Then the seats are
+    // drawn snug (no blurb), and if that is not enough, compact, as they always are on Mount Kaboom.
+    if (S.step === 'who' && S.map && seatsOverflow()) {
+      draw(1);
+      if (seatsOverflow()) draw(2);
+    }
+  }
+
+  function draw(squeeze) {
+    S.squeeze = squeeze;
     host.textContent = '';
     host.setAttribute('data-step', S.step);
     let page;
@@ -572,8 +656,18 @@ export function createLobby(root, options = {}) {
     else if (S.step === 'controls') page = renderControls();
     else page = renderWhere();
     host.append(page);
-    if (S.message && S.step !== 'who') host.append(el('div', { className: 'message', role: 'status', text: S.message }));
   }
+
+  function seatsOverflow() {
+    const foot = host.querySelector('.who-foot');
+    if (!foot) return false;
+    const limit = foot.getBoundingClientRect().top;
+    return [...host.querySelectorAll('.seat')].some((s) => s.getBoundingClientRect().bottom > limit + 0.5);
+  }
+
+  // A little note, for a moment. Each page puts it where people already look for news, and
+  // never on top of anything.
+  const noteEl = () => (S.message ? el('b', { className: 'note', role: 'status', text: S.message }) : null);
 
   function renderWhere() {
     const panel = nowPlayingPanel(audio, 'now ink');
@@ -592,8 +686,9 @@ export function createLobby(root, options = {}) {
           el('span', { className: 'map-choose' }, keyed(LOBBY.choose)));
       })),
       el('div', { className: 'lower' }, panel.panel,
-        el('p', { className: 'tip paper' }, el('span', {}, el('b', { text: LOBBY.tipLabel }), tip(S.tipN)))),
+        el('p', { className: 'tip paper' }, el('span', {}, el('b', { text: LOBBY.tipLabel }), keyed(tip(S.tipN))))),
       el('footer', { className: 'hintbar ink' },
+        noteEl(),
         el('span', {}, keyed(LOBBY.whereHint)),
         el('span', {}, el('button', { type: 'button', className: 'link', 'data-act': 'controls', text: LOBBY.controlsLink }), ' ', keyed(LOBBY.controlsKeys))));
   }
@@ -604,46 +699,66 @@ export function createLobby(root, options = {}) {
     const bots = botFactions();
     const teams = [...new Set(m.slots.map((s) => s.team))].sort((a, b) => a - b);
     const loners = teams.length > 2 && m.slots.length === teams.length;   // the three-way map: everyone on their own
-    const tight = teams.some((t) => m.slots.filter((s) => s.team === t).length >= 3);
+    const tight = S.squeeze >= 2 || teams.some((t) => m.slots.filter((s) => s.team === t).length >= 3);
     const hs = humans();
     const waitingFor = S.seats.filter((s) => s.device && !s.ready).length;
     const d = DIFFICULTY[S.difficulty];
+    // The one free seat that A or Space would sit you in. Only that one says so.
+    const next = hs >= MAX_HUMANS ? -1 : (() => {
+      const k = m.slots.findIndex((sl, j) => sl.kind === 'human' && !S.seats[j].device);
+      return k >= 0 ? k : S.seats.findIndex((s) => !s.device);
+    })();
 
+    // Packed seats have no room for each seat's own hint, so the go box says it once, for the
+    // kinds of device sitting down.
+    const kinds = new Set(S.seats.filter((s) => s.device).map((s) => deviceKind(s.device)));
+    const seatedHint = tight && kinds.size
+      ? el('p', { className: 'seated-hint' }, keyed(LOBBY.seatHint[kinds.size > 1 ? 'both' : [...kinds][0]]))
+      : null;
+
+    // The box at the bottom right is where the news goes: the count of three (which always
+    // shows), the Watch button, or who we are waiting for. A note sits on its own line in the
+    // same box, so it never hides any of those.
+    const note = noteEl();
     let goPanel;
-    if (S.message) {
-      // A little note shows here for a moment, where people already look for news.
-      goPanel = el('div', { className: 'go ink is-note', role: 'status' }, el('b', { text: S.message }));
+    if (S.count !== null) {
+      goPanel = el('div', { className: `go ink is-counting${note ? ' is-note' : ''}`, role: 'status' },
+        el('div', { className: 'go-row' },
+          el('b', { className: 'count', text: LOBBY.counting(Math.max(1, Math.ceil(S.count))) }), el('span', { text: LOBBY.countQuip })),
+        note);
     } else if (hs === 0) {
-      goPanel = el('div', { className: 'go ink' },
-        el('span', { className: 'hint' }, keyed(LOBBY.watchHint)),
-        el('button', { type: 'button', className: 'btn', 'data-act': 'watch', text: LOBBY.watch }));
-    } else if (S.count !== null) {
-      // The count of three sits here, where it does not cover anyone's seat.
-      goPanel = el('div', { className: 'go ink is-counting', role: 'status' },
-        el('b', { className: 'count', text: LOBBY.counting(Math.max(1, Math.ceil(S.count))) }), el('span', { text: LOBBY.countQuip }));
+      goPanel = el('div', { className: `go ink${note ? ' is-note' : ''}` }, note,
+        el('div', { className: 'go-row' },
+          el('span', { className: 'hint' }, LOBBY.watchHint),
+          el('button', { type: 'button', className: 'btn', 'data-act': 'watch' },
+            el('span', { text: LOBBY.watch }), el('span', { className: 'btn-keys' }, keyed(LOBBY.watchKeys)))));
     } else {
-      goPanel = el('div', { className: 'go ink' }, el('span', { text: waitingFor ? LOBBY.waiting(waitingFor) : LOBBY.countQuip }));
+      // A note stands in for "Waiting for..." and the seated hint while it shows, so the box
+      // never grows tall.
+      goPanel = el('div', { className: `go ink${note ? ' is-note' : ''}` },
+        note || el('div', { className: 'go-row' }, el('span', { text: waitingFor ? LOBBY.waiting(waitingFor) : LOBBY.countQuip })),
+        note ? null : seatedHint);
     }
 
     const page = el('section', { className: 'step who' },
       el('header', { className: 'who-head ink' },
-        el('div', {}, el('h2', { text: m.name }), el('p', { className: 'sub', text: `${MODE_WORDS[m.mode] || m.mode}. ${m.blurb}` })),
+        el('div', {}, el('h2', { text: m.name }), el('p', { className: 'sub', text: `${MODE_WORDS[m.mode] || m.mode}. ${m.blurb}` }), bandNote()),
         el('p', { className: 'hint' }, keyed(LOBBY.whoHint), ' ',
           el('button', { type: 'button', className: 'link', 'data-act': 'where', text: LOBBY.backToMaps }), '. ',
           el('button', { type: 'button', className: 'link', 'data-act': 'controls', text: LOBBY.controlsLink }), ' ', keyed(LOBBY.controlsKeys), '.')),
-      el('div', { className: `teams teams-${Math.min(3, teams.length)}${tight ? ' is-tight' : ''}` }, teams.map((t, ti) => el('section', { className: 'team' },
+      el('div', { className: `teams teams-${Math.min(3, teams.length)}${tight ? ' is-tight' : S.squeeze ? ' is-snug' : ''}` }, teams.map((t, ti) => el('section', { className: 'team' },
         el('h3', { className: 'team-name', text: loners ? LOBBY.alone : (LOBBY.teams[ti] || `Team ${ti + 1}`) }),
-        m.slots.map((slot, i) => (slot.team === t ? seatCard(i, bots) : null))))),
+        m.slots.map((slot, i) => (slot.team === t ? seatCard(i, bots, i === next) : null))))),
       el('div', { className: 'who-foot' },
         el('div', { className: 'difficulty ink' },
           el('span', { className: 'label', text: LOBBY.difficulty }),
           DIFFICULTY_ORDER.map((id) => el('button', { type: 'button', className: `btn${id === S.difficulty ? ' is-on' : ''}`, 'data-act': 'diff', 'data-arg': id, 'aria-pressed': id === S.difficulty ? 'true' : 'false', text: DIFFICULTY[id].name })),
-          el('span', { className: 'desc' }, `${d.desc} ${LOBBY.difficultyQuips[S.difficulty] || ''}`, el('br'), el('span', { className: 'diff-keys' }, keyed(LOBBY.difficultyKeys)))),
+          el('span', { className: 'desc' }, `${d.desc} ${LOBBY.difficultyQuips[S.difficulty] || ''} `, el('span', { className: 'diff-keys' }, keyed(LOBBY.difficultyKeys)))),
         goPanel));
     return page;
   }
 
-  function seatCard(i, bots) {
+  function seatCard(i, bots, isNext = false) {
     const m = map();
     const slot = m.slots[i];
     const s = S.seats[i];
@@ -657,7 +772,7 @@ export function createLobby(root, options = {}) {
         pictures.crest(f.id),
         el('div', { className: 'seat-body' }, who,
           el('div', { className: 'seat-name', text: `${LOBBY.bot}: ${f.name}` }),
-          el('div', { className: 'seat-free' }, keyed(LOBBY.free))));
+          el('div', { className: `seat-free${isNext ? ' is-next' : ''}` }, keyed(isNext ? LOBBY.sitHere : LOBBY.free))));
     }
     const f = FACTIONS[s.faction];
     const kind = deviceKind(s.device);
@@ -679,7 +794,7 @@ export function createLobby(root, options = {}) {
             el('button', { type: 'button', className: 'link seat-leave', 'data-act': 'leave', 'data-arg': i, text: LOBBY.leave }))),
         el('p', { className: 'seat-blurb', text: f.blurb, title: f.blurb }),
         el('ul', { className: 'seat-lines' },
-          el('li', {}, el('b', { text: LOBBY.money }), f.currency.name),
+          el('li', { className: 'is-money' }, el('b', { text: LOBBY.money }), f.currency.name),
           el('li', { title: always }, el('b', { text: LOBBY.always }), always),
           el('li', { title: action }, el('b', { text: LOBBY.action }), action)),
         el('div', { className: 'seat-specials' }, el('b', { text: LOBBY.specials }),
@@ -690,20 +805,25 @@ export function createLobby(root, options = {}) {
   function renderControls() {
     now = null;
     const onOff = (v) => (v ? LOBBY.on : LOBBY.off);
-    const btn = (what, label, i) => el('button', {
+    // On or off is in the words. Lime means lit, and only lit.
+    const isOn = (what) => (what === 'full' ? fullScreen.on : !!settings[what]);
+    const btn = (what, label) => el('button', {
       type: 'button',
-      className: `btn${settings[what] ? ' is-on' : ''}${S.ctl === i ? ' is-focus' : ''}`,
-      'data-act': 'toggle', 'data-arg': what, 'aria-pressed': settings[what] ? 'true' : 'false',
-    }, `${label}: ${onOff(settings[what])}`);
+      className: `btn${CTL[S.ctl] === what ? ' is-focus' : ''}`,
+      'data-act': 'toggle', 'data-arg': what, 'aria-pressed': isOn(what) ? 'true' : 'false',
+    }, `${label}: ${onOff(isOn(what))}`, what === 'full' ? el('span', { className: 'btn-keys' }, keyed(LOBBY.fullKeys)) : null);
     return el('section', { className: 'step controls' },
-      el('header', { className: 'controls-head ink' }, el('h2', { text: LOBBY.controls }), el('p', { className: 'hint' }, keyed(LOBBY.controlsHint))),
+      // A note stands in for the band's line while it shows, so the header stays two lines tall.
+      el('header', { className: 'controls-head ink' }, el('h2', { text: LOBBY.controls }),
+        el('div', { className: 'hint' }, el('p', {}, keyed(LOBBY.controlsHint)), noteEl() || bandNote())),
       el('div', { className: 'controls-body' },
         controlsTable(['pad', 'kbm']),
         el('aside', { className: 'controls-side' },
           el('section', { className: 'settings ink' },
             el('h3', { text: LOBBY.settings }),
-            el('div', { className: 'row' }, btn('music', LOBBY.music, 0), btn('sfx', LOBBY.sound, 1),
-              el('button', { type: 'button', className: `btn${S.ctl === 2 ? ' is-focus' : ''}`, 'data-act': 'close', text: LOBBY.back }))),
+            el('div', { className: 'row' }, btn('music', LOBBY.music), btn('sfx', LOBBY.sound),
+              CTL.includes('full') ? btn('full', LOBBY.fullScreen) : null,
+              el('button', { type: 'button', className: `btn${CTL[S.ctl] === 'back' ? ' is-focus' : ''}`, 'data-act': 'close', text: LOBBY.back }))),
           el('section', { className: 'credits ink' },
             el('h3', { text: LOBBY.credits }),
             el('p', { className: 'premise', text: PREMISE }),
@@ -757,19 +877,28 @@ export function createLobby(root, options = {}) {
     if (allReady) {
       if (S.count === null) {
         S.count = COUNT_FROM;
-        sfx('ui_move');
+        S.message = null;   // the count is the news now
+        sfx('count');
         dirty();
       } else {
         const was = Math.ceil(S.count);
         S.count -= dt;
         if (S.count <= 0) start();
-        else if (Math.ceil(S.count) !== was) { sfx('ui_move'); dirty(); }
+        else if (Math.ceil(S.count) !== was) { sfx('count'); dirty(); }
       }
     } else if (S.count !== null) {
       S.count = null;
-      if (S.step === 'who') say(LOBBY.stopped);
+      // Only worth saying if somebody is still sitting there waiting. If the last one left,
+      // the Watch button is the news.
+      if (S.step === 'who' && seated.length > 0) say(LOBBY.stopped);
       dirty();
     }
+    // Nobody left to wait for, so "wait for everyone" is no longer true.
+    if (S.message === LOBBY.stopped && !seated.length) { S.message = null; dirty(); }
+
+    // The band wakes on a key or a click. When it does, the pages that tell you so change.
+    const awake = bandAwake();
+    if (awake !== S.awake) { S.awake = awake; dirty(); }
 
     if (S.message) {
       S.messageT -= dt;
@@ -789,6 +918,7 @@ export function createLobby(root, options = {}) {
     S.visible = true;
     S.fresh = true;
     S.count = null;
+    S.message = null;
     for (const s of S.seats) s.ready = false;
     host.hidden = false;
     if (step === 'who' && !S.map) chooseMap(S.focus, { quiet: true });

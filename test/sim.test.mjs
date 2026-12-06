@@ -527,6 +527,30 @@ test('a march brings the reserve out of the gate, melee first, and down the rout
   assert.ok(late.x < 450, 'off round the side');
 });
 
+test('pressing march or order again does not hurry the reserve out of the gate', () => {
+  for (const again of [{ type: 'march', party: 0, route: 'r0_0' }, { type: 'order', party: 0, x: 700, y: 1100 }]) {
+    const g = make();
+    g.grant(0, 1000);
+    for (let i = 0; i < 12; i++) g.command(0, { type: 'recruit', unit: 'conscript', party: 0 });
+    let out = 0;
+    for (let i = 0; i < 30; i++) {
+      assert.ok(g.command(0, again).ok);
+      g.step(1 / 60);
+      out += ofType(g.takeEvents(), 'spawn').length;
+    }
+    assert.ok(out <= Math.floor(0.5 / RULES.musterGap) + 1, `${again.type} every frame let ${out} out in half a second`);
+  }
+});
+
+test('units behind their own keep can still set out on a march', () => {
+  const g = make();
+  // The gate is in front of the keep. These stand behind it, so the straight way to the road runs through it.
+  const us = [-20, 0, 20].map((dx) => spawnUnit(g, 0, 'conscript', 700 + dx, 1745, { party: 0, post: { x: 700 + dx, y: 1745 } }));
+  assert.ok(g.command(0, { type: 'march', party: 0, route: 'r0_0' }).ok);
+  run(g, 20);
+  for (const u of us) assert.ok(u.y < 1200, `still near the keep at ${u.x.toFixed(0)},${u.y.toFixed(0)}`);
+});
+
 test('a party ordered to a spot walks there by road and holds it in a loose ring', () => {
   const g = make({ factions: ['men', 'men'] });
   g.grant(0, 1000);
@@ -571,6 +595,81 @@ test('a party ordered to a spot walks there by road and holds it in a loose ring
   });
   assert.equal(offRoad, 0);
   assert.ok(Math.hypot(walker.x - 260, walker.y - 900) < 10);
+});
+
+// Every post a party holds, and whether everyone is settled on theirs.
+function settled(g, owner) {
+  const us = unitsOf(g, owner);
+  let close = Infinity;
+  for (let i = 0; i < us.length; i++) for (let j = i + 1; j < us.length; j++) close = Math.min(close, Math.hypot(us[i].post.x - us[j].post.x, us[i].post.y - us[j].post.y));
+  return { us, close, still: us.filter((u) => u.atPost && u.anim !== 'walk').length };
+}
+
+test('a party sent into a corner gets a post each, and settles', () => {
+  const g = make();
+  g.grant(0, 2000);
+  for (let i = 0; i < 10; i++) g.command(0, { type: 'recruit', unit: 'conscript', party: 0 });
+  assert.ok(g.command(0, { type: 'order', party: 0, x: 1380, y: 1790 }).ok);
+  run(g, 50);
+  const { us, close, still } = settled(g, 0);
+  assert.equal(us.length, 10);
+  assert.ok(close >= RULES.postSpacing * 0.9, `two posts only ${close.toFixed(1)} apart`);
+  assert.equal(still, 10, 'everyone stands still on a post');
+});
+
+test('units holding a spot where a building goes up take new posts round it, and settle', () => {
+  const g = make();
+  g.grant(0, 3000);
+  for (let i = 0; i < 6; i++) g.command(0, { type: 'recruit', unit: 'conscript', party: 0 });
+  const spot = g.spots[0];
+  g.command(0, { type: 'order', party: 0, x: spot.x, y: spot.y });
+  run(g, 20);
+  assert.ok(g.command(0, { type: 'build', kind: 'tower', spot: 0 }).ok);
+  run(g, 15);
+  const tower = g.buildingById(spot.building);
+  const { us, close, still } = settled(g, 0);
+  for (const u of us) assert.ok(Math.hypot(u.post.x - tower.x, u.post.y - tower.y) >= tower.radius + u.radius, 'no post under the tower');
+  assert.ok(close >= RULES.postSpacing * 0.9, `two posts only ${close.toFixed(1)} apart`);
+  assert.equal(still, 6, 'everyone stands still on a post');
+});
+
+test('big units sent to hold a spot settle too, in the open and next to a building', () => {
+  for (const [faction, key, byTower] of [['orcs', 'ogre', false], ['woodland', 'ent', false], ['men', 'ram', true], ['woodland', 'ent', true]]) {
+    const g = make({ factions: [faction, 'men'] });
+    g.grant(0, 5000);
+    g.unlock(0, 'all');
+    if (byTower) { g.command(0, { type: 'build', kind: 'tower', spot: 0 }); run(g, 4.1, 1 / 30); }
+    for (let i = 0; i < 5; i++) g.command(0, { type: 'recruit', unit: key, party: 0 });
+    const at = byTower ? { x: g.spots[0].x + 30, y: g.spots[0].y } : { x: 700, y: 1150 };
+    g.command(0, { type: 'order', party: 0, ...at });
+    run(g, 40, 1 / 30);
+    let walked = 0;
+    run(g, 3, 1 / 30, () => { for (const u of unitsOf(g, 0)) if (u.anim === 'walk') walked++; });
+    const { still } = settled(g, 0);
+    assert.equal(still, 5, `${key}${byTower ? ' by a tower' : ''}: ${still} of 5 settled`);
+    assert.equal(walked, 0, `${key}${byTower ? ' by a tower' : ''}: walking on the spot`);
+  }
+});
+
+test('seats that face each other get rings of posts that face each other', async (t) => {
+  let maps;
+  try { maps = await import('../src/sim/maps.js'); } catch { t.skip('src/sim/maps.js is not there yet'); return; }
+  const map = maps.MAPS.meadow, c = map.nodes.c;
+  const ring = (seat) => {
+    const g = createGame({ map, seed: 1, players: map.slots.map(() => ({ faction: 'men', kind: 'human' })) });
+    g.grant(seat, 1000);
+    for (let i = 0; i < 6; i++) g.command(seat, { type: 'recruit', unit: 'conscript', party: 0 });
+    g.command(seat, { type: 'order', party: 0, x: c.x, y: c.y });
+    run(g, 3, 1 / 30);
+    return unitsOf(g, seat).sort((a, b) => a.id - b.id).map((u) => u.post);
+  };
+  // Seat 3 is seat 0 turned half way round the middle, so its posts should be too.
+  const a = ring(0), b = ring(3);
+  assert.equal(a.length, 6);
+  for (let k = 0; k < 6; k++) {
+    const off = Math.hypot(a[k].x - c.x + (b[k].x - c.x), a[k].y - c.y + (b[k].y - c.y));
+    assert.ok(off < 2, `post ${k} is ${off.toFixed(1)} off: ${a[k].x.toFixed(0)},${a[k].y.toFixed(0)} and ${b[k].x.toFixed(0)},${b[k].y.toFixed(0)}`);
+  }
 });
 
 test('a holding unit fights what comes near, then goes back to its post, and will not chase far', () => {
@@ -720,6 +819,95 @@ test('fights: cavalry rides down archers, and the dead are counted', () => {
   assert.ok(rider.hp < rider.maxHp);
 });
 
+test('a melee unit chasing a walker lands its blows, whoever is stepped first, at 1/60 and 1/30', () => {
+  for (const dt of [1 / 60, 1 / 30]) {
+    for (const chaserFirst of [true, false]) {
+      const g = make();
+      const route = g.nav.routes[1][0]; // down the middle road
+      const ram = () => spawnUnit(g, 1, 'ram', 700, 500, { points: route.points, cum: route.cum, from: 200, goal: g.slotKeeps[0], lane: 0 });
+      const guard = () => spawnUnit(g, 0, 'conscript', 700, 470, { post: { x: 700, y: 470 } });
+      let walker, chaser;
+      if (chaserFirst) { chaser = guard(); walker = ram(); } else { walker = ram(); chaser = guard(); }
+      const events = run(g, 6, dt);
+      const swings = ofType(events, 'attack').filter((e) => e.unit === chaser.id).length;
+      const blows = ofType(events, 'hit').filter((e) => e.target === walker.id).length;
+      assert.ok(blows >= 4 && blows === swings, `dt 1/${Math.round(1 / dt)}, chaser ${chaserFirst ? 'first' : 'second'}: ${swings} swings, ${blows} blows`);
+    }
+  }
+});
+
+test('a swing that turns on someone new mid-swing needs them close, with no room for their walk', () => {
+  // The room a blow gets for its target walking off is for the target the swing began on. A rider
+  // 28 or so off is out of reach (+10), though a rider could walk that far in a windup.
+  for (const dt of [1 / 60, 1 / 30]) {
+    const g = make();
+    const still = (u) => { tanky(u); u.fights = false; return u; };
+    const a = spawnUnit(g, 0, 'conscript', 700, 1000, { post: { x: 700, y: 1000 } });
+    a.cool = 0;
+    const first = still(spawnUnit(g, 1, 'conscript', 700, 1025, { post: { x: 700, y: 1025 } }));
+    const rx = 700 - a.radius - FACTIONS.men.units.cavalry.radius - 30;
+    const rider = still(spawnUnit(g, 1, 'cavalry', rx, 1000, { post: { x: rx, y: 1000 } }));
+    assert.ok(until(g, () => a.windup >= 0, 5, dt) < 5 && a.tgt === first, 'the swing began on the first target');
+    // The first target is whisked far off mid-swing, so the swing turns on the rider.
+    first.x = first.px = 1300; first.y = first.py = 400; first.post = { x: 1300, y: 400 };
+    a.think = 0;
+    const events = [];
+    until(g, () => events.some((e) => e.type === 'attack' && e.unit === a.id), 2, dt, events);
+    assert.equal(a.tgt, rider, 'it turned on the rider');
+    const hits = ofType(events, 'hit').filter((e) => e.target === rider.id).length;
+    assert.equal(hits, 0, `dt 1/${Math.round(1 / dt)}: a blow begun on someone else landed on a rider ${(Math.hypot(rider.x - a.x, rider.y - a.y) - rider.radius - a.radius).toFixed(0)} off`);
+  }
+});
+
+test('mirror twins swing on the same step and fall together, whichever was made first', () => {
+  for (const dt of [1 / 60, 1 / 30]) {
+    for (const key of ['conscript', 'archer']) {
+      for (const southFirst of [true, false]) {
+        const g = make();
+        const twin = (owner) => {
+          const route = g.nav.routes[owner][0];
+          const u = spawnUnit(g, owner, key, 700, owner === 0 ? 1150 : 650, { points: route.points, cum: route.cum, from: 350, goal: g.slotKeeps[1 - owner], lane: 0 });
+          u.cool = 0;
+          u.think = 0.1;
+          return u;
+        };
+        const pair = southFirst ? [twin(0), twin(1)] : [twin(1), twin(0)];
+        const swing = new Map(), fell = new Map();
+        until(g, () => fell.size === 2, 60, dt, {
+          push(e) {
+            if (e.type === 'attack' && e.unit !== undefined && !swing.has(e.unit)) swing.set(e.unit, g.frame);
+            if (e.type === 'death') fell.set(e.unit, g.frame);
+          },
+        });
+        const [a, b] = pair.map((u) => u.id);
+        const what = `${key} at 1/${Math.round(1 / dt)}, ${southFirst ? 'south' : 'north'} made first`;
+        assert.equal(swing.get(a), swing.get(b), `${what}: first swings on steps ${swing.get(a)} and ${swing.get(b)}`);
+        assert.equal(fell.get(a), fell.get(b), `${what}: fell on steps ${fell.get(a)} and ${fell.get(b)}`);
+      }
+    }
+  }
+});
+
+test('swings and shots keep their pace at 1/30 as well as 1/60', () => {
+  for (const dt of [1 / 60, 1 / 30]) {
+    const g = make();
+    const militia = spawnUnit(g, 0, 'conscript', 700, 1000, { post: { x: 700, y: 1000 } });
+    const dummy = tanky(spawnUnit(g, 1, 'conscript', 700, 970, { post: { x: 700, y: 970 } }));
+    dummy.fights = false;
+    const swings = ofType(run(g, 60, dt), 'attack').filter((e) => e.unit === militia.id).length;
+    assert.ok(Math.abs(swings - 60 / militia.def.cd) <= 1, `${swings} swings in 60 s at 1/${Math.round(1 / dt)}`);
+    const h = make();
+    h.grant(0, 500);
+    h.command(0, { type: 'build', kind: 'tower', spot: 0 });
+    run(h, 4.1, dt);
+    const tower = h.buildings.find((x) => x.kind === 'tower');
+    const target = tanky(spawnUnit(h, 1, 'conscript', tower.x, tower.y - tower.radius - 100, { post: { x: tower.x, y: tower.y - tower.radius - 100 } }));
+    target.fights = false;
+    const shots = ofType(run(h, 60, dt), 'attack').filter((e) => e.building === tower.id).length;
+    assert.ok(Math.abs(shots - 60 / tower.def.shoots.cd) <= 1, `${shots} tower shots in 60 s at 1/${Math.round(1 / dt)}`);
+  }
+});
+
 test('keeps and towers shoot at enemies who come near', () => {
   const g = make();
   const u = spawnUnit(g, 1, 'conscript', 700, 1400, { post: { x: 700, y: 1400 } });
@@ -845,6 +1033,20 @@ test('status effects do what they say', () => {
   assert.ok(ofType(b.takeEvents(), 'heal').length === 1);
 });
 
+test('a burn does 6 a second, down to its last tick, at 1/60 and 1/30', () => {
+  for (const dt of [1 / 60, 1 / 30]) {
+    for (const seconds of [1, 2, 3]) {
+      const g = make();
+      const u = tanky(spawnUnit(g, 1, 'conscript', 700, 900, { post: { x: 700, y: 900 } }));
+      u.fights = false;
+      addStatus(u, 'burn', seconds, 0);
+      const before = u.hp;
+      run(g, seconds + 1, dt);
+      assert.ok(near(before - u.hp, RULES.status.burn * seconds, 1e-6), `a ${seconds} s burn at 1/${Math.round(1 / dt)} did ${before - u.hp}`);
+    }
+  }
+});
+
 test('areas tick and go away', () => {
   const g = make();
   const a = addArea(g, { kind: 'storm', owner: 0, x: 700, y: 900, r: 130, duration: 2 });
@@ -903,6 +1105,18 @@ test('a zone is taken by standing in it for 5 seconds, with nobody else there', 
   spawnUnit(g, 1, 'conscript', 520, 1700, { post: { x: 520, y: 1700 } }).fights = false;
   run(g, 1);
   assert.equal(g.zones[0].capture.progress, 0);
+});
+
+test('taking a zone takes 5 seconds, not a look less, however the zone clock falls', () => {
+  for (const dt of [1 / 60, 1 / 30]) {
+    for (const offset of [0, 0.05, 0.1, 0.15]) {
+      const g = make();
+      run(g, 1 + offset, dt);
+      spawnUnit(g, 0, 'conscript', 700, 900, { post: { x: 700, y: 900 } });
+      const took = until(g, () => g.zones[2].owner === 0, 10, dt);
+      assert.ok(took >= RULES.captureTime - 1e-6 && took <= RULES.captureTime + RULES.zoneTick + dt, `took ${took.toFixed(3)} s at 1/${Math.round(1 / dt)}`);
+    }
+  }
 });
 
 test('a zone does not change hands while it is contested or blocked, and progress drains', () => {
@@ -1262,6 +1476,38 @@ test('a march whose keep falls goes on to the nearest enemy keep still standing'
   assert.deepEqual(g.targetsFor(0), [3]);
 });
 
+test('when the keep a party is at falls, the whole party goes on to the same keep', async (t) => {
+  let maps;
+  try { maps = await import('../src/sim/maps.js'); } catch { t.skip('src/sim/maps.js is not there yet'); return; }
+  const map = maps.MAPS.volcano;
+  const g = createGame({ map, seed: 3, players: map.slots.map(() => ({ faction: 'men', kind: 'human' })) });
+  // The top middle keep stands between two others. A party is spread out in front of its gate.
+  const keep = keepOf(g, 4), gate = g.nav.nodes.get(map.slots[4].node);
+  const party = [];
+  for (let i = 0; i < 12; i++) {
+    const x = gate.x - 165 + i * 30, y = gate.y + 40;
+    party.push(spawnUnit(g, 1, 'conscript', x, y, { party: 1, points: [{ x, y }, { x: gate.x, y: gate.y }], goal: keep }));
+  }
+  damage(g, keep, 1e6, blast(1, 0));
+  run(g, 1, 1 / 30);
+  const goals = new Set(party.map((u) => u.goal && u.goal.owner));
+  assert.equal(goals.size, 1, `the party split up for keeps ${[...goals]}`);
+  assert.ok(!party[0].goal.dead);
+});
+
+test('a barracks whose target keep falls points at the next one at once', () => {
+  const g = make({ map: FOUR, factions: ['men'], kinds: ['human', 'bot', 'human', 'bot'] });
+  g.grant(0, 500);
+  assert.ok(g.command(0, { type: 'build', kind: 'barracks', spot: 1 }).ok);
+  const b = g.buildings.find((x) => x.kind === 'barracks');
+  assert.deepEqual(b.assign, { mode: 'route', target: 1 });
+  run(g, 5);
+  damage(g, keepOf(g, 1), 1e6, blast(2, 0));
+  assert.deepEqual(b.assign, { mode: 'route', target: 3 });
+  const gate = FOUR.nodes.b3;
+  assert.ok(Math.hypot(b.path.at(-1).x - gate.x, b.path.at(-1).y - gate.y) < 2, 'its route line ends at the new gate');
+});
+
 test('a keep falls with no ally standing: out of the game', () => {
   const g = make();
   g.grant(1, 1000);
@@ -1353,6 +1599,17 @@ test('events carry what the spec says', () => {
   const b = make();
   b.command(1, { type: 'recruit', unit: 'dragon', party: 0 });
   assert.equal(ofType(b.takeEvents(), 'denied').length, 0);
+});
+
+test('a level or faction called "constructor" or "toString" is not a real one', () => {
+  for (const name of ['constructor', 'toString', 'hasOwnProperty']) {
+    const g = createGame({ map: TINY, seed: 1, difficulty: name, players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'bot' }] });
+    assert.equal(g.difficulty, 'normal');
+    assert.equal(g.players[1].difficulty, 'normal');
+    run(g, 1);
+    assert.ok(Number.isFinite(g.players[1].gold), `the bot has ${g.players[1].gold} gold`);
+    assert.throws(() => createGame({ map: TINY, players: [{ faction: name }, { faction: 'men' }] }), /There is no faction called/);
+  }
 });
 
 test('a bad command is refused, never thrown', () => {

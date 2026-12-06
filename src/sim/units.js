@@ -52,8 +52,11 @@ export function spawnUnit(game, ownerId, key, x, y, opts = {}) {
     def, dead: false,
     tgt: null, sieging: false,               // the thing it is fighting; sieging: its goal keep, no leash
     vx: 0, vy: 0, moved: false,
+    px: x, py: y,                            // where it stood when this step began
     cool: rng() * def.cd * 0.5,              // seconds until it may swing again
     windup: -1,                              // seconds until the blow in progress lands, or -1
+    blow: null,                              // what a blow due this step lands on
+    swingAt: null,                           // what the swing in progress began on
     think: rng() * RULES.think,              // seconds until it looks around again
     lane: opts.lane ?? (rng() * 2 - 1) * RULES.laneWidth,
     job: 'free', path: null, cum: null, plen: 0, pd: 0, pi: 0, resume: false, arrived: false, stuck: 0,
@@ -114,6 +117,7 @@ export function holdAt(game, u, x, y) {
   if (Math.hypot(x - u.x, y - u.y) < RULES.arrivedNear) {
     u.path = null;
     u.job = 'post';
+    u.stuck = 0;
   } else {
     const way = game.nav.path(u, u.post);
     sendAlong(game, u, way.points, { job: 'post' });
@@ -122,20 +126,39 @@ export function holdAt(game, u, x, y) {
 
 // Post number k of a plan to hold the spot (plan.x, plan.y): a loose sunflower ring, so a crowd
 // does not stack. Posts stay on the map and out of buildings.
-export function postAt(game, plan, k) {
-  const ang = k * 2.399963;
-  const r = k === 0 ? 0 : RULES.postSpacing * Math.sqrt(k);
+// plan.face is the way the party looks as it comes in, so mirrored seats get mirrored rings.
+// The plan remembers the posts it gave out (plan.taken). A post too close to one already given
+// (pushed against the map's edge or a building, or too tight for two big units) is skipped for
+// the next free one round the ring. `radius` is the size of the unit that will stand there.
+export function postAt(game, plan, k, radius = 12) {
   const W = game.map.width, H = game.map.height;
-  let x = Math.min(W - 30, Math.max(30, plan.x + Math.cos(ang) * r));
-  let y = Math.min(H - 30, Math.max(30, plan.y + Math.sin(ang) * r));
-  for (const b of game.buildings) {
-    if (b.dead) continue;
-    const dx = x - b.x, dy = y - b.y, R = b.radius + 16;
-    const d = Math.hypot(dx, dy);
-    if (d >= R) continue;
-    if (d < 0.01) x = b.x + R;
-    else { x = b.x + (dx / d) * R; y = b.y + (dy / d) * R; }
+  const face = plan.face || 0;
+  const taken = plan.taken || (plan.taken = []);
+  const clear = Math.max(16, radius + 4); // from a building's edge
+  let x = plan.x, y = plan.y;
+  for (let tries = 0; tries < 400; tries++, k++) {
+    const ang = face + k * 2.399963;
+    const r = k === 0 ? 0 : RULES.postSpacing * Math.sqrt(k);
+    x = Math.min(W - 30, Math.max(30, plan.x + Math.cos(ang) * r));
+    y = Math.min(H - 30, Math.max(30, plan.y + Math.sin(ang) * r));
+    for (const b of game.buildings) {
+      if (b.dead) continue;
+      const dx = x - b.x, dy = y - b.y, R = b.radius + clear;
+      const d = Math.hypot(dx, dy);
+      if (d >= R) continue;
+      if (d < 0.01) x = b.x + R;
+      else { x = b.x + (dx / d) * R; y = b.y + (dy / d) * R; }
+    }
+    // Two units of radius 12 may stand on posts 18 apart, as close as an open ring ever puts them.
+    let free = true;
+    for (let i = 0; i < taken.length; i++) {
+      const q = taken[i];
+      if (Math.hypot(q.x - x, q.y - y) < (radius + (q.r ?? 12)) * 0.75) { free = false; break; }
+    }
+    if (free) break;
   }
+  taken.push({ x, y, r: radius });
+  if (!(plan.next > k)) plan.next = k + 1;
   return { x, y };
 }
 
@@ -167,12 +190,41 @@ export function dropTarget(u) {
 // Each step
 // ------------------------------------------------------------------------------------------------
 
+const LANDING = [];  // units whose blow is due this step
+const READY = [];    // units with a target, that may start a swing this step
+
 export function stepUnits(game, dt) {
   const units = game.units;
+  LANDING.length = 0;
+  READY.length = 0;
+  // Units are stepped one at a time, so each picks a fight with, and closes on, where the others
+  // stood when the step began. Else whoever is stepped second sees its foes a step nearer.
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    u.px = u.x;
+    u.py = u.y;
+  }
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
     if (!u.dead) stepUnit(game, u, dt);
   }
+  // Everyone has moved. The blows due this step all land, even from a unit that falls to one of
+  // them, and then everyone in reach starts a swing. Done one unit at a time, a fair fight would
+  // go to whoever happens to be stepped first.
+  for (let i = 0; i < LANDING.length; i++) {
+    const u = LANDING[i];
+    const t = u.blow;
+    u.blow = null;
+    release(game, u, t);
+    u.swingAt = null;
+  }
+  for (let i = 0; i < READY.length; i++) {
+    const u = READY[i];
+    const t = u.tgt;
+    if (!u.dead && t && !t.dead && u.windup < 0 && u.cool <= 0 && inReach(u, t)) startAttack(u);
+  }
+  LANDING.length = 0;
+  READY.length = 0;
 }
 
 function stepUnit(game, u, dt) {
@@ -185,7 +237,9 @@ function stepUnit(game, u, dt) {
   if (s.burn > 0) {
     const tick = RULES.status.burnTick;
     u.burnT += dt;
-    while (u.burnT >= tick && !u.dead) {
+    // A little slack: steps that add up to a tick can fall a hair short in floating point, and
+    // the burn's last tick would be lost as it runs out.
+    while (u.burnT >= tick - 1e-9 && !u.dead) {
       u.burnT -= tick;
       const by = u.burnBy;
       const team = by !== null && game.players[by] ? game.players[by].team : -1;
@@ -220,10 +274,10 @@ function stepUnit(game, u, dt) {
   }
   if (hooks.act(game, u, dt)) { settleAnim(u); return; }
 
-  // A blow in progress lands halfway through the swing.
+  // A blow in progress lands halfway through the swing, once everyone has moved (stepUnits).
   if (u.windup >= 0) {
     u.windup -= dt;
-    if (u.windup < 0) release(game, u);
+    if (u.windup < 0) { u.blow = u.tgt; LANDING.push(u); }
   }
 
   if (u.tgt && (u.tgt.dead || u.tgt.team === u.team)) dropTarget(u);
@@ -236,8 +290,10 @@ function stepUnit(game, u, dt) {
   }
 
   const speed = moveSpeed(game, u);
-  if (u.tgt) engage(game, u, dt, speed);
-  else travel(game, u, dt, speed);
+  if (u.tgt) {
+    engage(game, u, dt, speed);
+    if (u.tgt) READY.push(u);
+  } else travel(game, u, dt, speed);
   settleAnim(u);
 }
 
@@ -328,11 +384,11 @@ function acquire(game, u) {
         for (let k = start[c], end = start[c + 1]; k < end; k++) {
           const v = units[items[k]];
           if (v.team === team || v.dead) continue;
-          const dx = v.x - u.x, dy = v.y - u.y;
+          const dx = v.px - u.x, dy = v.py - u.y; // where it stood when the step began (see stepUnits)
           const gap = Math.sqrt(dx * dx + dy * dy) - v.radius - pad;
           if (gap > notice) continue;
           if (minRange > 0 && gap < minRange) continue;
-          const ex = v.x - ax, ey = v.y - ay;
+          const ex = v.px - ax, ey = v.py - ay;
           if (ex * ex + ey * ey > lim2) continue;
           const score = gap + unitPenalty;
           if (score < bestScore) { bestScore = score; best = v; }
@@ -358,13 +414,15 @@ function acquire(game, u) {
 }
 
 // Its goal keep has fallen: on to the nearest enemy keep still standing. With none, it cheers.
+// Nearest to the keep that fell, not to the unit, so a party spread round it goes on together.
 function redirect(game, u) {
+  const from = u.goal || u;
   let best = null, bestD = Infinity;
   for (const p of game.players) {
     if (!p.alive || p.team === u.team || p.keep === null) continue;
     const k = game.byId.get(p.keep);
     if (!k || k.dead) continue;
-    const d = Math.hypot(k.x - u.x, k.y - u.y);
+    const d = Math.hypot(k.x - from.x, k.y - from.y);
     if (d < bestD) { bestD = d; best = k; }
   }
   if (!best) {
@@ -384,7 +442,9 @@ function redirect(game, u) {
 // It has a target: get in reach and swing.
 function engage(game, u, dt, speed) {
   const t = u.tgt;
-  const dx = t.x - u.x, dy = t.y - u.y;
+  // A unit closes on where its target stood when the step began (see stepUnits).
+  const tx = t.type !== undefined ? t.px : t.x, ty = t.type !== undefined ? t.py : t.y;
+  const dx = tx - u.x, dy = ty - u.y;
   const cd = Math.sqrt(dx * dx + dy * dy);
   const gap = cd - t.radius - (u.ranged ? 0 : u.radius);
   const reach = u.ranged ? u.range : u.reach;
@@ -400,9 +460,9 @@ function engage(game, u, dt, speed) {
     return;
   }
 
+  // In reach: stand and swing. The swing starts once everyone has moved (stepUnits).
   if (gap <= reach) {
     u.vx = 0; u.vy = 0;
-    if (u.cool <= 0 && u.windup < 0) startAttack(u);
     return;
   }
   if (u.windup >= 0) { u.vx = 0; u.vy = 0; return; } // finish the swing first
@@ -412,14 +472,22 @@ function engage(game, u, dt, speed) {
     const lx = u.x - u.ax, ly = u.y - u.ay;
     if (lx * lx + ly * ly > RULES.leash * RULES.leash) { dropTarget(u); travel(game, u, dt, speed); return; }
   }
-  const want = u.ranged ? gap - (reach - 8) : gap - reach + 1;
-  moveToward(game, u, t.x, t.y, speed, dt, t, want);
+  // A melee unit closes a little past the edge of its reach, and farther on a target walking
+  // away, so it is still in reach when that target has taken its own step.
+  let want;
+  if (u.ranged) want = gap - (reach - 8);
+  else {
+    const away = t.type !== undefined && cd > 0.01 ? (t.vx * dx + t.vy * dy) / cd : 0;
+    want = gap - reach + 1 + (away > 0 ? away * dt : 0);
+  }
+  moveToward(game, u, tx, ty, speed, dt, t, want);
   if (dx > 1) u.facing = 1; else if (dx < -1) u.facing = -1;
 }
 
 function startAttack(u) {
   const cd = u.def.cd / attackRate(u);
-  u.cool = cd;
+  u.cool += cd; // keep the part of a step it went past, or every swing waits a little extra
+  u.swingAt = u.tgt;
   u.attackDur = Math.min(0.8, Math.max(0.25, cd * 0.6));
   u.windup = u.attackDur * 0.5;
   u.anim = 'attack';
@@ -427,9 +495,8 @@ function startAttack(u) {
   u.calm = 0;
 }
 
-// The blow lands, or the shot leaves.
-function release(game, u) {
-  const t = u.tgt;
+// The blow lands on t, or the shot leaves for it.
+function release(game, u, t) {
   if (!t || t.dead) return;
   const def = u.def;
   const gap = gapTo(u, t);
@@ -446,7 +513,11 @@ function release(game, u) {
     return;
   }
   emit(game, 'attack', { unit: u.id, owner: u.owner, kind: 'melee', x: u.x, y: u.y });
-  if (gap > u.reach + 10) return; // a swing at thin air
+  // The swing began in reach. It lands unless the target got farther off than it could walk
+  // while the arm came down. A swing that turned on someone new mid-swing (its first target fell
+  // or walked off) began nowhere near them, so they get no such room.
+  const walk = t === u.swingAt && t.type !== undefined ? moveSpeed(game, t) * u.attackDur * 0.5 : 0;
+  if (gap > u.reach + 10 + walk) return; // a swing at thin air
   const hit = { from: u, owner: u.owner, team: u.team, kind: 'melee', via: 'melee', x: t.x, y: t.y };
   damage(game, t, def.dmg, hit);
   if (def.traits.splash) splash(game, t.x, t.y, def.traits.splash, def.dmg, hit, t);
@@ -459,7 +530,12 @@ function travel(game, u, dt, speed) {
     u.ax = u.post.x; u.ay = u.post.y;
     const dx = u.post.x - u.x, dy = u.post.y - u.y;
     const d = Math.sqrt(dx * dx + dy * dy);
-    if (d > (u.atPost ? 14 : 3)) {
+    // A big unit's neighbours, or a wall, can keep it off its post for good. Once it has stood
+    // within its own width of the post for a second, near enough is good enough, and it stops
+    // walking on the spot.
+    const close = Math.max(14, u.radius + 2);
+    if (d < close) u.stuck += dt; else u.stuck = 0;
+    if (d > (u.atPost ? close : 3) && !(d < close && u.stuck > 1)) {
       u.atPost = false;
       moveToward(game, u, u.post.x, u.post.y, speed, dt, null, d);
     } else {
@@ -510,18 +586,44 @@ function rejoin(u) {
   u.pi = Math.max(0, i - 1);
 }
 
+// The point a unit aims at, a distance d along its path, in its own lane. Into SX and SY.
+function carrot(u, d) {
+  u.pi = sample(u, d, u.pi);
+  let lane = u.lane;
+  if (u.job === 'post') {
+    const k = (u.plen - d) / 60; // drift to the middle near the end, so it arrives right on its post
+    if (k < 1) lane *= k > 0 ? k : 0;
+  }
+  SX -= SDY * lane;
+  SY += SDX * lane;
+}
+
+// True if a unit cannot stand at (x, y) because a building is there.
+function inBuilding(game, u, x, y) {
+  const list = buildingsAt(game.bgrid, x, y);
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
+    if (b.dead) continue;
+    const dx = x - b.x, dy = y - b.y, R = b.radius + u.radius;
+    if (dx * dx + dy * dy < R * R) return true;
+  }
+  return false;
+}
+
 // Walks along its path, keeping to its own place across the road.
 function followPath(game, u, dt, speed) {
   if (u.resume) { rejoin(u); u.resume = false; }
   const plen = u.plen;
-  const d = u.pd + LOOK < plen ? u.pd + LOOK : plen;
-  u.pi = sample(u, d, u.pi);
-  let lane = u.lane;
-  if (u.job === 'post') {
-    const k = (plen - d) / 60; // drift to the middle near the end, so it arrives right on its post
-    if (k < 1) lane *= k > 0 ? k : 0;
+  let d = u.pd + LOOK < plen ? u.pd + LOOK : plen;
+  carrot(u, d);
+  // A path can run through a building: the straight step from where a unit stands to the road
+  // can cross its own keep. It could never reach a point in there, so it aims past the building
+  // and walks round.
+  if (d < plen && inBuilding(game, u, SX, SY)) {
+    do { d = Math.min(plen, d + 8); carrot(u, d); } while (d < plen && inBuilding(game, u, SX, SY));
+    if (u.pd < d - LOOK) u.pd = d - LOOK;
   }
-  const cx = SX - SDY * lane, cy = SY + SDX * lane;
+  const cx = SX, cy = SY;
   const gx = cx - u.x, gy = cy - u.y;
   const gap = Math.sqrt(gx * gx + gy * gy);
   if (gap < LOOK + 10) u.pd = Math.min(plen, u.pd + speed * dt);

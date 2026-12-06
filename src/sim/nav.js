@@ -23,6 +23,9 @@
 
 const STEP = 24; // world units between the points of a road's line, more or less
 export const ROAD_HALF_WIDTH = 55;
+// A road point no more than this farther off than the nearest one is about as near. The middle
+// of a roundabout is about as near to all of its ring.
+const NEAR_TIE = 24;
 
 export const dist = (ax, ay, bx, by) => Math.hypot(bx - ax, by - ay);
 
@@ -150,6 +153,31 @@ export function prepareMap(map, { maxRoutes = 4, perTarget = 3 } = {}) {
     return best;
   }
 
+  // The closest point on each road that is about as near as the nearest (see NEAR_TIE). Most
+  // places get one. A way to or from such a place picks among them by road.
+  function nearestFew(x, y) {
+    const hits = [];
+    let min = Infinity;
+    for (const edge of edges) {
+      const hit = nearestOnPolyline(edge.points, x, y, edge.cum);
+      hits.push({ edge: edge.index, d: hit.d, x: hit.x, y: hit.y, dist: hit.dist });
+      if (hit.dist < min) min = hit.dist;
+    }
+    return hits.filter((h) => h.dist <= min + NEAR_TIE);
+  }
+
+  // How far it is by road from (x, y) to every junction, counting the step onto the road.
+  // starts are the road points it may step onto; `from` says how each junction was reached.
+  function costsFrom(x, y) {
+    const starts = nearestFew(x, y);
+    const seeds = [];
+    for (const s of starts) {
+      const se = edges[s.edge];
+      seeds.push({ node: se.a, cost: s.dist + s.d, edge: s.edge }, { node: se.b, cost: s.dist + se.length - s.d, edge: s.edge });
+    }
+    return { starts, ...dijkstra(seeds) };
+  }
+
   // Shortest ways over the junctions. seeds is a list of { node, cost, edge } to start from.
   // weight(edge) may make some roads count as longer. Gives back each junction's cost, and how it was reached.
   function dijkstra(seeds, weight) {
@@ -183,19 +211,32 @@ export function prepareMap(map, { maxRoutes = 4, perTarget = 3 } = {}) {
 
   // The way by road from one place to another: { points, length }. The line starts at `from` and
   // ends at `to`. With endOnRoad it stops at the road and does not step off to reach `to`.
+  // Where a place is about as near to several roads, it takes whichever makes the whole way
+  // shortest, steps on and off the road included.
   function path(from, to, { endOnRoad = false } = {}) {
-    const s = nearest(from.x, from.y), t = nearest(to.x, to.y);
-    const se = edges[s.edge], te = edges[t.edge];
-    let best = Infinity, road = null;
-    if (s.edge === t.edge) { best = Math.abs(s.d - t.d); road = slice(se, s.d, t.d); }
-    const { cost, from: back } = dijkstra([
-      { node: se.a, cost: s.d, edge: null },
-      { node: se.b, cost: se.length - s.d, edge: null },
-    ]);
-    for (const [end, tail] of [[te.a, t.d], [te.b, te.length - t.d]]) {
-      if (!cost.has(end) || cost.get(end) + tail >= best) continue;
-      best = cost.get(end) + tail;
+    const { starts, cost, from: back } = costsFrom(from.x, from.y);
+    const targets = nearestFew(to.x, to.y);
+    let best = Infinity, s = starts[0], t = targets[0], end = null;
+    for (const a of starts) for (const b of targets) {
+      if (a.edge !== b.edge) continue;
+      const c = a.dist + Math.abs(a.d - b.d) + b.dist;
+      if (c < best) { best = c; s = a; t = b; end = null; }
+    }
+    for (const b of targets) {
+      const te = edges[b.edge];
+      for (const [node, tail] of [[te.a, b.d], [te.b, te.length - b.d]]) {
+        if (!cost.has(node) || cost.get(node) + tail + b.dist >= best) continue;
+        best = cost.get(node) + tail + b.dist;
+        t = b;
+        end = node;
+      }
+    }
+    let road;
+    if (end === null) road = slice(edges[s.edge], s.d, t.d);
+    else {
       const steps = unwind(back, end);
+      s = starts.find((a) => a.edge === steps[0].edge);
+      const se = edges[s.edge], te = edges[t.edge];
       const first = steps[0].node;
       const parts = [slice(se, s.d, first === se.a ? 0 : se.length)];
       for (let i = 1; i < steps.length; i++) parts.push(walked(edges[steps[i].edge], steps[i - 1].node));
@@ -261,11 +302,31 @@ export function prepareMap(map, { maxRoutes = 4, perTarget = 3 } = {}) {
 
   // A way onto a route from where a unit stands: by road to the closest point of the route,
   // then along the rest of it. Gives { points, length }.
+  // Closest BY ROAD. The closest point as the crow flies can be a long walk by road, and the way
+  // there can even run through the route's own end and back out.
   function joinRoute(route, from) {
-    const hit = nearestOnPolyline(route.points, from.x, from.y, route.cum);
-    const rest = [{ x: hit.x, y: hit.y }];
-    for (let i = hit.i + 1; i < route.points.length; i++) rest.push(route.points[i]);
-    const lead = hit.dist > ROAD_HALF_WIDTH * 2 ? path(from, hit, { endOnRoad: true }).points : [{ x: from.x, y: from.y }];
+    let at = nearestOnPolyline(route.points, from.x, from.y, route.cum);
+    const near = at.dist <= ROAD_HALF_WIDTH * 2;
+    if (!near) {
+      const { starts, cost } = costsFrom(from.x, from.y);
+      let best = Infinity, along = 0, d = 0;
+      route.edges.forEach((ei, k) => {
+        const node = route.nodes[k], edge = edges[ei];
+        // Its junctions, reached by road...
+        if (cost.has(node) && cost.get(node) < best) { best = cost.get(node); along = d; }
+        // ...or the very road it stands by, if that is one of the route's.
+        for (const s of starts) {
+          if (s.edge === ei && s.dist < best) { best = s.dist; along = d + (edge.a === node ? s.d : edge.length - s.d); }
+        }
+        d += edge.length;
+      });
+      const last = route.nodes[route.nodes.length - 1];
+      if (cost.has(last) && cost.get(last) < best) along = d;
+      at = pointAlong(route.points, along, route.cum);
+    }
+    const rest = [{ x: at.x, y: at.y }];
+    for (let i = at.i + 1; i < route.points.length; i++) rest.push(route.points[i]);
+    const lead = near ? [{ x: from.x, y: from.y }] : path(from, at, { endOnRoad: true }).points;
     const points = join([lead, rest]);
     return { points, length: polylineLength(points) };
   }

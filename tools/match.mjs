@@ -253,11 +253,15 @@ if (isMain) {
   const factions = typeof a.factions === 'string' ? a.factions.split(',') : ['men'];
   for (const f of factions) if (!FACTION_ORDER.includes(f)) { console.error(`There is no faction called ${f}.`); process.exit(1); }
   const difficulty = typeof a.difficulty === 'string' ? a.difficulty.split(',') : 'normal';
+  // The step may be written as a fraction, the way this header writes it: --dt 1/60.
+  const [top, bottom = '1'] = typeof a.dt === 'string' ? a.dt.split('/') : ['1', '30'];
+  const dt = Number(top) / Number(bottom);
+  if (!(dt > 0)) { console.error(`A step of ${a.dt} seconds will not do. Try --dt 1/30.`); process.exit(1); }
   const result = playMatch({
     map: typeof a.map === 'string' ? a.map : 'desert',
     factions, difficulty,
     seed: a.seed !== undefined ? Number(a.seed) : 1,
-    dt: a.dt !== undefined ? Number(a.dt) : 1 / 30,
+    dt,
     maxMinutes: a.minutes !== undefined ? Number(a.minutes) : 40,
     styles: typeof a.styles === 'string' ? a.styles.split(',') : null,
     log: !!a.log,

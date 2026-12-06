@@ -104,6 +104,19 @@ test('a unit can join a route from where it stands', () => {
   assert.ok(far.points.length > 10);
 });
 
+test('a unit joins a route where it is nearest by road, never past the route\'s end and back', () => {
+  const nav = prepareMap(TINY);
+  const route = nav.routes[0][0]; // the Middle, up to k1
+  const side = nav.edges[3];      // the top half of the long way, from the side road to k1
+  assert.deepEqual([side.a, side.b], ['side', 'k1']);
+  const p = pointAlong(side.points, side.length * 0.6, side.cum);
+  const way = nav.joinRoute(route, { x: p.x, y: p.y });
+  const k1 = TINY.nodes.k1;
+  assert.ok(near(way.points.at(-1).x, k1.x) && near(way.points.at(-1).y, k1.y));
+  // The Middle is nearest as the crow flies part way down it, but by road it is nearest at k1.
+  assert.ok(way.length <= side.length * 0.4 + 2, `a way of ${way.length.toFixed(0)}, where k1 is ${(side.length * 0.4).toFixed(0)} up the road`);
+});
+
 test('points along a line, and the nearest point on it', () => {
   const line = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }];
   const p = pointAlong(line, 150);

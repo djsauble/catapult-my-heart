@@ -203,6 +203,21 @@ test('it is fair: no seat is closer to an outside zone than its opposite numbers
   }
 });
 
+test('it is fair: opposite numbers walk as far by road to the middle of every outside zone', () => {
+  // This is the way an order to a zone, or a bot sizing one up, goes: by road, then off it to the
+  // middle. The volcano's middle is the middle of a roundabout, about as near to all of the ring.
+  for (const id of MAP_ORDER) {
+    const map = MAPS[id], nav = navs[id];
+    const outside = map.zones.filter((z) => z.home === undefined || z.home === null);
+    for (const group of MATCHED[id]) {
+      const ways = group.map((i) => outside.map((z) => nav.path(nav.nodes.get(map.slots[i].node), z).length).sort((a, b) => a - b));
+      for (let g = 1; g < group.length; g++) {
+        ways[g].forEach((len, k) => assert.ok(within(len, ways[0][k], 0.03), `${id}: seat ${group[g]} walks ${len.toFixed(0)} to a zone where seat ${group[0]} walks ${ways[0][k].toFixed(0)}`));
+      }
+    }
+  }
+});
+
 // The edge of a feature, as points, and whether a point is inside it.
 const ellipse = (f, n = 96) => Array.from({ length: n }, (_, i) => {
   const a = (i / n) * Math.PI * 2;

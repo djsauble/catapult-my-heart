@@ -68,7 +68,8 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
   };
 
   const game = {
-    map, nav, rng, seed, options: opts, difficulty: DIFFICULTY[difficulty] ? difficulty : 'normal',
+    // difficulty is checked with Object.hasOwn, so 'constructor' and the like do not count as a level.
+    map, nav, rng, seed, options: opts, difficulty: Object.hasOwn(DIFFICULTY, difficulty) ? difficulty : 'normal',
     time: 0,
     phase: 'fight',
     round: 1,
@@ -100,6 +101,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       id: z.id, index, name: z.name || z.id, x: z.x, y: z.y, r: z.r,
       home, owner: home ?? z.owner ?? null,
       capture: { by: null, progress: 0 }, contested: false, spots: [],
+      lastTeam: -1,   // the team that stood in it alone at the last look, or -1
     };
     for (const s of z.spots || []) {
       const spot = { index: game.spots.length, zone: index, x: s.x, y: s.y, building: null };
@@ -111,7 +113,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
 
   // Players, each with a keep at its slot.
   seats.forEach((seat, i) => {
-    const f = FACTIONS[seat.faction];
+    const f = Object.hasOwn(FACTIONS, seat.faction ?? '') ? FACTIONS[seat.faction] : null;
     if (!f) throw new Error(`There is no faction called ${seat.faction}.`);
     const slot = map.slots[i];
     const kind = (seat.kind ?? slot.kind) === 'bot' ? 'bot' : 'human';
@@ -311,7 +313,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     if (!t) return;
     b.aim = Math.atan2(t.y - b.y, t.x - b.x);
     if (b.cooldown > 0) return;
-    b.cooldown = s.cd;
+    b.cooldown += s.cd; // keep the part of a step it went past, or every shot waits a little extra
     const sp = s.splash || 0;
     launch(game, {
       kind: s.projectile, from: b, owner: b.owner, team: b.team, x: b.x, y: b.y,
@@ -397,7 +399,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       const u = spawnUnit(game, p.id, key, a.x - dy * lane, a.y + dx * lane, { party: i, lane });
       sendAlong(game, u, points, { cum, goal: game.slotKeeps[route.target] || null, job: 'march' });
     } else {
-      const post = postAt(game, plan, plan.next++);
+      const post = postAt(game, plan, plan.next++, FACTIONS[p.faction].units[key].radius);
       const u = spawnUnit(game, p.id, key, gate.x + lane * 0.5, gate.y + (game.rng() * 2 - 1) * 12, { party: i, lane });
       holdAt(game, u, post.x, post.y);
     }
@@ -422,6 +424,10 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       });
       let teams = 0, team = -1;
       for (let t = 0; t < 31; t++) if (mask & (1 << t)) { teams++; team = t; }
+      // A team that was not here alone at the last look has stood here for less than a look, so
+      // this look counts for nothing. Else a capture would take 4.8 to 5 seconds, not 5.
+      const was = z.lastTeam;
+      z.lastTeam = teams === 1 ? team : -1;
       const ownerTeam = z.owner !== null ? game.players[z.owner].team : -1;
       z.contested = teams > 1;
       if (z.owner !== null && (mask & ~(1 << ownerTeam))) alert(game, z.owner, 'zone', z.x, z.y);
@@ -444,12 +450,12 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
         if (leader < 0 || zoneCount[i] > zoneCount[leader] || (zoneCount[i] === zoneCount[leader] && i === cap.by)) leader = i;
       }
       if (cap.by !== null && game.players[cap.by].team !== team) {
-        cap.progress -= gain; // someone else's progress drains first
+        if (was === team) cap.progress -= gain; // someone else's progress drains first
         if (cap.progress <= 0) { cap.progress = 0; cap.by = leader; }
         continue;
       }
       cap.by = leader;
-      cap.progress += gain;
+      if (was === team) cap.progress += gain;
       if (cap.progress >= 1 - 1e-9) {
         const from = z.owner;
         z.owner = leader;
@@ -496,6 +502,14 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
         p.home = host.id;
         emit(game, 'exiled', { player: p.id, host: host.owner });
       } else eliminate(p);
+    }
+    // Barracks that sent their troops at this keep pick the next one now. Waiting for the next
+    // troop would leave their route pointing at rubble, and a barracks with a full house never
+    // trains one.
+    for (const b of game.buildings) {
+      if (b.dead || b.kind !== 'barracks' || !b.assign || b.assign.mode !== 'route' || b.assign.target !== owner.id) continue;
+      const next = nearestEnemy(game.players[b.owner], b.x, b.y);
+      if (next) routeBarracks(b, next.id);
     }
     checkConquest();
   };
@@ -833,6 +847,17 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     const spot = game.spots[si];
     const b = makeBuilding(p, kind, spot.x, spot.y, { spot: si, zone: spot.zone, built: 0 });
     spot.building = b.id;
+    // Anyone holding a post where it went up takes a new one round it, clear of everyone else's.
+    const holding = (u) => !u.dead && u.job === 'post' && u.post;
+    const moved = game.units.filter((u) => holding(u) && Math.hypot(u.post.x - b.x, u.post.y - b.y) < b.radius + u.radius);
+    if (moved.length) {
+      const taken = game.units.filter((u) => holding(u) && !moved.includes(u)).map((u) => ({ x: u.post.x, y: u.post.y, r: u.radius }));
+      const plan = { x: b.x, y: b.y, next: 0, taken };
+      for (const u of moved) {
+        const post = postAt(game, plan, plan.next++, u.radius);
+        holdAt(game, u, post.x, post.y);
+      }
+    }
     if (kind === 'barracks') {
       b.door = doorOf(b);
       const foe = nearestEnemy(p, b.x, b.y);
@@ -884,8 +909,9 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     party.state = 'marching';
     party.plan = { kind: 'route', route };
     sortReserve(p, party);
+    // A muster already under way keeps its clock, so pressing again cannot hurry the gate.
+    if (party.muster <= 0) party.musterT = 0;
     party.muster = party.reserve.length;
-    party.musterT = 0;
     const goal = game.slotKeeps[route.target] || null;
     for (const u of members) {
       clearTarget(u);
@@ -903,7 +929,12 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     const list = all ? [0, 1, 2] : [cmd.party];
     const x = Math.min(map.width - 30, Math.max(30, cmd.x));
     const y = Math.min(map.height - 30, Math.max(30, cmd.y));
-    const plan = { kind: 'order', x, y, next: 0 };
+    // The ring of posts faces the way the party comes in from its gate, so mirrored seats get
+    // mirrored rings and neither side's posts lean nearer the enemy.
+    const home = homeKeep(p);
+    const from = home ? gateOf(home) : null;
+    const face = from && Math.hypot(x - from.x, y - from.y) > 1 ? Math.atan2(y - from.y, x - from.x) : 0;
+    const plan = { kind: 'order', x, y, next: 0, face };
     const members = [];
     let any = false;
     for (const i of list) {
@@ -916,8 +947,8 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       party.state = 'holding';
       party.plan = plan;
       sortReserve(p, party);
+      if (party.muster <= 0) party.musterT = 0; // as in march: no hurrying the gate
       party.muster = party.reserve.length;
-      party.musterT = 0;
       members.push(...here);
     }
     if (!any) return no('empty');
@@ -925,7 +956,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     members.sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y) || a.id - b.id);
     for (const u of members) {
       clearTarget(u);
-      const post = postAt(game, plan, plan.next++);
+      const post = postAt(game, plan, plan.next++, u.radius);
       holdAt(game, u, post.x, post.y);
     }
     emit(game, 'order', { player: p.id, party: all ? null : cmd.party, x, y });

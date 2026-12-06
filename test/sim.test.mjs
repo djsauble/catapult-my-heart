@@ -231,12 +231,15 @@ test('config has six complete factions', () => {
     assert.equal(f.buildings.special.unlock, 'u_building');
   }
   // Leanings are applied to the common units, and only to them.
-  assert.equal(FACTIONS.elves.units.conscript.hp, 90);
+  assert.equal(FACTIONS.elves.units.conscript.hp, 95);
   assert.equal(FACTIONS.elves.units.conscript.speed, 67);
-  assert.equal(FACTIONS.dwarves.units.ram.hp, 437);
-  assert.equal(FACTIONS.orcs.units.conscript.dmg, 11);
-  assert.equal(FACTIONS.orcs.units.archer.dmg, 8.4);
-  assert.equal(FACTIONS.men.units.catapult.dmg, 40);
+  assert.equal(FACTIONS.dwarves.units.ram.hp, 475);
+  assert.equal(FACTIONS.orcs.units.conscript.dmg, 10.5);
+  assert.equal(FACTIONS.orcs.units.archer.dmg, 12);
+  assert.equal(FACTIONS.orcs.units.catapult.dmg, 17.8);
+  assert.equal(FACTIONS.elves.units.conscript.dmg, 10.5);
+  assert.equal(FACTIONS.woodland.units.conscript.dmg, 10.5);
+  assert.equal(FACTIONS.men.units.catapult.dmg, 20);
   assert.equal(FACTIONS.elves.units.bladedancer.hp, 120);
   assert.equal(FACTIONS.orcs.units.goblin.buyable, false);
   for (const id of UPGRADE_ORDER) assert.ok(UPGRADES[id], id);
@@ -273,7 +276,7 @@ test('a new game is laid out from the map', () => {
   const g = make({ factions: ['elves', 'woodland'] });
   assert.equal(g.phase, 'fight');
   assert.equal(g.round, 1);
-  assert.equal(g.rounds, 10);
+  assert.equal(g.rounds, 12);
   assert.equal(g.roundTimeLeft, 120);
   assert.equal(g.time, 0);
   assert.equal(g.winner, null);
@@ -282,7 +285,7 @@ test('a new game is laid out from the map', () => {
   for (const p of g.players) {
     assert.equal(p.color, p.id);
     assert.equal(p.gold, 200);
-    assert.equal(p.popCap, 30);
+    assert.equal(p.popCap, 50);
     assert.equal(p.pop, 0);
     assert.ok(p.alive && !p.exiled);
     assert.equal(p.home, p.keep);
@@ -317,7 +320,7 @@ test('money comes in over time, and faster with mines', () => {
   const g = make({ factions: ['elves', 'woodland'] });
   run(g, 10);
   assert.ok(near(g.players[0].gold, 240, 1e-6), String(g.players[0].gold));
-  assert.ok(near(g.players[1].gold, 240, 1e-6));
+  assert.ok(near(g.players[1].gold, 200 + 40 * DIFFICULTY.normal.income, 1e-6), 'a normal bot earns its share');
   assert.equal(g.players[0].income, 4);
   assert.ok(g.command(0, { type: 'build', kind: 'mine', spot: 0 }).ok);
   assert.ok(near(g.players[0].gold, 120, 1e-6));
@@ -330,8 +333,8 @@ test('money comes in over time, and faster with mines', () => {
   assert.ok(near(g.players[0].gold - before, 60, 1e-6));
   assert.ok(near(g.players[0].stats.earned, g.players[0].gold - 200 + 120, 1e-6));
   assert.equal(g.players[0].stats.spent, 120);
-  // Bots earn by their level.
-  for (const [level, rate] of [['easy', 3], ['normal', 4], ['hard', 4.8]]) {
+  // Bots earn by their level. Hard keeps up with a person who earns 4, to within half a coin.
+  for (const [level, rate] of [['easy', 2.6], ['normal', 2.2], ['hard', 3.5]]) {
     const b = make({ factions: ['elves', 'woodland'], difficulty: level });
     run(b, 1);
     assert.ok(near(b.players[1].income, rate, 1e-9), level);
@@ -349,19 +352,19 @@ test('knocking a building down pays a bounty', () => {
   damage(g, tower, 1e6, { from: null, owner: 0, team: 0, kind: 'blast', via: 'blast', x: 0, y: 0 });
   const events = g.takeEvents();
   assert.ok(tower.dead);
-  assert.ok(near(g.players[0].gold - gold, 60));
-  assert.deepEqual(ofType(events, 'bounty')[0], { type: 'bounty', player: 0, amount: 60, x: tower.x, y: tower.y });
+  assert.ok(near(g.players[0].gold - gold, 75));
+  assert.deepEqual(ofType(events, 'bounty')[0], { type: 'bounty', player: 0, amount: 75, x: tower.x, y: tower.y });
   assert.deepEqual(ofType(events, 'razed')[0], { type: 'razed', building: tower.id, owner: 1, kind: 'tower', x: tower.x, y: tower.y, by: 0 });
   assert.equal(g.players[0].stats.razed, 1);
   assert.equal(g.spots[4].building, null);
   run(g, 0.1);
   assert.equal(g.buildingById(tower.id), null);
-  // Sticky Fingers pays half again as much. A keep pays 300.
+  // Sticky Fingers pays half again as much. A keep pays 1500.
   g.applyUpgrade(0, 'b_loot');
   const k = keepOf(g, 1);
   const before = g.players[0].gold;
   damage(g, k, 1e6, { from: null, owner: 0, team: 0, kind: 'blast', via: 'blast', x: 0, y: 0 });
-  assert.ok(near(g.players[0].gold - before, 450));
+  assert.ok(near(g.players[0].gold - before, 2250));
 });
 
 // ------------------------------------------------------------------------------------------------
@@ -384,10 +387,10 @@ test('you build on empty spots in zones you own, and each one costs more', () =>
     costs.push(g.costOf(0, 'tower'));
     assert.ok(g.command(0, { type: 'build', kind: 'tower', spot }).ok);
   }
-  assert.deepEqual(costs, [120, 140, 160]);
+  assert.deepEqual(costs, [150, 170, 190]);
   assert.equal(g.costOf(0, 'barracks'), 100);
   assert.equal(g.costOf(0, 'mine'), 120);
-  assert.equal(g.costOf(1, 'tower'), 120, 'each player counts their own');
+  assert.equal(g.costOf(1, 'tower'), 150, 'each player counts their own');
   assert.deepEqual(g.command(0, { type: 'build', kind: 'tower', spot: 0 }), { ok: false, reason: 'spot' }, 'taken');
   assert.ok(!g.canBuild(0, 0));
   g.unlock(0, 'special');
@@ -406,7 +409,7 @@ test('a building takes 4 seconds to go up, from 30% health, and works only when 
   g.command(0, { type: 'build', kind: 'tower', spot: 0 });
   const tower = g.buildings.find((b) => b.kind === 'tower');
   assert.equal(tower.built, 0);
-  assert.equal(tower.hp, 450 * 0.3);
+  assert.equal(tower.hp, 1000 * 0.3);
   assert.equal(tower.spot, 0);
   assert.equal(tower.zone, 0);
   assert.equal(g.spots[0].building, tower.id);
@@ -415,16 +418,16 @@ test('a building takes 4 seconds to go up, from 30% health, and works only when 
   foe.fights = false;
   const early = run(g, 2);
   assert.ok(near(tower.built, 0.5, 0.01));
-  assert.ok(near(tower.hp, 450 * 0.65, 3));
+  assert.ok(near(tower.hp, 1000 * 0.65, 7));
   assert.equal(ofType(early, 'attack').filter((e) => e.building === tower.id).length, 0);
   const later = run(g, 2.1);
   assert.equal(tower.built, 1);
-  assert.ok(near(tower.hp, 450, 1e-6));
+  assert.ok(near(tower.hp, 1000, 1e-6));
   assert.deepEqual(ofType(later, 'built').map((e) => [e.building, e.owner, e.kind]), [[tower.id, 0, 'tower']]);
   assert.equal(g.players[0].stats.built, 1);
   const shots = run(g, 3);
   assert.ok(ofType(shots, 'attack').some((e) => e.building === tower.id && e.kind === 'arrow'));
-  assert.ok(ofType(shots, 'hit').some((e) => e.target === foe.id && near(e.dmg, 14)));
+  assert.ok(ofType(shots, 'hit').some((e) => e.target === foe.id && near(e.dmg, 18)));
   // Building stands still in the intermission.
   g.command(0, { type: 'build', kind: 'mine', spot: 1 });
   const mine = g.buildings.find((b) => b.kind === 'mine');
@@ -448,21 +451,27 @@ test('recruiting has limits: unlocks, money, room in the reserve, and the pop ca
   for (let i = 0; i < 12; i++) assert.ok(g.command(0, { type: 'recruit', unit: 'conscript', party: 0 }).ok);
   assert.deepEqual(g.command(0, { type: 'recruit', unit: 'conscript', party: 0 }), { ok: false, reason: 'full' });
   assert.equal(g.players[0].pop, 12);
-  for (let i = 0; i < 12; i++) assert.ok(g.command(0, { type: 'recruit', unit: 'archer', party: 1 }).ok);
-  for (let i = 0; i < 6; i++) assert.ok(g.command(0, { type: 'recruit', unit: 'archer', party: 2 }).ok);
-  assert.equal(g.players[0].pop, 30);
+  // Riders are pop 2, so two more reserves of them fill the cap of 50.
+  g.unlock(0, 'cavalry');
+  for (let i = 0; i < 12; i++) assert.ok(g.command(0, { type: 'recruit', unit: 'cavalry', party: 1 }).ok);
+  for (let i = 0; i < 7; i++) assert.ok(g.command(0, { type: 'recruit', unit: 'cavalry', party: 2 }).ok);
+  assert.equal(g.players[0].pop, 50);
   assert.deepEqual(g.command(0, { type: 'recruit', unit: 'archer', party: 2 }), { ok: false, reason: 'pop' });
   assert.deepEqual(g.canBuy(0, 'archer'), { ok: false, reason: 'pop' });
-  assert.deepEqual(g.players[0].parties.map((p) => p.reserve.length), [12, 12, 6]);
-  assert.equal(g.players[0].stats.trained, 30);
-  assert.equal(g.players[0].stats.spent, 12 * 25 + 18 * 35);
-  // Big units take more room.
+  assert.deepEqual(g.players[0].parties.map((p) => p.reserve.length), [12, 12, 7]);
+  assert.equal(g.players[0].stats.trained, 31);
+  assert.equal(g.players[0].stats.spent, 12 * 25 + 19 * 60);
+  // Big units take more room: with 48 of 50 taken, a catapult (3) does not fit, and a conscript does.
   const h = make({ factions: ['elves', 'elves'] });
   h.grant(0, 5000);
   h.unlock(0, 'catapult');
-  for (let i = 0; i < 10; i++) assert.ok(h.command(0, { type: 'recruit', unit: 'catapult', party: i % 3 }).ok);
-  assert.equal(h.players[0].pop, 30);
-  assert.deepEqual(h.command(0, { type: 'recruit', unit: 'conscript', party: 0 }), { ok: false, reason: 'pop' });
+  for (let i = 0; i < 16; i++) assert.ok(h.command(0, { type: 'recruit', unit: 'catapult', party: i % 3 }).ok);
+  assert.equal(h.players[0].pop, 48);
+  assert.deepEqual(h.command(0, { type: 'recruit', unit: 'catapult', party: 0 }), { ok: false, reason: 'pop' });
+  assert.ok(h.command(0, { type: 'recruit', unit: 'conscript', party: 0 }).ok);
+  assert.ok(h.command(0, { type: 'recruit', unit: 'conscript', party: 1 }).ok);
+  assert.equal(h.players[0].pop, 50);
+  assert.deepEqual(h.command(0, { type: 'recruit', unit: 'conscript', party: 2 }), { ok: false, reason: 'pop' });
   const poor = make({ factions: ['elves', 'elves'] });
   poor.players[0].gold = 20;
   assert.deepEqual(poor.command(0, { type: 'recruit', unit: 'conscript', party: 0 }), { ok: false, reason: 'gold' });
@@ -790,7 +799,7 @@ test('fights: more beats fewer, and melee closes in while shooters stop at range
   const shots = ofType(events, 'attack').filter((e) => e.unit === archer.id);
   assert.equal(shots[0].kind, 'arrow');
   assert.ok(shots.length >= 4);
-  assert.ok(ofType(events, 'hit').some((e) => e.target === dummy.id && near(e.dmg, 9) && e.kind === 'arrow' && !e.building));
+  assert.ok(ofType(events, 'hit').some((e) => e.target === dummy.id && near(e.dmg, FACTIONS.men.units.archer.dmg) && e.kind === 'arrow' && !e.building));
   // A conscript walks up to hit.
   const m = make();
   const grunt = spawnUnit(m, 0, 'conscript', 700, 1000);
@@ -915,7 +924,7 @@ test('keeps and towers shoot at enemies who come near', () => {
   const events = run(g, 3);
   const keep = keepOf(g, 0);
   assert.ok(ofType(events, 'attack').some((e) => e.building === keep.id));
-  assert.ok(ofType(events, 'hit').some((e) => e.target === u.id && near(e.dmg, 16)));
+  assert.ok(ofType(events, 'hit').some((e) => e.target === u.id && near(e.dmg, 20)));
   assert.equal(keep.target, u.id);
   assert.ok(keep.aim < 0 && keep.aim > -Math.PI, 'it aims up at the unit');
 });
@@ -937,7 +946,26 @@ test('a ram hits only buildings, and shrugs off arrows', () => {
   const onTower = ofType(events, 'hit').filter((e) => e.target === tower.id);
   assert.ok(onTower.length >= 3 && onTower.every((e) => near(e.dmg, 55)), 'full harm to buildings');
   const onRam = ofType(events, 'hit').filter((e) => e.target === ram.id);
-  assert.ok(onRam.length >= 5 && onRam.every((e) => near(e.dmg, 14 * 0.4) || near(e.dmg, 16 * 0.4)), 'arrows (from the tower and the keep) do 40%');
+  assert.ok(onRam.length >= 5 && onRam.every((e) => near(e.dmg, 18 * 0.4) || near(e.dmg, 20 * 0.4)), 'arrows (from the tower and the keep) do 40%');
+});
+
+test('a keep shoots back at a catapult that hurts it from beyond its reach, and only at that one', () => {
+  const g = make();
+  g.unlock(0, 'catapult');
+  const keep = keepOf(g, 1);
+  const at = { x: keep.x, y: keep.y + keep.radius + 330 };   // in the catapult's reach, far out of the keep's
+  const cat = spawnUnit(g, 0, 'catapult', at.x, at.y, { post: at });
+  const idle = tanky(spawnUnit(g, 0, 'conscript', at.x + 60, at.y, { post: { x: at.x + 60, y: at.y } }));
+  idle.fights = false;
+  assert.ok(Math.hypot(cat.x - keep.x, cat.y - keep.y) - cat.radius > RULES.keep.range, 'out of the keep\'s reach');
+  const events = run(g, 20);
+  const onKeep = ofType(events, 'hit').filter((e) => e.target === keep.id);
+  const onCat = ofType(events, 'hit').filter((e) => e.target === cat.id);
+  assert.ok(onKeep.length >= 1, 'the catapult hit the keep');
+  assert.ok(onCat.length >= 1 && onCat.every((e) => near(e.dmg, 20)), 'the keep shot back');
+  assert.ok(cat.dead, 'and the catapult went home for a snack');
+  assert.ok(keep.hp > keep.maxHp * 0.9, 'long before the keep was in trouble');
+  assert.equal(ofType(events, 'hit').filter((e) => e.target === idle.id).length, 0, 'a unit that never hurt it is left alone');
 });
 
 test('a catapult goes for buildings, cannot hit what is close, and splashes', () => {
@@ -955,7 +983,7 @@ test('a catapult goes for buildings, cannot hit what is close, and splashes', ()
   const onTower = ofType(events, 'hit').filter((e) => e.target === tower.id);
   assert.ok(onTower.length >= 2);
   assert.ok(onTower.some((e) => near(e.dmg, 80, 0.5)), 'double harm to buildings, full in the middle');
-  assert.ok(ofType(events, 'boom').some((e) => e.kind === 'rock' && e.r === 60));
+  assert.ok(ofType(events, 'boom').some((e) => e.kind === 'rock' && e.r === 50));
   // Splash: one shot hurts two units standing together.
   const h = make();
   h.unlock(0, 'catapult');
@@ -1012,9 +1040,9 @@ test('status effects do what they say', () => {
   };
   const base = swings({}).length;
   assert.ok(near(base, 10, 1), `plain ${base}`);
-  assert.ok(near(swings({ haste: 1 }).length / base, 1.4, 0.15));
-  assert.ok(near(swings({ cheer: 1 }).length / base, 1.25, 0.15));
-  assert.ok(swings({ weak: 1 }).every((e) => near(e.dmg, 9 * 0.65)));
+  assert.ok(near(swings({ haste: 1 }).length / base, RULES.status.hasteAttack, 0.15));
+  assert.ok(near(swings({ cheer: 1 }).length / base, RULES.status.cheerAttack, 0.15));
+  assert.ok(swings({ weak: 1 }).every((e) => near(e.dmg, FACTIONS.men.units.archer.dmg * RULES.status.weak)));
   // rooted shooters still shoot
   assert.ok(near(swings({ root: 1 }).length, base, 1));
   // burn: 6 a second, credited to whoever lit it
@@ -1279,8 +1307,8 @@ test('boost cards really boost', () => {
   // Thicker Stuff: the ones out now, and the new ones
   const before = a.maxHp;
   g.applyUpgrade(0, 'b_armor');
-  assert.ok(near(a.maxHp, before * 1.15));
-  assert.ok(near(spawnUnit(g, 0, 'conscript', 300, 1500).maxHp, FACTIONS.elves.units.conscript.hp * 1.15));
+  assert.ok(near(a.maxHp, before * 1.1));
+  assert.ok(near(spawnUnit(g, 0, 'conscript', 300, 1500).maxHp, FACTIONS.elves.units.conscript.hp * 1.1));
   // Faster Boots
   g.applyUpgrade(0, 'b_boots');
   const w = spawnUnit(g, 0, 'conscript', 1100, 1400, { post: { x: 1100, y: 1170 } });
@@ -1294,11 +1322,11 @@ test('boost cards really boost', () => {
   assert.ok(near(g.players[0].income, 4 * 1.25 + 2 * 1.3, 1e-9));
   // Bigger Parties, Quick Thinking, Bulk Discount
   g.applyUpgrade(0, 'b_muster');
-  assert.equal(g.players[0].popCap, 40);
+  assert.equal(g.players[0].popCap, 55);
   g.applyUpgrade(0, 'b_quick');
   assert.ok(near(g.players[0].action.max, FACTIONS.elves.action.cooldown * 0.75));
   g.applyUpgrade(0, 'b_bulk');
-  assert.equal(g.costOf(0, 'archer'), Math.round(35 * 0.9));
+  assert.equal(g.costOf(0, 'archer'), Math.round(30 * 0.9));
   // Better Bricks: more health, all mended
   const keep = keepOf(g, 0);
   damage(g, keep, 500, { from: null, owner: 1, team: 1, kind: 'blast', via: 'blast' });
@@ -1312,7 +1340,7 @@ test('boost cards really boost', () => {
   tanky(far);
   const shots = ofType(run(g, 3), 'hit').filter((e) => e.target === far.id);
   assert.ok(shots.length >= 2, 'reaches farther than 250');
-  assert.ok(shots.every((e) => near(e.dmg, 16 * 1.2)));
+  assert.ok(shots.every((e) => near(e.dmg, 20 * 1.2)));
   // Double Bunks
   const h = make({ factions: ['elves', 'elves'] });
   h.grant(0, 500);
@@ -1364,7 +1392,7 @@ test('a party at the end of its route lays siege to the keep there, and the last
   const took = until(g, () => g.phase === 'over', 150, 1 / 60, events);
   events.push(...g.takeEvents());
   assert.ok(took < 150, 'the keep fell');
-  assert.ok(ofType(events, 'hit').some((e) => e.target === keep.id && near(e.dmg, 55)));
+  assert.ok(ofType(events, 'hit').some((e) => e.target === keep.id && near(e.dmg, 55 * RULES.keep.vsSiege)), 'a keep\'s thick walls take half a ram\'s blow');
   assert.deepEqual(ofType(events, 'razed').find((e) => e.kind === 'keep'), { type: 'razed', building: keep.id, owner: 1, kind: 'keep', x: 700, y: 160, by: 0 });
   assert.deepEqual(ofType(events, 'eliminated'), [{ type: 'eliminated', player: 1 }]);
   assert.deepEqual(ofType(events, 'over'), [{ type: 'over', winner: 0, kind: 'conquest' }]);
@@ -1408,7 +1436,7 @@ test('a keep falls with an ally standing: exile, a couch, and less money', () =>
   assert.equal(g.zones[0].owner, null);
   assert.equal(unitsOf(g, 0).length, 1, 'it keeps its units');
   assert.equal(g.phase, 'fight');
-  assert.deepEqual(ofType(events, 'bounty'), [{ type: 'bounty', player: 1, amount: 300, x: 350, y: 1650 }], 'one bounty, for the keep');
+  assert.deepEqual(ofType(events, 'bounty'), [{ type: 'bounty', player: 1, amount: RULES.keepBounty, x: 350, y: 1650 }], 'one bounty, for the keep');
   run(g, 1);
   assert.ok(near(p.income, 4 * 0.6 + 2, 1e-9));
   // Its parties come out of the friend's gate.
@@ -1654,6 +1682,9 @@ test('the same scene plays out alike at 1/60 and at 1/30', () => {
       g.command(0, { type: 'recruit', unit: i % 3 ? 'conscript' : 'archer', party: 0 });
       g.command(1, { type: 'recruit', unit: 'conscript', party: 0 });
     }
+    // One more Militia on one side, so the fight has a clear winner to compare. Eight against eight
+    // became a coin toss when archers got better (harm 9 to 12, cost 35 to 30).
+    g.command(1, { type: 'recruit', unit: 'conscript', party: 0 });
     g.command(0, { type: 'march', party: 0, route: 'r0_0' });
     g.command(1, { type: 'march', party: 0, route: 'r1_0' });
     let met = null;
@@ -1737,4 +1768,142 @@ test('every real map starts, and plays a while without trouble', async (t) => {
     playRandomly(g, makeRng(id.length), 90, 1 / 30, invariants, { rate: 2 });
     invariants(g);
   }
+});
+
+// ------------------------------------------------------------------------------------------------
+// Bot levels: pay, keeping up, keeps, and the couch
+// ------------------------------------------------------------------------------------------------
+
+test('a bot earns its share, keeps up with a person who gets rich, and ignores other bots', () => {
+  const N = DIFFICULTY.normal;
+  const g = make({ factions: ['men', 'men'] });   // seat 0 a person, seat 1 a normal bot
+  run(g, 0.1);
+  assert.ok(near(g.players[1].income, 4 * N.income), 'against a person earning 4, its share');
+  // The person digs four mines: the bot keeps up to what the person digs less keepUp, but never past
+  // keepUpMax times its own dig.
+  g.grant(0, 5000);
+  for (const s of [0, 1, 2, 3]) assert.ok(g.command(0, { type: 'build', kind: 'mine', spot: s }).ok);
+  run(g, 4.2);
+  assert.ok(near(g.players[0].income, 12));
+  assert.ok(near(g.players[1].income, Math.min(4 * N.keepUpMax, 12 - N.keepUp)), String(g.players[1].income));
+  // A barracks counts as what its troops would cost.
+  const b = make({ factions: ['men', 'men'], difficulty: 'hard' });
+  b.grant(0, 5000);
+  assert.ok(b.command(0, { type: 'build', kind: 'barracks', spot: 0 }).ok);
+  run(b, 4.2);
+  const H = DIFFICULTY.hard;
+  const troops = FACTIONS.men.units.conscript.cost * b.players[0].mods.trainSpeed / RULES.barracks.every;
+  assert.ok(near(b.players[1].income, Math.max(4 * H.income, Math.min(4 * H.keepUpMax, 4 + troops - H.keepUp))));
+  // Bots against bots: just their share.
+  const bb = make({ factions: ['men', 'men'], kinds: ['bot', 'bot'] });
+  bb.grant(0, 5000);
+  for (const s of [0, 1, 2, 3]) bb.command(0, { type: 'build', kind: 'mine', spot: s });
+  run(bb, 4.2);
+  assert.ok(near(bb.players[1].income, 4 * (N.bots && N.bots.income !== undefined ? N.bots.income : N.income)),
+    'a rich bot does not make another bot keep up: it earns what its level earns against bots');
+});
+
+test('a person who keeps a big army waiting at home finds the bot digging at full speed', () => {
+  const N = DIFFICULTY.normal;
+  const g = make({ factions: ['men', 'men'] });
+  g.grant(0, 2000);
+  for (let i = 0; i < 12; i++) g.command(0, { type: 'recruit', unit: 'conscript', party: 1 });
+  run(g, 0.1);
+  assert.ok(near(g.players[1].income, 4 * N.income), '300 waiting is not a hoard');
+  for (let i = 0; i < 12; i++) g.command(0, { type: 'recruit', unit: 'conscript', party: 2 });
+  run(g, 0.1);
+  assert.ok(g.players[0].hoard > 400 && g.players[1].army === 0);
+  assert.ok(near(g.players[1].income, 4 * N.keepUpMax), '600 waiting is');
+});
+
+test('a crowd standing on an order near its own keep counts as waiting at home; one on the march does not', () => {
+  const N = DIFFICULTY.normal;
+  const g = make({ factions: ['men', 'men'] });
+  g.grant(0, 2000);
+  for (let i = 0; i < 24; i++) g.command(0, { type: 'recruit', unit: 'conscript', party: i < 12 ? 1 : 2 });
+  const home = keepOf(g, 0);
+  for (const party of [1, 2]) assert.ok(g.command(0, { type: 'order', party, x: home.x, y: home.y - 300 }).ok);
+  run(g, 12);
+  assert.equal(g.players[0].parties[1].reserve.length, 0, 'they are all out of the gate');
+  assert.ok(g.players[0].hoard > 400, `parked by the gate: ${g.players[0].hoard}`);
+  assert.ok(near(g.players[1].income, 4 * N.keepUpMax), 'the bot digs at full speed');
+  const route = g.routesFor(0)[0];
+  for (const party of [1, 2]) assert.ok(g.command(0, { type: 'march', party, route: route.id }).ok);
+  run(g, 0.5);
+  assert.equal(g.players[0].hoard, 0, 'on the march, nobody is waiting');
+  assert.ok(near(g.players[1].income, 4 * N.income));
+});
+
+test('an easy bot has a smaller keep that shoots softer, and a keep takes half from siege', () => {
+  const E = DIFFICULTY.easy;
+  const g = make({ factions: ['men', 'men'], difficulty: 'easy' });
+  const person = keepOf(g, 0), bot = keepOf(g, 1);
+  assert.equal(person.maxHp, RULES.keep.hp);
+  assert.ok(near(bot.maxHp, RULES.keep.hp * E.keepHp) && near(bot.hp, bot.maxHp));
+  const u = tanky(spawnUnit(g, 0, 'conscript', 700, 330, { post: { x: 700, y: 330 } }));
+  const hits = ofType(run(g, 3), 'hit').filter((e) => e.target === u.id);
+  assert.ok(hits.length > 0 && hits.every((e) => near(e.dmg, RULES.keep.dmg * E.keepDmg)), 'the easy keep shoots softer');
+  // Thick walls: a ram does half its harm to a keep, and all of it to anything else.
+  const h = make({ factions: ['men', 'men'], kinds: ['human', 'human'] });
+  h.unlock(0, 'ram');
+  const ram = tanky(spawnUnit(h, 0, 'ram', 700, 330, { post: { x: 700, y: 330 } }));
+  const ev = ofType(run(h, 6), 'hit').filter((e) => e.target === keepOf(h, 1).id);
+  assert.ok(ram && ev.length > 0 && ev.every((e) => near(e.dmg, FACTIONS.men.units.ram.dmg * RULES.keep.vsSiege)));
+});
+
+test('a tower shoots back at a far shooter hurting it, but not at a catapult doing its job', () => {
+  const g = make({ factions: ['elves', 'men'], kinds: ['human', 'human'] });
+  g.grant(1, 1000);
+  assert.ok(g.command(1, { type: 'build', kind: 'tower', spot: g.zones[1].spots[0] }).ok);
+  run(g, 4.5);
+  const tower = g.buildings.find((b) => b.kind === 'tower');
+  g.unlock(0, 'all');
+  // A Longshot with Keen Eyes outranges the tower: it stands 300 from the tower's edge.
+  const far = { x: tower.x, y: tower.y + tower.radius + 300 };
+  const ls = tanky(spawnUnit(g, 0, 'longshot', far.x, far.y, { post: far }));
+  const ev = run(g, 8);
+  assert.ok(ofType(ev, 'hit').some((e) => e.target === tower.id), 'the Longshot hurts the tower');
+  assert.ok(ofType(ev, 'hit').some((e) => e.target === ls.id), 'and the tower shoots back');
+  // A catapult just as far is left alone.
+  ls.dead = true; ls.hp = 0;
+  const cat = tanky(spawnUnit(g, 0, 'catapult', far.x + 20, far.y, { post: { x: far.x + 20, y: far.y } }));
+  run(g, 1);
+  const ev2 = run(g, 10);
+  assert.ok(ofType(ev2, 'hit').some((e) => e.target === tower.id), 'the catapult hurts the tower');
+  assert.ok(!ofType(ev2, 'hit').some((e) => e.target === cat.id), 'and is not shot');
+});
+
+test('the couch: on a team map with two people on a side, levels earn and play their couch way', () => {
+  const g = make({ map: FOUR, factions: ['men'], kinds: ['human', 'bot', 'human', 'bot'] });
+  assert.ok([0, 1, 2, 3].every((id) => g.onCouch(id)));
+  // A level that earns differently on the couch (none does now, but the rules allow it).
+  const level = DIFFICULTY.normal;
+  const had = level.couch;
+  level.couch = { income: 0.45 };   // above what keeping up gives (4 less 2.5), below its usual share
+  try {
+    run(g, 0.1);
+    assert.ok(near(g.players[1].income, 4 * 0.45));
+  } finally {
+    if (had === undefined) delete level.couch; else level.couch = had;
+  }
+  const solo = make({ factions: ['men', 'men'] });
+  assert.ok(!solo.onCouch(1), 'one against one is not the couch');
+  const bots = make({ map: FOUR, factions: ['men'], kinds: ['bot'] });
+  assert.ok(!bots.onCouch(1), 'nor is a game of bots');
+  // One person with a bot friend is not the couch either: a child alone meets the usual easy.
+  const lone = make({ map: FOUR, factions: ['men'], kinds: ['human', 'bot', 'bot', 'bot'] });
+  assert.ok([0, 1, 2, 3].every((id) => !lone.onCouch(id)), 'one person with bot friends is not the couch');
+  run(lone, 0.1);
+  assert.ok(near(lone.players[1].income, 4 * DIFFICULTY.normal.income));
+});
+
+test('Frenzy hastes friends\' units too', () => {
+  const g = make({ map: FOUR, factions: ['orcs', 'men', 'men', 'men'], kinds: ['human', 'bot', 'human', 'bot'] });
+  const mine = spawnUnit(g, 0, 'conscript', 350, 1400, { post: { x: 350, y: 1400 } });
+  const friend = spawnUnit(g, 2, 'conscript', 1050, 1400, { post: { x: 1050, y: 1400 } });
+  const foe = spawnUnit(g, 1, 'conscript', 350, 400, { post: { x: 350, y: 400 } });
+  g.players[0].action.cooldown = 0;
+  assert.ok(g.command(0, { type: 'action', x: 350, y: 1400 }).ok);
+  assert.ok(mine.status.haste > 0 && friend.status.haste > 0);
+  assert.equal(foe.status.haste, 0);
 });

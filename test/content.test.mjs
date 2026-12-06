@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame, spawnUnit, damage, kill, raze, addStatus } from '../src/sim/game.js';
-import { RULES, FACTIONS, FACTION_ORDER, BUILD_KINDS } from '../src/sim/config.js';
+import { RULES, FACTIONS, FACTION_ORDER, BUILD_KINDS, DIFFICULTY } from '../src/sim/config.js';
 import { makeRng } from '../src/sim/rng.js';
 import { TINY } from './helpers/tinymap.mjs';
 
@@ -116,7 +116,7 @@ test('Keen Eyes: elf archers, Longshots, and towers shoot farther, but not the k
   const far = dummy(g, 1, 'conscript', 900, 1560 - 260 - 12);
   const byKeep = dummy(g, 1, 'conscript', 700 - 260 - 12, 1640);
   const events = run(g, 3);
-  assert.ok(hitsOn(events, far).some((e) => near(e.dmg, 14)), 'the tower reaches 260');
+  assert.ok(hitsOn(events, far).some((e) => near(e.dmg, 18)), 'the tower reaches 260');
   assert.equal(hitsOn(events, byKeep).length, 0, 'the keep does not');
   assert.equal(tower.target, far.id);
   // Keener Eyes: 35%.
@@ -138,13 +138,16 @@ test('Deep Veins: dwarf mines dig more, and stack with Shinier Mines', () => {
   g.applyUpgrade(0, 'b_mines');
   run(g, 0.1);
   assert.ok(near(g.players[0].income, 4 + 2 * (1 + st.strongMine + 0.3)));
-  assert.ok(near(g.players[1].income, 4), 'elves have no veins');
+  // The elves are a normal bot, facing a person who digs a lot: it keeps up, as far as it can.
+  const N = DIFFICULTY.normal;
+  assert.ok(near(g.players[1].income, Math.max(4 * N.income, Math.min(4 * N.keepUpMax, g.players[0].income - N.keepUp))),
+    'elves have no veins (a normal bot keeps up with a richer person)');
 });
 
 test('Drill Sergeant: Militia cost less, and barracks train faster', () => {
   const g = make({ factions: ['men', 'elves'] });
   assert.equal(g.costOf(0, 'conscript'), 20);
-  assert.equal(g.costOf(0, 'archer'), 35, 'only the Militia');
+  assert.equal(g.costOf(0, 'archer'), 30, 'only the Militia');
   assert.equal(g.costOf(1, 'conscript'), 25);
   g.grant(0, 500);
   g.command(0, { type: 'build', kind: 'barracks', spot: 1 });
@@ -164,21 +167,25 @@ test('Drill Sergeant: Militia cost less, and barracks train faster', () => {
 test('Horde: orc units cost less, and there is room for more', () => {
   const g = make({ factions: ['orcs', 'elves'] });
   const p = g.players[0];
-  assert.equal(g.costOf(0, 'conscript'), Math.round(25 * 0.85));
-  assert.equal(g.costOf(0, 'ogre'), Math.round(150 * 0.85));
-  assert.equal(g.costOf(0, 'tower'), 120, 'buildings cost the same');
-  assert.equal(p.popCap, 36);
-  assert.equal(g.players[1].popCap, 30);
+  assert.equal(g.costOf(0, 'conscript'), Math.round(25 * 0.9));
+  assert.equal(g.costOf(0, 'ogre'), Math.round(160 * 0.9));
+  assert.equal(g.costOf(0, 'tower'), 150, 'buildings cost the same');
+  assert.equal(p.popCap, 54);
+  assert.equal(g.players[1].popCap, 50);
+  // Hog Riders are pop 2, so three reserves of them hold more than the cap.
   g.grant(0, 5000);
-  for (let i = 0; i < 12; i++) g.command(0, { type: 'recruit', unit: 'conscript', party: 0 });
-  for (let i = 0; i < 12; i++) g.command(0, { type: 'recruit', unit: 'conscript', party: 1 });
-  for (let i = 0; i < 12; i++) assert.ok(g.command(0, { type: 'recruit', unit: 'conscript', party: 2 }).ok, `recruit ${31 + i}`);
-  assert.equal(p.pop, 36);
+  g.unlock(0, 'cavalry');
+  for (let i = 0; i < 12; i++) g.command(0, { type: 'recruit', unit: 'cavalry', party: 0 });
+  for (let i = 0; i < 12; i++) g.command(0, { type: 'recruit', unit: 'cavalry', party: 1 });
+  assert.equal(p.pop, 48);
+  for (let i = 0; i < 3; i++) assert.ok(g.command(0, { type: 'recruit', unit: 'cavalry', party: 2 }).ok, `recruit up to pop ${50 + 2 * i}`);
+  assert.equal(p.pop, 54);
+  assert.deepEqual(g.command(0, { type: 'recruit', unit: 'conscript', party: 2 }), { ok: false, reason: 'pop' });
   g.applyUpgrade(0, 's_static');
-  assert.equal(p.popCap, 42);
-  assert.equal(g.costOf(0, 'conscript'), Math.round(25 * 0.75));
+  assert.equal(p.popCap, 58);
+  assert.equal(g.costOf(0, 'conscript'), Math.round(25 * 0.8));
   g.applyUpgrade(0, 'b_bulk');
-  assert.equal(g.costOf(0, 'archer'), Math.round(35 * 0.75 * 0.9));
+  assert.equal(g.costOf(0, 'archer'), Math.round(30 * 0.8 * 0.9));
 });
 
 test('Regrowth: woodland units that have not fought for 4 seconds mend', () => {
@@ -263,7 +270,7 @@ test('Arrow Storm: arrows on a circle, every half second, for 4 seconds', () => 
   const events = run(g, 4.3);
   const hits = hitsOn(events, foe);
   assert.equal(hits.length, 8);
-  assert.ok(hits.every((h) => near(h.dmg, 12) && h.kind === 'arrow'));
+  assert.ok(hits.every((h) => near(h.dmg, 9) && h.kind === 'arrow'));
   assert.equal(hitsOn(events, outside).length, 0);
   assert.equal(hitsOn(events, friend).length, 0);
   assert.equal(g.areas.length, 0);
@@ -275,7 +282,7 @@ test('Arrow Storm: arrows on a circle, every half second, for 4 seconds', () => 
   assert.equal(h.areas[0].duration, 6);
   const later = hitsOn(run(h, 6.3), tower);
   assert.equal(later.length, 12);
-  assert.ok(later.every((e) => near(e.dmg, 3)));
+  assert.ok(later.every((e) => near(e.dmg, 9 / 4)));
 });
 
 test('Earthshaker: harm and a stun for enemies in the circle, and more for buildings', () => {
@@ -288,7 +295,7 @@ test('Earthshaker: harm and a stun for enemies in the circle, and more for build
   assert.ok(act(g, 0, 500, 400).ok);
   const events = g.takeEvents();
   assert.deepEqual(ofType(events, 'boom'), [{ type: 'boom', x: 500, y: 400, r: 140, kind: 'quake' }]);
-  assert.deepEqual(hitsOn(events, foe).map((e) => [e.dmg, e.kind]), [[30, 'quake']]);
+  assert.deepEqual(hitsOn(events, foe).map((e) => [e.dmg, e.kind]), [[35, 'quake']]);
   assert.deepEqual(hitsOn(events, tower).map((e) => e.dmg), [120]);
   assert.equal(foe.status.stun, 3);
   assert.equal(outside.status.stun, 0);
@@ -497,7 +504,7 @@ test('Treesinger: mends the most hurt friend near her, and never an enemy', () =
   for (const [u, hp] of [[a, 500], [b, 800], [far, 100], [foe, 100]]) u.maxHp = 1000, u.hp = hp;
   ts.maxHp = 1000; ts.hp = 100; // she does not mend herself
   const events = run(g, 2);
-  assert.ok(near(a.hp, 500 + 12 * 2, 0.5), `the most hurt one: ${a.hp}`);
+  assert.ok(near(a.hp, 500 + 30 * 2, 0.5), `the most hurt one: ${a.hp}`);
   assert.equal(b.hp, 800);
   assert.equal(far.hp, 100, 'out of reach');
   assert.equal(foe.hp, 100);
@@ -585,14 +592,14 @@ test('Pikeman: a long reach, and very bad news for riders', () => {
   const events = run(g, 6, 1 / 60, () => {
     if (gapAtHit === null && pike.anim === 'attack') gapAtHit = Math.hypot(pike.x - rider.x, pike.y - rider.y) - pike.radius - rider.radius;
   });
-  assert.ok(hitsOn(events, rider).every((e) => near(e.dmg, 13 * 2.2)));
+  assert.ok(hitsOn(events, rider).every((e) => near(e.dmg, 15 * 2.2)));
   assert.ok(hitsOn(events, rider).length >= 2);
   assert.ok(gapAtHit > RULES.meleeReach + 2, `it hits from ${gapAtHit} away`);
   // Plain harm to someone on foot.
   const h = make({ factions: ['men', 'men'] });
   spawnUnit(h, 0, 'pikeman', 700, 1100);
   const walker = dummy(h, 1, 'conscript', 700, 950);
-  assert.ok(hitsOn(run(h, 6), walker).every((e) => near(e.dmg, 13)));
+  assert.ok(hitsOn(run(h, 6), walker).every((e) => near(e.dmg, 15)));
   assert.ok(foot);
 });
 
@@ -634,7 +641,7 @@ test('Bard: throws notes, and friends near him swing faster', () => {
     if (withBard) dummy(h, 0, 'bard', 700, 1100);
     return ofType(run(h, 12), 'attack').filter((e) => e.unit === a.id).length;
   };
-  assert.ok(near(swings(true) / swings(false), 1.25, 0.12));
+  assert.ok(near(swings(true) / swings(false), 1.5, 0.12));
 });
 
 test('Berserker: swings faster as he gets hurt, up to twice as fast', () => {
@@ -721,7 +728,7 @@ test('Old Mossy: very hard on buildings', () => {
   const ent = spawnUnit(g, 0, 'ent', 500, 330);
   const hits = hitsOn(run(g, 6), tower);
   assert.ok(hits.length >= 2);
-  assert.ok(hits.every((e) => near(e.dmg, 40 * 1.6)));
+  assert.ok(hits.every((e) => near(e.dmg, 40 * 1.4)));
   assert.ok(ent.hp > 0);
 });
 
@@ -776,7 +783,7 @@ test('Stormcaller: its spark jumps to two more enemies, weaker each time, and ne
 // Special buildings
 // ------------------------------------------------------------------------------------------------
 
-test('Moonwell: friends near it mend, 8 a second', () => {
+test('Moonwell: friends near it mend, 12 a second', () => {
   const g = make({ factions: ['elves', 'men'] });
   buildNow(g, 0, 'special', 1); // at 900, 1560
   const friend = dummy(g, 0, 'conscript', 900, 1380);
@@ -784,7 +791,7 @@ test('Moonwell: friends near it mend, 8 a second', () => {
   const foe = dummy(g, 1, 'conscript', 1100, 1560);
   for (const u of [friend, far, foe]) u.hp = u.maxHp - 1000;
   const events = run(g, 2);
-  assert.ok(near(friend.hp, friend.maxHp - 1000 + 16, 2.1), `mended ${friend.hp - (friend.maxHp - 1000)}`);
+  assert.ok(near(friend.hp, friend.maxHp - 1000 + 24, 3.1), `mended ${friend.hp - (friend.maxHp - 1000)}`);
   assert.equal(far.hp, far.maxHp - 1000);
   assert.ok(foe.hp <= foe.maxHp - 1000);
   assert.ok(!ofType(events, 'heal').some((e) => e.target === foe.id));
@@ -799,7 +806,7 @@ test('Bombard: a cannon with a wide hit, which cannot hit what is close', () => 
   assert.ok(ofType(events, 'attack').some((e) => e.building === bombard.id && e.kind === 'cannonball'));
   assert.ok(ofType(events, 'boom').some((e) => e.kind === 'cannon' && e.r === 60));
   assert.ok(hitsOn(events, a).length > 0 && hitsOn(events, b).length > 0, 'both took the blast');
-  assert.ok(hitsOn(events, a).some((e) => e.dmg > 40 && e.dmg <= 45));
+  assert.ok(hitsOn(events, a).some((e) => e.dmg > 53 && e.dmg <= 60));
   // Too close.
   const h = make({ factions: ['dwarves', 'men'] });
   const bb = buildNow(h, 0, 'special', 1);
@@ -811,30 +818,31 @@ test('Bombard: a cannon with a wide hit, which cannot hit what is close', () => 
 test('Market: earns money and gives a discount, and a second one earns but does not discount twice', () => {
   const g = make({ factions: ['men', 'elves'] });
   const p = g.players[0];
-  assert.equal(g.costOf(0, 'archer'), 35);
+  assert.equal(g.costOf(0, 'archer'), 30);
   const m1 = buildNow(g, 0, 'special', 1);
   run(g, 0.1);
-  assert.ok(near(p.income, 4 + 3));
-  assert.equal(g.costOf(0, 'archer'), Math.round(35 * 0.9));
+  const pays = FACTIONS.men.buildings.special.traits.income;
+  assert.ok(near(p.income, 4 + pays));
+  assert.equal(g.costOf(0, 'archer'), Math.round(30 * 0.9));
   assert.equal(g.costOf(0, 'conscript'), Math.round(25 * 0.8 * 0.9));
-  assert.equal(g.costOf(0, 'tower'), Math.round(120 * 0.9));
+  assert.equal(g.costOf(0, 'tower'), Math.round(150 * 0.9));
   assert.equal(g.costOf(0, 'special'), Math.round((170 + 50) * 0.9));
   const m2 = buildNow(g, 0, 'special', 0);
   run(g, 0.1);
-  assert.ok(near(p.income, 4 + 6));
-  assert.equal(g.costOf(0, 'archer'), Math.round(35 * 0.9), 'one discount');
+  assert.ok(near(p.income, 4 + 2 * pays));
+  assert.equal(g.costOf(0, 'archer'), Math.round(30 * 0.9), 'one discount');
   raze(g, m1, 1);
   run(g, 0.1);
-  assert.ok(near(p.income, 4 + 3));
-  assert.equal(g.costOf(0, 'archer'), Math.round(35 * 0.9));
+  assert.ok(near(p.income, 4 + pays));
+  assert.equal(g.costOf(0, 'archer'), Math.round(30 * 0.9));
   raze(g, m2, 1);
   run(g, 0.1);
   assert.ok(near(p.income, 4));
-  assert.equal(g.costOf(0, 'archer'), 35);
-  assert.equal(g.costOf(1, 'archer'), 35, 'only for its owner');
+  assert.equal(g.costOf(0, 'archer'), 30);
+  assert.equal(g.costOf(1, 'archer'), 30, 'only for its owner');
 });
 
-test('War Drums: your units near it walk and swing 20% faster', () => {
+test('War Drums: your units near it walk and swing 30% faster', () => {
   const walk = (drums, owner = 0) => {
     const g = make({ factions: ['orcs', 'orcs'] });
     if (drums) buildNow(g, 0, 'special', 1); // at 900, 1560
@@ -846,7 +854,7 @@ test('War Drums: your units near it walk and swing 20% faster', () => {
     return u.x - x;
   };
   const plain = walk(false);
-  assert.ok(near(walk(true) / plain, 1.2, 0.03), `${walk(true)} against ${plain}`);
+  assert.ok(near(walk(true) / plain, 1.3, 0.03), `${walk(true)} against ${plain}`);
   assert.ok(near(walk(true, 1) / walk(false, 1), 1, 0.01), 'not the enemy');
   const swings = (drums) => {
     const g = make({ factions: ['orcs', 'orcs'] });
@@ -855,7 +863,7 @@ test('War Drums: your units near it walk and swing 20% faster', () => {
     dummy(g, 1, 'conscript', 900, 1353);
     return ofType(run(g, 12), 'attack').filter((e) => e.unit === a.id).length;
   };
-  assert.ok(near(swings(true) / swings(false), 1.2, 0.12));
+  assert.ok(near(swings(true) / swings(false), 1.3, 0.12));
   // Far away: no drums.
   const g = make({ factions: ['orcs', 'orcs'] });
   buildNow(g, 0, 'special', 1);
@@ -875,7 +883,7 @@ test('Beehive: bees sting and slow every enemy near it', () => {
   const events = run(g, 2.05);
   const stings = hitsOn(events, foe);
   assert.equal(stings.length, 4);
-  assert.ok(stings.every((e) => e.kind === 'bees' && near(e.dmg, 3.5)));
+  assert.ok(stings.every((e) => e.kind === 'bees' && near(e.dmg, 5)));
   assert.ok(foe.status.slow > 0);
   assert.equal(hitsOn(events, far).length, 0);
   assert.equal(far.status.slow, 0);
@@ -889,7 +897,7 @@ test('Storm Spire: zaps, and the spark jumps to three more', () => {
   const events = run(g, 1);
   assert.ok(ofType(events, 'attack').some((e) => e.building === spire.id && e.kind === 'spark'));
   const chain = ofType(events, 'hit').slice(0, 4).map((e) => [e.target, +e.dmg.toFixed(3)]);
-  assert.deepEqual(chain, [[line[0].id, 20], [line[1].id, 14], [line[2].id, 9.8], [line[3].id, 6.86]]);
+  assert.deepEqual(chain, [[line[0].id, 26], [line[1].id, 18.2], [line[2].id, 12.74], [line[3].id, 8.918]]);
   assert.equal(hitsOn(events, line[4]).length, 0);
 });
 

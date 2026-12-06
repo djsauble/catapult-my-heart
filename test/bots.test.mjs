@@ -168,9 +168,12 @@ test('per-seat difficulty: each seat carries its own level, and the income and t
   assert.deepEqual(game.players.map((p) => p.difficulty), ['hard', 'normal', 'easy', 'normal']);
   game.step(1 / 30);
   const base = RULES.idleIncome;
-  // Seat 0 is a person: no bot bonus, whatever its level says. Seat 2 is an easy bot.
+  // Seat 0 is a person: a person's pay, whatever its level says. Seat 1 is a normal bot at the
+  // person's side: nobody against it is a person, so it earns what its level earns against bots.
+  // Seat 2 is an easy bot and seat 3 a normal one, both against the person. One person is not the couch.
+  const vsBots = (d) => (DIFFICULTY[d].bots && DIFFICULTY[d].bots.income !== undefined ? DIFFICULTY[d].bots.income : DIFFICULTY[d].income);
   assert.ok(Math.abs(game.players[0].income - base) < 1e-9);
-  assert.ok(Math.abs(game.players[1].income - base) < 1e-9);
+  assert.ok(Math.abs(game.players[1].income - base * vsBots('normal')) < 1e-9);
   assert.ok(Math.abs(game.players[2].income - base * DIFFICULTY.easy.income) < 1e-9);
   assert.ok(Math.abs(game.players[3].income - base * DIFFICULTY.normal.income) < 1e-9);
   const bots = createBots(game);
@@ -279,16 +282,16 @@ test('the runner catches errors instead of falling over', () => {
 });
 
 test('a bot at its pop cap still marches, whichever attack party is the full one', () => {
-  // Knights are pop 2, so 12 in one party and 3 in the other fill the cap, and neither can grow.
+  // Knights are pop 2, so 12 in one party and 3 in the other fill the cap of 50, and neither can grow.
   // Rich and capped, the brain wants one big wave of both. It must not wait for it forever.
   for (const [full, small] of [[1, 2], [2, 1]]) {
     const game = make('desert', { kinds: ['human', 'bot'], factions: ['men'], difficulty: 'hard', seed: 5 });
     game.unlock(1, 'all');
     game.grant(1, 5000);
     const buy = (unit, party, n) => { for (let k = 0; k < n; k++) assert.ok(game.command(1, { type: 'recruit', unit, party }).ok); };
-    buy('knight', full, 6); buy('conscript', full, 6);
+    buy('knight', full, 12);
     buy('conscript', small, 3);
-    buy('knight', 0, 4); buy('conscript', 0, 1);
+    buy('knight', 0, 11); buy('conscript', 0, 1);
     const p = game.players[1];
     assert.equal(p.pop, p.popCap, 'the cap is reached');
     const log = watch(game);
@@ -318,6 +321,24 @@ test('with a ram unlocked, a bot still fields catapults, since the two do differ
   const total = (key) => Object.values(counts).reduce((n, c) => n + c[key], 0);
   assert.ok(total('ram') > 0, 'rams are bought');
   assert.ok(total('catapult') > 0, `catapults are bought too: ${JSON.stringify(counts)}`);
+});
+
+test('a party wants one helper: bots field Treesingers, Bards, and Skunks, and only one a party', () => {
+  // Helpers do not add up when there are many, so a party of three or more wants exactly one. The
+  // Skunk's cloud counts as help, not as a shooter.
+  const tune = { firstWave: 1e9, zoneFrom: 1e9, wave: 12, waveGrow: 0, hold: 6, maxMines: 1, maxBarracks: 0, towerCap: 0, push: false, feed: false };
+  const army = { total: 15, ranged: 0.35, mounted: 0.04, siege: 0.08, melee: 0.53, pikes: 0.02 };
+  for (const [faction, key] of [['elves', 'treesinger'], ['men', 'bard'], ['woodland', 'skunk']]) {
+    const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', faction], seed: 3 });
+    const bots = createBots(game, { tune });
+    const brain = bots.brains.get(1);
+    game.unlock(1, 'all');
+    game.grant(1, 20000);
+    for (let t = 0; t < 90 && game.phase === 'fight'; t++) { brain.seen = { ...army }; run(game, bots, 1); }
+    const per = game.players[1].parties.map((pt) => pt.reserve.filter((k) => k === key).length);
+    assert.ok(per.some((n) => n === 1), `${faction}: ${key} in a party: ${per}`);
+    assert.ok(per.every((n) => n <= 1), `${faction}: one ${key} a party at most: ${per}`);
+  }
 });
 
 test('a bot does not take an unlock card for a unit it would never buy', () => {
@@ -421,6 +442,9 @@ test('a rich bot puts a first tower on a quiet zone it owns, guarded or not', ()
 test('a bot does not take the special building card when the only free spots are where it will not build', () => {
   for (const seed of [1, 2, 3, 4, 5, 6]) {
     const { game, bots, go } = quietMiddle(seed);
+    // Picking on purpose every time (hard now picks a card at random now and then), so this is
+    // about how it weighs the card.
+    bots.adopt(1, { tune: { pickSense: 1 } });
     go(1);
     // Fill every free spot at home, so only the middle has room.
     game.grant(1, 5000);
@@ -435,6 +459,154 @@ test('a bot does not take the special building card when the only free spots are
     assert.equal(p.picked, true);
     assert.ok(!p.unlocked.special, `seed ${seed}: it took a building with nowhere it would put it`);
   }
+});
+
+test("each level's plays are laid over what its knobs make, and a style still has its say", () => {
+  const game = make('desert', { seed: 3 });
+  const bots = createBots(game);
+  const easy = bots.adopt(0, { difficulty: 'easy' }).k;
+  assert.equal(easy.firstWave, DIFFICULTY.easy.plays.firstWave);
+  assert.equal(easy.waveGap, DIFFICULTY.easy.plays.waveGap);
+  assert.equal(easy.hold, 0, 'nobody at the gate');
+  assert.equal(easy.push, false, 'no big waves');
+  assert.equal(easy.maxBarracks, 0);
+  assert.equal(easy.defendBuy, 0);
+  const rushed = bots.adopt(0, { difficulty: 'easy', style: 'rush' }).k;
+  assert.ok(Math.abs(rushed.firstWave - DIFFICULTY.easy.plays.firstWave * STYLES.rush.first) < 1e-9, 'a rush still comes sooner');
+  const normal = bots.adopt(1, { difficulty: 'normal' }).k;
+  assert.equal(normal.firstWave, DIFFICULTY.normal.plays.firstWave);
+  assert.equal(normal.punish, DIFFICULTY.normal.plays.punish);
+  assert.ok(normal.hold >= 2 && normal.push, 'what plays leaves out comes from the knobs');
+  assert.equal(bots.adopt(1, { difficulty: 'hard' }).k.pushRound, DIFFICULTY.hard.plays.pushRound);
+});
+
+test('a sharp bot visits an enemy digging mines with nobody to guard them, before its usual time', () => {
+  const first = (mines, waiting = 0) => {
+    const game = make('desert', { kinds: ['human', 'bot'], factions: ['dwarves', 'men'], seed: 12 });
+    const log = watch(game);
+    const bots = createBots(game);
+    game.grant(0, 2000 + 25 * waiting);
+    const spots = game.spots.filter((sp) => game.zones[sp.zone].home === 0).slice(0, mines);
+    for (const sp of spots) assert.ok(game.command(0, { type: 'build', kind: 'mine', spot: sp.index }).ok);
+    for (let i = 0; i < waiting; i++) assert.ok(game.command(0, { type: 'recruit', unit: 'conscript', party: 1 + (i % 2) }).ok);
+    run(game, bots, DIFFICULTY.normal.plays.firstWave - 10);
+    const march = log.find((c) => c.id === 1 && c.type === 'march' && c.ok);
+    return march ? march.t : null;
+  };
+  const greedy = first(3);
+  assert.ok(greedy !== null && greedy < DIFFICULTY.normal.plays.firstWave, 'three mines and nobody about: an early visit');
+  assert.equal(first(0), null, 'with no mines to punish, it waits for its usual time');
+  // A crowd waiting off the map is no secret to a bot: three mines and twenty at home is not greedy.
+  assert.equal(first(3, 20), null, 'a hidden crowd at home: no early visit');
+});
+
+test('a full wave waiting off the map comes out to defend when the keep needs it', () => {
+  // Party Y is a full wave, waiting at home, and a crowd of the person's comes to the bot's keep.
+  // With the old brain (defendFull and busyMarch off) the wave sat off the map; now it is ordered out.
+  const orders = (tune) => {
+    const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', 'men'], seed: 4 });
+    const bots = createBots(game, { tune });
+    const b = bots.brains.get(1);
+    const sent = [];
+    const command = game.command;
+    game.command = (id, cmd) => { const res = command(id, cmd); if (id === 1 && res.ok && cmd.party === 1 && (cmd.type === 'order' || cmd.type === 'march')) sent.push(cmd.type); return res; };
+    // It has just enough for the wave, and nothing over to buy defenders with.
+    for (let i = 0; i < b.k.wave; i++) command(1, { type: 'recruit', unit: 'conscript', party: 1 });
+    game.players[1].gold = 0;
+    const keep = game.slotKeeps[1];
+    // They wait just outside the keep's reach, close enough to worry it.
+    for (let i = 0; i < 16; i++) {
+      const x = keep.x + (i % 4) * 20 - 30, y = keep.y + 370 + Math.floor(i / 4) * 12;
+      spawnUnit(game, 0, 'conscript', x, y, { post: { x, y } });
+    }
+    run(game, bots, 20);
+    return sent;
+  };
+  assert.ok(orders({}).length > 0, 'the waiting wave is sent out');
+  assert.equal(orders({ defendFull: 0, busyMarch: 0 }).length, 0, 'the old brain left it waiting');
+});
+
+test('a bot comes to a friend\'s keep when a crowd is at it', () => {
+  // Two people, two bots on the meadow. The people's crowd stands at bot 2's keep; bot 3 has a party
+  // waiting at home. With help it goes there; with help off (as easy plays) it stays home.
+  const goes = (tune) => {
+    const game = make('meadow', { kinds: ['human', 'human', 'bot', 'bot'], factions: ['men'], seed: 5 });
+    const bots = createBots(game, { tune });
+    const command = game.command;
+    for (let i = 0; i < 8; i++) command(3, { type: 'recruit', unit: 'conscript', party: 1 });
+    game.players[3].gold = 0;
+    const keep = game.slotKeeps[2];
+    for (let i = 0; i < 16; i++) {
+      const x = keep.x + (i % 4) * 22 - 33, y = keep.y + 200 + Math.floor(i / 4) * 14;
+      spawnUnit(game, 0, 'conscript', x, y, { post: { x, y } });
+    }
+    run(game, bots, 6);
+    const b = bots.brains.get(3);
+    return b.tasks.includes('help') && game.players[3].parties.some((p) => p.order && Math.hypot(p.order.x - keep.x, p.order.y - keep.y) < 400);
+  };
+  assert.ok(goes({}), 'its party goes to help');
+  assert.ok(!goes({ help: 0 }), 'with help off it stays home');
+});
+
+test('shooters that reach farther than an archer are seen as trouble from where they stand', () => {
+  // Elf Longshots stand beyond where a brain used to look, picking at a mine. The bot sends someone.
+  const game = make('desert', { kinds: ['human', 'bot'], factions: ['elves', 'men'], seed: 6 });
+  const bots = createBots(game);
+  const b = bots.brains.get(1);
+  game.grant(1, 1000);
+  const spot = game.spots.find((sp) => game.zones[sp.zone].home === 1);
+  assert.ok(game.command(1, { type: 'build', kind: 'mine', spot: spot.index }).ok);
+  for (let i = 0; i < 6; i++) game.command(1, { type: 'recruit', unit: 'conscript', party: 0 });
+  run(game, bots, 5);
+  game.unlock(0, 'all');
+  const keep = game.slotKeeps[1];
+  // Straight out from the bot's keep past the mine, 330 from the mine's edge.
+  const dx = spot.x - keep.x, dy = spot.y - keep.y, d = Math.hypot(dx, dy) || 1;
+  for (let i = 0; i < 4; i++) {
+    const x = spot.x + (dx / d) * 370 + i * 18, y = spot.y + (dy / d) * 370;
+    spawnUnit(game, 0, 'longshot', x, y, { post: { x, y } });
+  }
+  run(game, bots, 15);
+  assert.ok(b.threats > 0, 'it noticed');
+  const near = game.units.filter((u) => !u.dead && u.owner === 1 && Math.hypot(u.x - spot.x, u.y - spot.y) > 200
+    && Math.hypot(u.x - (spot.x + (dx / d) * 370), u.y - (spot.y + (dy / d) * 370)) < 300);
+  assert.ok(near.length > 0, 'and went out to meet them');
+});
+
+test('with people in the game a level puts up its towers, and earns its share against them; bots alone play as bots do', () => {
+  const N = DIFFICULTY.normal;
+  const vsPerson = make('desert', { kinds: ['human', 'bot'], factions: ['men'], seed: 2 });
+  const vsBot = make('desert', { kinds: ['bot', 'bot'], factions: ['men'], seed: 2 });
+  assert.equal(createBots(vsPerson).brains.get(1).k.towers, N.plays.towers);
+  assert.equal(createBots(vsBot).brains.get(1).k.towers, N.bots.plays.towers);
+  vsPerson.step(1 / 30); vsBot.step(1 / 30);
+  assert.ok(Math.abs(vsPerson.players[1].income - RULES.idleIncome * N.income) < 1e-9);
+  assert.ok(Math.abs(vsBot.players[1].income - RULES.idleIncome * N.bots.income) < 1e-9);
+  // A person's bot friend on the meadow plays the people's way (towers, coming to help), but with
+  // only bots against it earns what a level earns against bots.
+  const friend = make('meadow', { kinds: ['human', 'bot', 'bot', 'bot'], factions: ['men'], seed: 2 });
+  const fb = createBots(friend);
+  assert.equal(fb.brains.get(1).k.towers, N.plays.towers);
+  assert.equal(fb.brains.get(1).k.help, 1);
+  friend.step(1 / 30);
+  assert.ok(Math.abs(friend.players[1].income - RULES.idleIncome * N.bots.income) < 1e-9);
+  assert.ok(Math.abs(friend.players[2].income - RULES.idleIncome * N.income) < 1e-9);
+});
+
+test('on the couch a level plays its couch way, friend or foe', () => {
+  // Two people on the volcano's near side: their bot friend and the three bots against them.
+  const game = make('volcano', { kinds: ['human', 'human', 'bot', 'bot', 'bot', 'bot'], levels: [undefined], difficulty: 'easy', seed: 2 });
+  const bots = createBots(game);
+  for (const id of [2, 3, 4, 5]) {
+    assert.equal(bots.brains.get(id).k.hold, DIFFICULTY.easy.couch.plays.hold, `seat ${id}`);
+    assert.equal(bots.brains.get(id).k.firstWave, DIFFICULTY.easy.couch.plays.firstWave);
+  }
+  const solo = make('desert', { kinds: ['human', 'bot'], difficulty: 'easy', seed: 2 });
+  assert.equal(createBots(solo).brains.get(1).k.hold, DIFFICULTY.easy.plays.hold, 'one against one is not the couch');
+  // A child alone with bot friends meets the usual easy, not the couch's sharper one.
+  const lone = make('meadow', { kinds: ['human', 'bot', 'bot', 'bot'], levels: [undefined], difficulty: 'easy', seed: 2 });
+  const lb = createBots(lone);
+  for (const id of [1, 2, 3]) assert.equal(lb.brains.get(id).k.hold, DIFFICULTY.easy.plays.hold, `lone seat ${id}`);
 });
 
 test('bots.js keeps the rules clean: no clock, no Math.random, no DOM', () => {

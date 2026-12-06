@@ -613,8 +613,8 @@ test('refusals from the sim become toasts in plain words', () => {
   assert.equal(v.picker, null);
   assert.equal(v.party, null);
   c.arm('unit', 'archer');
-  for (let i = 0; i < 6; i++) c.update(press('y'), 1 / 60);
-  assert.equal(p.parties[1].reserve.length, 5, '200 Moonpetals buy five Longbows');
+  for (let i = 0; i < 7; i++) c.update(press('y'), 1 / 60);
+  assert.equal(p.parties[1].reserve.length, 6, '200 Moonpetals buy six Longbows');
   assert.equal(lastToast(v), refusal('gold', { faction: 'elves' }));
   assert.equal(lastToast(v), 'Not enough Moonpetals.');
   assert.ok(v.toasts.length <= 3);
@@ -626,9 +626,12 @@ test('a full party and a full house say so', () => {
   for (let i = 0; i < 13; i++) c.update(press('b'), 1 / 60);
   assert.equal(lastToast(v), refusal('full', { party: 0 }));
   assert.match(lastToast(v), /Party B/);
+  // Riders are pop 2, so two more reserves of them fill the cap of 50, and one more is too many.
+  game.unlock(0, 'cavalry');
+  c.arm('unit', 'cavalry');
   for (let i = 0; i < 12; i++) c.update(press('y'), 1 / 60);
-  for (let i = 0; i < 7; i++) c.update(press('x'), 1 / 60);
-  assert.equal(game.players[0].pop, 30);
+  for (let i = 0; i < 8; i++) c.update(press('x'), 1 / 60);
+  assert.equal(game.players[0].pop, 50);
   assert.equal(lastToast(v), refusal('pop'));
 });
 
@@ -1280,7 +1283,7 @@ test('the HUD draws every state without throwing, and its text is never too smal
     spectator.setRect({ x: 0, y: 0, w: W, h: H });
     const watched = draw(spectator.view, { audio: { nowPlaying: () => ({ title: 'Thaw My Drawbridge' }) } });
     assert.ok(watched.includes('Now playing: Thaw My Drawbridge'));
-    assert.ok(watched.some((t) => /^Round 1 of 10/.test(t)));
+    assert.ok(watched.some((t) => /^Round 1 of 12/.test(t)));
     assert.ok(!watched.some((t) => /home$/.test(t)), 'a spectator sees no party badges');
     void draw(c.view, { audio: { nowPlaying: () => { throw new Error('no band'); } } });
   }

@@ -128,7 +128,8 @@ export const ACTIONS = {
     run(game, p, x, y, strong) {
       const a = actionOf(p);
       const t = strong ? a.strongDuration : a.duration;
-      for (const u of game.units) if (!u.dead && u.owner === p.id) addStatus(u, 'haste', t);
+      // friends: the whole side goes fast, friends' units too (on the team maps, a war cry carries).
+      for (const u of game.units) if (!u.dead && (u.owner === p.id || (a.friends && u.team === p.team))) addStatus(u, 'haste', t);
     },
   },
 

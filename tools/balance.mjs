@@ -15,13 +15,23 @@
 //   ladder    Hard against normal, normal against easy, and hard against easy. Mirror factions on
 //             the desert, both seats, and on one team map.
 //   styles    Every strategy (and mass:<key> for every unit) as seat 0 on the desert against a bot
-//             at each level. Then rush, turtle, boom, and parent against one another.
+//             at each level. Then rush, turtle, boom, and parent against one another. With idle, when
+//             the first enemy walks into the person's home zone and when the keep falls.
+//   couch     Scripted people side by side on the team maps, against bots: a parent and a child, two
+//             children, a parent and two children, and one person or two with a bot friend. The game
+//             is made for this. --strategies narrows the lineups (parent+kid, kid+kid, ...).
 //   pacing    Bots on every map: how long games last, how they end, when the first keep is hit,
 //             when the first building falls, money, the pop cap, and how often actions are used.
 //   usage     Over the factions probe's games: what is bought, built, and picked, per faction,
 //             and how the winners' cards differ from the losers'. Flags anything never used.
 //   units     Staged fights on a flat road, equal money's worth of one unit against another, for
-//             every pair. Then how much of each it takes to knock down a Watch Tower and a keep.
+//             every pair: bare, and (for any pair with a shooter, a thrower, or a helper in it) with
+//             a front line of conscripts on both sides. Then how much of each it takes to knock
+//             down a Watch Tower and a keep.
+//   siege     Every unit alone against a Watch Tower and a keep with nobody to help them, and how
+//             long siege parties (4 siege units and an escort of 8) take to knock down a keep.
+//   cards     Is each upgrade card worth taking? Mirror bots on the desert, one that always takes the
+//             card and one that never does. A cleaner answer than usage's "won when picked".
 //   all       Every probe at a modest size. With --out <dir>, writes report.txt and report.json there.
 //
 // Options:
@@ -29,9 +39,14 @@
 //                     a time: --games styles=24,vs=12 (vs is styles' strategy-against-strategy part)
 //   --maps a,b        narrow the maps (mirror, teams, ladder's team map, pacing)
 //   --factions a,b    narrow the factions
-//   --difficulty L    the bots' level (default normal). styles plays all three unless this is given.
-//   --strategies a,b  narrow the styles probe
+//   --difficulty L    the bots' level (default normal). styles and couch play all three unless this is given.
+//   --strategies a,b  narrow the styles probe, or the couch probe's lineups
+//   --cards a,b       narrow the cards probe (card ids, such as b_muster,u_building)
 //   --budget N        money's worth on each side in the units probe's fights (default 800)
+//   --formation F     the units probe's fights: 'march' (default), strung out the way a party leaves its
+//                     gate, or 'block', four abreast and all together, as when a party meets a crowd at a post
+//   --screen S        the front line in the units probe's fights with a shooter or helper in them, as a
+//                     share of the budget (default 0.5). 0 fights everything bare.
 //   --dt S            the step, in seconds (default 1/30)
 //   --seed N          the first seed (default 1)
 //   --workers N       how many games at once (default: the smaller of 8 and the cores less 4). 0 runs in-line.
@@ -39,6 +54,11 @@
 //   --out DIR         for 'all': write report.txt and report.json into DIR
 //   --minutes M       give up on a game after M minutes of game time (default 40)
 //   --rounds R, --round-time S   shorter games, for quick looks and tests
+//   --patch FILE      an experiment: a module that changes numbers in memory before every job, so a
+//                     number can be tried without touching src/sim. It changes the objects in
+//                     src/sim/config.js when imported, or its default export does, given that module.
+//                     FACTIONS holds final numbers: change each faction's copy, not just RULES.
+//   --tune JSON       numbers laid over the bots' behaviour, as createBots' tune: '{"normal":{"waveGap":40}}'
 //
 // It is deterministic: the same command gives the same numbers, however many workers there are.
 // A progress line goes to stderr. Every table says how many games it stands on, and games that
@@ -54,7 +74,7 @@ import { pathToFileURL } from 'node:url';
 import { FACTIONS, FACTION_ORDER, UPGRADES, UPGRADE_ORDER, DIFFICULTY_ORDER, UNIT_KEYS } from '../src/sim/config.js';
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
 import { makeRng } from '../src/sim/rng.js';
-import { runJob, SIEGE_FIXED, DUEL_BUDGET } from './balance-worker.mjs';
+import { runJob, loadPatch, SIEGE_FIXED, DUEL_BUDGET } from './balance-worker.mjs';
 import { STRATEGY_ORDER, BLURBS, massKeys, roleOf } from './strategies.mjs';
 
 // ------------------------------------------------------------------------------------------------
@@ -74,12 +94,17 @@ export function runPool(jobs, { workers = defaultWorkers(), label = 'games', pro
   let done = 0;
   const tell = () => { if (progress) progress(label, done, jobs.length, (Date.now() - t0) / 1000); };
   if (!workers || workers < 1 || !jobs.length) {
-    for (let i = 0; i < jobs.length; i++) {
-      try { results[i] = runJob(jobs[i]); } catch (err) { results[i] = { error: String(err && err.stack ? err.stack : err) }; }
-      done++;
-      tell();
-    }
-    return Promise.resolve(results);
+    return (async () => {
+      for (let i = 0; i < jobs.length; i++) {
+        try {
+          if (jobs[i].patch) await loadPatch(jobs[i].patch);
+          results[i] = runJob(jobs[i]);
+        } catch (err) { results[i] = { error: String(err && err.stack ? err.stack : err) }; }
+        done++;
+        tell();
+      }
+      return results;
+    })();
   }
   return new Promise((resolve) => {
     const url = new URL('./balance-worker.mjs', import.meta.url);
@@ -133,8 +158,10 @@ function hash(text) {
   return h >>> 0;
 }
 
-// A game's seed, from the first seed and a few labels. The same labels give the same seed, so
-// two cells that share a game number share a seed, which keeps comparisons fair.
+// A game's seed, from the first seed and a few labels. The same labels give the same seed. Every
+// probe puts what varies (the faction, the pairing, the seat, the strategy, the level) into the
+// labels, so no two cells play the same starts. Bot brains seed from the game seed, so shared
+// seeds would repeat the same luck in every cell, and the intervals would be far too narrow.
 export function seedFor(base, ...parts) {
   let h = Math.imul(hash(parts.join(':')) ^ Math.imul(base >>> 0, 2246822519), 3266489917) >>> 0;
   h = (h ^ (h >>> 15)) >>> 0;
@@ -226,7 +253,7 @@ function endsOf(games, team = 0) {
 // ------------------------------------------------------------------------------------------------
 
 const SIZES = {   // [full, modest]: games per cell, unless --games says otherwise
-  factions: [20, 6], mirror: [20, 4], teams: [60, 20], ladder: [6, 2], styles: [24, 6], vs: [12, 3], pacing: [30, 8], units: [1, 1],
+  factions: [20, 6], mirror: [20, 4], teams: [60, 20], ladder: [6, 2], styles: [24, 6], vs: [12, 3], couch: [24, 4], pacing: [30, 8], units: [1, 1], cards: [10, 1],
 };
 
 // --games 12 sets every probe's size. --games styles=24,vs=12 sets just those.
@@ -250,6 +277,7 @@ function makeContext(o = {}) {
   for (const f of factions) if (!FACTIONS[f]) throw new Error(`There is no faction called ${f}.`);
   const maps = o.maps && o.maps.length ? o.maps : null;
   if (maps) for (const m of maps) if (!MAPS[m]) throw new Error(`There is no map called ${m}.`);
+  if (o.cards) for (const id of o.cards) if (!UPGRADES[id]) throw new Error(`There is no card called ${id}.`);
   const levels = o.difficulty ? String(o.difficulty).split(',') : null;
   if (levels) for (const l of levels) if (!DIFFICULTY_ORDER.includes(l)) throw new Error(`There is no level called ${l}.`);
   const options = {};
@@ -264,21 +292,30 @@ function makeContext(o = {}) {
     factions, maps, levels,
     difficulty: levels ? levels[0] : 'normal',
     strategies: o.strategies && o.strategies.length ? o.strategies : null,
+    cards: o.cards && o.cards.length ? o.cards : null,
     options,
     budget: Number(o.budget) > 0 ? Number(o.budget) : DUEL_BUDGET,
+    screen: o.screen !== undefined && o.screen !== null && Number(o.screen) >= 0 ? Number(o.screen) : null,
+    formation: o.formation === 'block' ? 'block' : 'march',
     workers: o.workers === undefined || o.workers === null ? defaultWorkers() : Math.max(0, Math.floor(Number(o.workers))),
     progress: o.progress || null,
     cache: {},
+    // An experiment: a module that changes numbers in memory before each job, and numbers laid
+    // over the bots' behaviour (createBots' tune). Neither touches a file in src/sim.
+    patch: o.patch ? (String(o.patch).startsWith('file:') ? String(o.patch) : pathToFileURL(path.resolve(String(o.patch))).href) : null,
+    tune: typeof o.tune === 'string' ? JSON.parse(o.tune) : o.tune && typeof o.tune === 'object' ? o.tune : null,
   };
   ctx.size = (name) => ctx.games[name] ?? ctx.games.all ?? SIZES[name][ctx.modest ? 1 : 0];
-  ctx.match = (spec) => ({ type: 'match', dt: ctx.dt, maxMinutes: ctx.minutes, options: ctx.options, ...spec });
-  ctx.run = (jobs, label) => runPool(jobs, { workers: ctx.workers, label, progress: ctx.progress });
+  ctx.match = (spec) => ({ type: 'match', dt: ctx.dt, maxMinutes: ctx.minutes, options: ctx.options, ...(ctx.tune ? { tune: ctx.tune } : {}), ...spec });
+  ctx.run = (jobs, label) => runPool(ctx.patch ? jobs.map((j) => ({ ...j, patch: ctx.patch })) : jobs, { workers: ctx.workers, label, progress: ctx.progress });
   ctx.randomFactions = (seed, n) => { const rng = makeRng(seed); return Array.from({ length: n }, () => factions[rng.int(factions.length)]); };
   ctx.setup = () => {
     const bits = [`seed ${ctx.seed}`, `step ${ctx.dt === 1 / 30 ? '1/30' : num(ctx.dt, 4)} s`];
     if (ctx.options.rounds) bits.push(`${ctx.options.rounds} rounds`);
     if (ctx.options.roundTime) bits.push(`${ctx.options.roundTime} s rounds`);
     if (ctx.minutes !== 40) bits.push(`games stopped after ${ctx.minutes} minutes`);
+    if (ctx.patch) bits.push(`numbers patched by ${path.basename(new URL(ctx.patch).pathname)}`);
+    if (ctx.tune) bits.push(`bots tuned by ${JSON.stringify(ctx.tune)}`);
     return bits.join(', ');
   };
   return ctx;
@@ -314,7 +351,7 @@ async function factionGames(ctx) {
   for (const [a, b] of factionPairs(ctx)) {
     for (const flip of [0, 1]) {
       for (let g = 0; g < N; g++) {
-        jobs.push(ctx.match({ map: 'desert', factions: flip ? [b, a] : [a, b], levels: ctx.difficulty, seed: seedFor(ctx.seed, 'factions', g) }));
+        jobs.push(ctx.match({ map: 'desert', factions: flip ? [b, a] : [a, b], levels: ctx.difficulty, seed: seedFor(ctx.seed, 'factions', ...(flip ? [b, a] : [a, b]), g) }));
       }
     }
   }
@@ -382,7 +419,7 @@ async function mirrorProbe(ctx) {
   const N = ctx.size('mirror');
   const jobs = [];
   for (const map of maps) for (const f of fs) for (let g = 0; g < N; g++) {
-    jobs.push(ctx.match({ map, factions: [f], levels: ctx.difficulty, seed: seedFor(ctx.seed, 'mirror', map, g) }));
+    jobs.push(ctx.match({ map, factions: [f], levels: ctx.difficulty, seed: seedFor(ctx.seed, 'mirror', map, f, g) }));
   }
   const games = await ctx.run(jobs, 'mirror');
   const lines = [];
@@ -488,15 +525,15 @@ async function ladderProbe(ctx) {
   const jobs = [];
   for (const [hi, lo] of LADDER) {
     for (const f of fs) for (const flip of [0, 1]) for (let g = 0; g < N; g++) {
-      jobs.push({ ...ctx.match({ map: 'desert', factions: [f, f], levels: flip ? [lo, hi] : [hi, lo], seed: seedFor(ctx.seed, 'ladder', g) }), meta: { pair: `${hi} v ${lo}`, hard: flip ? 1 : 0 } });
+      jobs.push({ ...ctx.match({ map: 'desert', factions: [f, f], levels: flip ? [lo, hi] : [hi, lo], seed: seedFor(ctx.seed, 'ladder', hi, lo, f, flip, g) }), meta: { pair: `${hi} v ${lo}`, hard: flip ? 1 : 0 } });
     }
     // The team map: the harder level on one side, random factions mirrored across the two sides.
     const sides = sidesOf(teamMap);
     for (const flip of [0, 1]) for (let g = 0; g < N * fs.length; g++) {
-      const pick = ctx.randomFactions(seedFor(ctx.seed, 'ladder-factions', teamMap, g), sides[0][1].length);
+      const pick = ctx.randomFactions(seedFor(ctx.seed, 'ladder-factions', teamMap, hi, lo, g), sides[0][1].length);
       const factions = [], levels = [];
       for (const [team, seats] of sides) seats.forEach((s, k) => { factions[s] = pick[k % pick.length]; levels[s] = (team === 0) !== !!flip ? hi : lo; });
-      jobs.push({ ...ctx.match({ map: teamMap, factions, levels, seed: seedFor(ctx.seed, 'ladder', teamMap, g) }), meta: { pair: `${hi} v ${lo}`, hard: flip ? sides[1][0] : sides[0][0] } });
+      jobs.push({ ...ctx.match({ map: teamMap, factions, levels, seed: seedFor(ctx.seed, 'ladder', teamMap, hi, lo, flip, g) }), meta: { pair: `${hi} v ${lo}`, hard: flip ? sides[1][0] : sides[0][0] } });
     }
   }
   const metas = jobs.map((j) => j.meta);
@@ -571,7 +608,7 @@ async function stylesProbe(ctx) {
     for (const level of levels) for (let g = 0; g < N; g++) {
       const mineF = special || fs[g % fs.length];
       const foeF = special ? fs[g % fs.length] : fs[seedFor(ctx.seed, 'styles-foe', g) % fs.length];
-      jobs.push(ctx.match({ map: 'desert', factions: [mineF, foeF], levels: [level, level], drivers: [name, null], seed: seedFor(ctx.seed, 'styles', g) }));
+      jobs.push(ctx.match({ map: 'desert', factions: [mineF, foeF], levels: [level, level], drivers: [name, null], seed: seedFor(ctx.seed, 'styles', name, level, g) }));
       metas.push({ part: 'bots', name, level, faction: special || 'any' });
     }
   }
@@ -579,7 +616,7 @@ async function stylesProbe(ctx) {
   for (let i = 0; i < vsNames.length; i++) for (let j = i + 1; j < vsNames.length; j++) for (const flip of [0, 1]) for (let g = 0; g < Nvs; g++) {
     const f = fs[g % fs.length];
     const [a, b] = flip ? [vsNames[j], vsNames[i]] : [vsNames[i], vsNames[j]];
-    jobs.push(ctx.match({ map: 'desert', factions: [f, f], levels: ctx.difficulty, drivers: [a, b], seed: seedFor(ctx.seed, 'styles-vs', g) }));
+    jobs.push(ctx.match({ map: 'desert', factions: [f, f], levels: ctx.difficulty, drivers: [a, b], seed: seedFor(ctx.seed, 'styles-vs', a, b, g) }));
     metas.push({ part: 'vs', a, b });
   }
   const games = await ctx.run(jobs, 'styles');
@@ -628,6 +665,28 @@ async function stylesProbe(ctx) {
   const idle = data.rows.find((r) => r.name === 'idle');
   if (idle) notes.push(`With nobody at the controls (idle), the bots took a median of ${levels.map((l) => `${clock(idle.levels[l].medianSeconds)} (${l})`).join(', ')} to finish the job.`);
   if (notes.length) { lines.push(''); lines.push('Worth a second look:'); for (const n of notes) lines.push(`  ${n}`); }
+  // The clock a new player faces. With nobody at the controls: when the first enemy walks into the
+  // home zone, and how often the keep still stands at 5:00 and 7:00. And how long won games last.
+  const clockRows = [];
+  for (const name of names.filter((x) => ['idle', 'kid', 'parent', 'rush'].includes(x))) {
+    for (const level of levels) {
+      const mine = games.filter((g, i) => metas[i].part === 'bots' && metas[i].name === name && metas[i].level === level && done(g));
+      if (!mine.length) continue;
+      const me = mine.map((g) => g.players[0]);
+      const visit = me.map((p) => (p.intrudedAt === null || p.intrudedAt === undefined ? Infinity : p.intrudedAt));
+      const fell = me.map((p) => (p.keepFellAt === null || p.keepFellAt === undefined ? Infinity : p.keepFellAt));
+      const standing = (s) => pct(fell.filter((x) => x >= s).length / fell.length);
+      const won = mine.filter((g) => g.winner === 0).map((g) => g.seconds);
+      clockRows.push([name, level, mine.length, clock(median(visit)), pct(visit.filter((x) => x >= 150).length / visit.length), clock(median(fell)), standing(300), standing(420), clock(median(won))]);
+      data[`clock:${name}:${level}`] = { games: mine.length, visitor: median(visit), visitorAfter230: visit.filter((x) => x >= 150).length / visit.length, keepFell: median(fell), standing5: fell.filter((x) => x >= 300).length / fell.length, standing7: fell.filter((x) => x >= 420).length / fell.length, wonSeconds: median(won) };
+    }
+  }
+  if (clockRows.length) {
+    lines.push('');
+    lines.push('The clock: when the first enemy walked into the person\'s home zone, when the person\'s keep fell (medians;');
+    lines.push('"-" is never), how often it still stood at 5:00 and 7:00, and how long the person\'s won games lasted.');
+    lines.push(grid(['strategy', 'level', 'games', 'first visitor', 'at 2:30 or later', 'keep fell', 'stood at 5:00', 'at 7:00', 'won games last'], clockRows, 2));
+  }
   // Strategy against strategy.
   if (vsNames.length > 1) {
     const vsGames = games.filter((g, i) => metas[i].part === 'vs');
@@ -668,7 +727,7 @@ async function pacingProbe(ctx) {
   lines.push(`PACING: how games go, ${ctx.difficulty} bots, random factions, on every map.`);
   lines.push(`${N} games a map. ${ctx.setup()}.`);
   lines.push(standsOn(t));
-  const rows1 = [], rows2 = [], rows3 = [], data = { size: N, maps: {} };
+  const rows1 = [], rows2 = [], rows3 = [], rows4 = [], data = { size: N, maps: {} };
   const actionUse = {};   // action id -> { uses, minutes }
   for (const map of maps) {
     const mine = games.filter((g, i) => jobs[i].map === map).filter(good);
@@ -694,13 +753,18 @@ async function pacingProbe(ctx) {
     rows2.push([map, num(median(fin.map((g) => g.round)), 0), Object.entries(rounds).sort((a, b) => a[0] - b[0]).map(([r, n]) => `r${r}:${n}`).join(' '),
       clock(median(hits)), `${mine.length - hits.length}`, clock(median(razes)), `${mine.length - razes.length}`]);
     rows3.push([map, num(perMin((p) => p.stats.trained)), num(perMin((p) => p.stats.earned), 0), num(perMin((p) => p.stats.spent), 0),
-      num(median(players.map((p) => p.goldAtEnd)), 0), num(median(players.map((p) => p.goldMean)), 0), pct(capShare)]);
+      num(median(players.map((p) => p.goldAtEnd)), 0), num(median(players.map((p) => p.goldMean)), 0), num(mean(players.map((p) => p.goldMean)), 0),
+      pct(players.filter((p) => p.goldMean > 600).length / (players.length || 1)), pct(capShare)]);
+    const peak = (f) => { const xs = players.map(f).filter(Number.isFinite); return xs.length ? `${num(median(xs), 0)} (${num(Math.max(...xs), 0)})` : '-'; };
+    rows4.push([map, peak((p) => p.popMax), peak((p) => p.unitsMax), peak((p) => p.troopsMax)]);
     data.maps[map] = {
       games: mine.length, lengths: { min: Math.min(...lens), q1: quantile(lens, 0.25), median: median(lens), q3: quantile(lens, 0.75), max: Math.max(...lens) },
       ends: { conquest: k('conquest'), time: k('time'), draw: k('draw'), unfinished: k('unfinished') }, rounds,
       firstKeepHit: { median: median(hits), never: mine.length - hits.length }, firstRazed: { median: median(razes), never: mine.length - razes.length },
       perPlayerMinute: { trained: perMin((p) => p.stats.trained), earned: perMin((p) => p.stats.earned), spent: perMin((p) => p.stats.spent) },
-      goldAtEnd: median(players.map((p) => p.goldAtEnd)), goldHeld: median(players.map((p) => p.goldMean)), capShare,
+      goldAtEnd: median(players.map((p) => p.goldAtEnd)), goldHeld: median(players.map((p) => p.goldMean)), goldHeldMean: mean(players.map((p) => p.goldMean)),
+      richShare: players.filter((p) => p.goldMean > 600).length / (players.length || 1), capShare,
+      popMax: players.map((p) => p.popMax), unitsMax: players.map((p) => p.unitsMax), troopsMax: players.map((p) => p.troopsMax),
     };
   }
   lines.push('');
@@ -710,9 +774,14 @@ async function pacingProbe(ctx) {
   lines.push('When things happen. "none" counts the games where it never did.');
   lines.push(grid(['map', 'round ended', 'rounds', 'first keep hit', 'none', 'first building falls', 'none'], rows2));
   lines.push('');
-  lines.push('Money and might, per player. Rates are per minute of fighting. "Gold held" is the median of each player\'s average pile.');
-  lines.push(grid(['map', 'units trained', 'earned', 'spent', 'gold left at end', 'gold held', 'time at pop cap'], rows3));
+  lines.push('Money and might, per player. Rates are per minute of fighting. "Gold held" is each player\'s average pile over the');
+  lines.push('fighting, as the median and the mean of players, and the share of players whose average was over 600.');
+  lines.push(grid(['map', 'units trained', 'earned', 'spent', 'gold left at end', 'gold held', 'mean', 'over 600', 'time at pop cap'], rows3));
   lines.push('  Units trained counts barracks troops too. Earned counts bounties too.');
+  lines.push('');
+  lines.push('The most each player ever had at once, as the median of players (and the most of all): pop (party units, as the');
+  lines.push('cap counts them), units on the map (barracks troops and summons too), and barracks troops alone.');
+  lines.push(grid(['map', 'pop', 'units on the map', 'barracks troops'], rows4));
   lines.push('');
   lines.push('How often each action is used, per player who has it, per 10 minutes of fighting:');
   lines.push(grid(['action', 'uses', 'per 10 min'], Object.entries(actionUse).map(([id, a]) => [`${a.name} (${id})`, a.uses, num((a.uses / (a.minutes || 1)) * 10)])));
@@ -836,14 +905,44 @@ function unlockKey(f, id) {
 
 const MARGIN = 0.05;   // a fight closer than this (in share of money's worth left) is a tie
 
+// Each matchup is fought the way those units are used. Two front-line units meet bare. A matchup
+// with a shooter or a thrower in it is fought with a front line on both sides (runDuel's screen):
+// nobody sends archers down the road alone. A matchup with a helper in it (a healer, the Bard, the
+// Skunk, whose help does not add up when there are many) is fought as a few of them in a big
+// party: each side brings a full budget of conscripts and a quarter budget of the unit being
+// tried. Rams only knock on buildings, and sit out.
+const SCREEN = 0.5;
+const HELPER = { screen: 1, part: 0.25 };
+const fronty = (d) => { const role = roleOf(d); return role === 'front' || role === 'keg'; };
+const helper = (d) => roleOf(d) === 'support' || !!d.traits.stink;
+
 async function unitsProbe(ctx) {
   const N = ctx.size('units');
+  const screen = ctx.screen ?? SCREEN;
   const entries = [];
   for (const f of ctx.factions) for (const key of massKeys(f)) entries.push({ faction: f, key });
+  const name = (e) => FACTIONS[e.faction].units[e.key].name;
+  const def = (e) => FACTIONS[e.faction].units[e.key];
+  // How a matchup is judged: 'bare', 'screen', or 'helper'.
+  const formatOf = (i, j) => {
+    const a = def(entries[i]), b = def(entries[j]);
+    if (screen <= 0 || a.traits.buildingsOnly || b.traits.buildingsOnly) return 'bare';
+    if (helper(a) || helper(b)) return 'helper';
+    return fronty(a) && fronty(b) ? 'bare' : 'screen';
+  };
   const jobs = [], metas = [];
   for (let i = 0; i < entries.length; i++) for (let j = i + 1; j < entries.length; j++) for (const side of [0, 1]) for (let g = 0; g < N; g++) {
-    jobs.push({ type: 'duel', a: entries[i], b: entries[j], side, seed: seedFor(ctx.seed, 'duel', g, side), dt: ctx.dt, budget: ctx.budget });
-    metas.push({ i, j });
+    jobs.push({ type: 'duel', a: entries[i], b: entries[j], side, seed: seedFor(ctx.seed, 'duel', g, side), dt: ctx.dt, budget: ctx.budget, formation: ctx.formation });
+    metas.push({ i, j, format: 'bare' });
+  }
+  for (let i = 0; i < entries.length; i++) for (let j = i + 1; j < entries.length; j++) {
+    const format = formatOf(i, j);
+    if (format === 'bare') continue;
+    const how = format === 'helper' ? HELPER : { screen, part: 1 };
+    for (const side of [0, 1]) for (let g = 0; g < N; g++) {
+      jobs.push({ type: 'duel', a: entries[i], b: entries[j], side, seed: seedFor(ctx.seed, `duel-${format}`, g, side), dt: ctx.dt, budget: ctx.budget, formation: ctx.formation, ...how });
+      metas.push({ i, j, format });
+    }
   }
   const siegeAt = jobs.length;
   for (let i = 0; i < entries.length; i++) for (const target of ['tower', 'keep']) {
@@ -856,75 +955,110 @@ async function unitsProbe(ctx) {
   const fell = fights.filter((r) => !good(r)).length + sieges.filter((r) => !good(r)).length;
   const timedOut = fights.filter((r) => good(r) && r.timedOut).length;
   const walked = fights.filter((r) => good(r) && r.walkedOff).length;
-  // Each pairing's average: the share of its own money's worth each side kept.
-  const pair = new Map();
+  // Each pairing's average, in each format: the share of its own money's worth each side kept.
+  const pairs = { bare: new Map(), screen: new Map(), helper: new Map() };
   fights.forEach((r, k) => {
     if (!good(r)) return;
     const { i, j } = metas[k];
+    const bag = pairs[metas[k].format];
     const key = `${i}|${j}`;
-    const p = pair.get(key) || { i, j, sa: [], sb: [], secs: [] };
+    const p = bag.get(key) || { i, j, sa: [], sb: [], secs: [] };
     p.sa.push(r.a.left / r.a.worth); p.sb.push(r.b.left / r.b.worth); p.secs.push(r.seconds);
-    pair.set(key, p);
+    bag.set(key, p);
   });
   const siegeOf = (x, target) => sieges.find((r, k) => metas[siegeAt + k].i === x && metas[siegeAt + k].target === target);
-  const name = (e) => FACTIONS[e.faction].units[e.key].name;
-  const def = (e) => FACTIONS[e.faction].units[e.key];
-  // Units that never fight back (rams, healers, the Bard) are a free win for everybody, so the
-  // tables leave them out as foes. They still get a row of their own.
+  // Units that never fight back (rams, healers, the Bard) are a free win for everybody in a bare
+  // fight, so the bare table leaves them out as foes. In a party, only rams sit out.
   const sitsOut = (e) => {
     const d = def(e), role = roleOf(d);
     if (d.traits.buildingsOnly) return 'only hits buildings';
     if (role === 'support' || (!(d.dmg > 0) && role !== 'keg')) return 'does not really fight';
     return null;
   };
-  const per = entries.map(() => ({ kept: [], w: 0, d: 0, l: 0, n: 0, vs: [] }));
-  for (const p of pair.values()) {
-    const sa = mean(p.sa), sb = mean(p.sb), m = sa - sb;
-    for (const [x, o, mine, mm] of [[p.i, p.j, sa, m], [p.j, p.i, sb, -m]]) {
-      if (sitsOut(entries[o])) continue;
-      per[x].kept.push(mine);
-      per[x].vs.push({ o, m: mm });
-      per[x].n++;
-      if (mm > MARGIN) per[x].w++; else if (mm < -MARGIN) per[x].l++; else per[x].d++;
+  // Per unit: each matchup's margin (points of worth kept ahead of the foe), from `pick`.
+  const tableOf = (pick) => {
+    const per = entries.map(() => ({ kept: [], w: 0, d: 0, l: 0, n: 0, vs: [] }));
+    for (let i = 0; i < entries.length; i++) for (let j = i + 1; j < entries.length; j++) {
+      const got = pick(i, j);
+      if (!got) continue;
+      const sa = mean(got.p.sa), sb = mean(got.p.sb), m = sa - sb;
+      for (const [x, o, mine, mm] of [[i, j, sa, m], [j, i, sb, -m]]) {
+        if (got.skip(entries[o])) continue;
+        per[x].kept.push(mine);
+        per[x].vs.push({ o, m: mm, format: got.format });
+        per[x].n++;
+        if (mm > MARGIN) per[x].w++; else if (mm < -MARGIN) per[x].l++; else per[x].d++;
+      }
     }
-  }
+    return per;
+  };
+  const bareSkip = (e) => !!sitsOut(e), partySkip = (e) => !!def(e).traits.buildingsOnly;
+  const per = tableOf((i, j) => { const p = pairs.bare.get(`${i}|${j}`); return p ? { p, skip: bareSkip, format: 'bare' } : null; });
+  const judged = tableOf((i, j) => {
+    const format = formatOf(i, j);
+    const p = pairs[format].get(`${i}|${j}`);
+    return p ? { p, skip: format === 'bare' ? bareSkip : partySkip, format } : null;
+  });
+  const wonOf = (r) => (r.n ? (r.w + r.d / 2) / r.n : null);
+  const nScreened = fights.filter((r, k) => metas[k].format === 'screen').length;
+  const nHelped = fights.filter((r, k) => metas[k].format === 'helper').length;
   const lines = [];
   lines.push(`UNITS: staged fights. About ${ctx.budget} money's worth of one unit against the same of another, set down facing each`);
   lines.push('other on a long flat road, strung out the way a party leaves its gate. No bots, no buildings in reach, and no');
   lines.push('actions. Each faction\'s own prices and static abilities apply. Splash and range count for more in bigger fights,');
   lines.push(`so try --budget 400 or 1200 too. Every pairing of ${entries.length} units, fought from both ends of the road, ${N} time${N > 1 ? 's' : ''} each.`);
-  lines.push(`Stands on ${fights.length} fights: ${timedOut} ran out of time (90 s), ${walked} ended with one side walking off past the other, ${fell} fell over.`);
+  lines.push(`Stands on ${fights.length} fights (${nScreened} with a front line, ${nHelped} as helpers in a party): ${timedOut} ran out of time (90 s), ${walked} ended with one side walking off past the other, ${fell} fell over.`);
   const quiet = entries.filter((e) => sitsOut(e));
   lines.push(`"Kept" is the average share of its own money's worth still standing at the end (health counts). "Won" counts`);
-  lines.push(`matchups where it kept more than ${Math.round(MARGIN * 100)} points more than its foe (a closer one is half a win). Both leave out`);
-  lines.push(`foes that never fight back, which are a free win for everybody: ${quiet.map((e) => unitLabel(e.faction, e.key)).join(', ')}.`);
+  lines.push(`matchups where it kept more than ${Math.round(MARGIN * 100)} points more than its foe (a closer one is half a win).`);
   lines.push('');
+  lines.push(`Bare: one unit against the other, and nothing else. Foes that never fight back are a free win for everybody, so`);
+  lines.push(`they are left out as foes: ${quiet.map((e) => unitLabel(e.faction, e.key)).join(', ')}.`);
+  const fmt = (v) => `${unitLabel(entries[v.o].faction, entries[v.o].key)} ${v.m >= 0 ? '+' : ''}${Math.round(v.m * 100)}`;
+  const costOf = (x) => { const tw = siegeOf(x, 'tower'); return good(tw) ? tw.cost : ctxCost(fights, metas, x); };
   const rows = entries.map((e, x) => {
     const r = per[x];
     const vs = [...r.vs].sort((a, b) => b.m - a.m);
-    const fmt = (v) => `${unitLabel(entries[v.o].faction, entries[v.o].key)} ${v.m >= 0 ? '+' : ''}${Math.round(v.m * 100)}`;
-    const tw = siegeOf(x, 'tower');
-    const cost = good(tw) ? tw.cost : ctxCost(fights, metas, x);
-    return [unitLabel(e.faction, e.key), name(e), Number.isFinite(cost) ? Math.round(cost) : '-', pct(mean(r.kept)), pct(r.n ? (r.w + r.d / 2) / r.n : null),
+    const cost = costOf(x);
+    return [unitLabel(e.faction, e.key), name(e), Number.isFinite(cost) ? Math.round(cost) : '-', pct(mean(r.kept)), pct(wonOf(r)),
       vs.slice(0, 3).map(fmt).join(', '), vs.slice(-3).reverse().map(fmt).join(', ')];
   });
   lines.push(grid(['unit', 'name', 'cost', 'kept', 'won', 'beats most (points kept ahead)', 'loses to most'], rows, 2));
+  lines.push('');
+  const ns = Math.max(1, Math.round((ctx.budget * screen) / FACTIONS.men.units.conscript.cost));
+  const nh = Math.round((ctx.budget * HELPER.screen) / FACTIONS.men.units.conscript.cost);
+  lines.push(`Judged, each matchup the way those units are used. Two front-line units meet bare, as above. A matchup with a`);
+  lines.push(`shooter or a thrower in it is fought with a front line on both sides: ${ns} of each side's own conscripts in front, the`);
+  lines.push(`unit being tried behind. A matchup with a helper in it (${entries.filter((e) => helper(def(e))).map((e) => unitLabel(e.faction, e.key)).join(', ')}) is fought as a few`);
+  lines.push(`helpers in a big party: ${nh} conscripts and ${Math.round(ctx.budget * HELPER.part)} money's worth of the unit being tried, each side. Only rams sit out as foes.`);
+  lines.push('"won" is over every matchup, "front" over front-line foes, and "shooters" over the rest (shooters, throwers, and helpers).');
+  const rowsJ = entries.map((e, x) => {
+    const r = judged[x];
+    const vs = [...r.vs].sort((a, b) => b.m - a.m);
+    const part = (want) => {
+      const xs = r.vs.filter((v) => fronty(def(entries[v.o])) === want);
+      return xs.length ? pct(xs.reduce((s, v) => s + (v.m > MARGIN ? 1 : v.m < -MARGIN ? 0 : 0.5), 0) / xs.length) : '-';
+    };
+    return [unitLabel(e.faction, e.key), name(e), roleOf(def(e)), pct(mean(r.kept)), pct(wonOf(r)), part(true), part(false),
+      vs.slice(0, 3).map(fmt).join(', '), vs.slice(-3).reverse().map(fmt).join(', ')];
+  });
+  lines.push(grid(['unit', 'name', 'role', 'kept', 'won', 'front', 'shooters', 'beats most (points kept ahead)', 'loses to most'], rowsJ, 3));
   const flags = [];
   entries.forEach((e, x) => {
-    const r = per[x];
-    if (!r.n) return;
-    const won = (r.w + r.d / 2) / r.n;
-    const why = sitsOut(e);
-    if (won >= 0.85) flags.push(`${unitLabel(e.faction, e.key)} (${name(e)}) beats nearly everything for its money: won ${pct(won)} of ${r.n} matchups.`);
-    if (won <= 0.15) flags.push(`${unitLabel(e.faction, e.key)} (${name(e)}) loses to nearly everything for its money: won ${pct(won)} of ${r.n} matchups${why ? `. It ${why}, so that is no surprise` : ''}.`);
+    const r = judged[x];
+    if (!r.n || def(e).traits.buildingsOnly) return;
+    const won = wonOf(r);
+    if (won > 0.85) flags.push(`${unitLabel(e.faction, e.key)} (${name(e)}) beats nearly everything for its money: won ${pct(won)} of ${r.n} matchups.`);
+    if (won < 0.2) flags.push(`${unitLabel(e.faction, e.key)} (${name(e)}) loses to nearly everything for its money: won ${pct(won)} of ${r.n} matchups.`);
   });
   lines.push('');
-  lines.push(flags.length ? 'Flags:' : 'No unit beats or loses to nearly everything.');
+  lines.push(flags.length ? 'Flags (judged; over 85% or under 20%):' : 'No unit wins over 85% or under 20% of its judged matchups.');
   for (const f of flags) lines.push(`  ${f}`);
   // Knocking things down.
   lines.push('');
-  lines.push('Knocking things down: a column of one unit walks up to the Men\'s Watch Tower (450 health, shoots 230) and, separately,');
-  lines.push(`to the Men's keep (2600 health, shoots 250). "Least" is the smallest group that knocked it down within 150 s, trying`);
+  const tw = FACTIONS.men.buildings.tower, kp = FACTIONS.men.buildings.keep;
+  lines.push(`Knocking things down: a column of one unit walks up to the Men's Watch Tower (${tw.hp} health, shoots ${tw.shoots.range}) and, separately,`);
+  lines.push(`to the Men's keep (${kp.hp} health, shoots ${kp.shoots.range}). "Least" is the smallest group that knocked it down within 150 s, trying`);
   lines.push(`about ${[60, 120, 240, 480, 960, 1920, 2880].join(', ')} and so on in money. "Seconds" is from 150 beyond its reach. The last columns use ${SIEGE_FIXED} money's worth.`);
   const fmtLeast = (r) => (!good(r) ? 'fell over' : r.least ? `${r.least.worth} (${r.least.n})` : 'could not');
   const fmtFixed = (r) => (!good(r) ? '-' : r.atFixed.fell ? `${num(r.atFixed.seconds, 0)} s` : `stood at ${pct(r.atFixed.hpLeft)}`);
@@ -945,14 +1079,183 @@ async function unitsProbe(ctx) {
   return {
     name: 'units', text: lines.join('\n'),
     data: {
-      size: N, entries, margin: MARGIN,
-      units: entries.map((e, x) => ({ ...e, name: name(e), kept: mean(per[x].kept), won: per[x].n ? (per[x].w + per[x].d / 2) / per[x].n : null, w: per[x].w, d: per[x].d, l: per[x].l, n: per[x].n,
-        vs: Object.fromEntries(per[x].vs.map((v) => [unitLabel(entries[v.o].faction, entries[v.o].key), Math.round(v.m * 1000) / 1000])) })),
+      size: N, entries, margin: MARGIN, budget: ctx.budget, screen,
+      units: entries.map((e, x) => ({ ...e, name: name(e), role: roleOf(def(e)), kept: mean(per[x].kept), won: wonOf(per[x]), w: per[x].w, d: per[x].d, l: per[x].l, n: per[x].n,
+        vs: Object.fromEntries(per[x].vs.map((v) => [unitLabel(entries[v.o].faction, entries[v.o].key), Math.round(v.m * 1000) / 1000])),
+        judged: { kept: mean(judged[x].kept), won: wonOf(judged[x]), w: judged[x].w, d: judged[x].d, l: judged[x].l, n: judged[x].n,
+          vs: Object.fromEntries(judged[x].vs.map((v) => [unitLabel(entries[v.o].faction, entries[v.o].key), Math.round(v.m * 1000) / 1000])) } })),
       flags, siegeFlags: sflags,
       sieges: sieges.map((r, k) => ({ ...metas[siegeAt + k], ...r })),
-      fights: fights.map((r, k) => (good(r) ? { i: metas[k].i, j: metas[k].j, side: r.side, seed: r.seed, a: r.a, b: r.b, seconds: r.seconds, timedOut: r.timedOut, walkedOff: r.walkedOff } : { ...metas[k], error: r.error })),
+      fights: fights.map((r, k) => (good(r) ? { i: metas[k].i, j: metas[k].j, format: metas[k].format, side: r.side, seed: r.seed, a: r.a, b: r.b, seconds: r.seconds, timedOut: r.timedOut, walkedOff: r.walkedOff } : { ...metas[k], error: r.error })),
     },
   };
+}
+
+// ------------------------------------------------------------------------------------------------
+// siege
+// ------------------------------------------------------------------------------------------------
+
+// Siege parties: 4 siege units and an escort of 8, the size of a round 4 wave or so.
+const PARTIES_FOR_SIEGE = [
+  { name: '2 rams, 2 catapults, 5 conscripts, 3 archers', group: { ram: 2, catapult: 2, conscript: 5, archer: 3 } },
+  { name: '4 catapults, 5 conscripts, 3 archers', group: { catapult: 4, conscript: 5, archer: 3 } },
+  { name: '4 rams, 5 conscripts, 3 archers', group: { ram: 4, conscript: 5, archer: 3 } },
+];
+const SIEGE_BOOSTS = [[], ['b_blades', 'b_armor']];
+
+async function siegeProbe(ctx) {
+  const fs = ctx.factions;
+  const limit = 600;
+  const jobs = [], metas = [];
+  for (const f of fs) for (const key of massKeys(f)) for (const target of ['tower', 'keep']) {
+    jobs.push({ type: 'raid', faction: f, group: { [key]: 1 }, target, seed: seedFor(ctx.seed, 'lone', f, key, target), dt: ctx.dt, limit });
+    metas.push({ part: 'lone', f, key, target });
+  }
+  for (const f of fs) for (const [pi, party] of PARTIES_FOR_SIEGE.entries()) for (const boosts of SIEGE_BOOSTS) {
+    jobs.push({ type: 'raid', faction: f, group: party.group, target: 'keep', upgrades: boosts, seed: seedFor(ctx.seed, 'raid', f, pi, boosts.length), dt: ctx.dt, limit });
+    metas.push({ part: 'party', f, pi, boosts: boosts.join(' ') || 'none' });
+  }
+  const results = await ctx.run(jobs, 'siege');
+  const fell = results.filter((r) => !good(r)).length;
+  const lines = [];
+  lines.push('SIEGE: buildings against attackers, with nobody to help them but their own shooting. The targets are the Men\'s');
+  lines.push(`Watch Tower and keep. Every unit alone, then siege parties. Each try stops after ${limit} s. ${ctx.setup()}.`);
+  lines.push(`Stands on ${results.length} tries, ${fell} fell over.`);
+  const show = (r) => (!good(r) ? 'fell over' : r.fell ? clock(r.seconds) : r.left ? `stood at ${pct(r.hpLeft)}` : `held (${pct(r.hpLeft)})`);
+  const lone = (f, key, target) => results.find((r, k) => metas[k].part === 'lone' && metas[k].f === f && metas[k].key === key && metas[k].target === target);
+  lines.push('');
+  lines.push('One unit alone: how long until the building falls (minutes:seconds), or "held" when the building won (and its health');
+  lines.push('left), or "stood" when time ran out with the unit still there.');
+  const rowsLone = [];
+  for (const f of fs) for (const key of massKeys(f)) {
+    rowsLone.push([unitLabel(f, key), FACTIONS[f].units[key].name, show(lone(f, key, 'tower')), show(lone(f, key, 'keep'))]);
+  }
+  lines.push(grid(['unit', 'name', 'tower', 'keep'], rowsLone, 2));
+  lines.push('');
+  lines.push('Siege parties against a keep, set down together outside its reach. Everything unlocked; boosts as named.');
+  const head = ['faction'];
+  for (const party of PARTIES_FOR_SIEGE) for (const boosts of SIEGE_BOOSTS) head.push(`${party.name.split(',')[0]}${boosts.length ? ' +' + boosts.map((b) => b.slice(2)).join('+') : ''}`);
+  const rowsParty = fs.map((f) => {
+    const row = [f];
+    PARTIES_FOR_SIEGE.forEach((party, pi) => SIEGE_BOOSTS.forEach((boosts) => {
+      const k = metas.findIndex((m) => m.part === 'party' && m.f === f && m.pi === pi && m.boosts === (boosts.join(' ') || 'none'));
+      const r = results[k];
+      row.push(good(r) && r.fell ? `${clock(r.seconds)} (${r.left} left)` : show(r));
+    }));
+    return row;
+  });
+  lines.push(`Parties: ${PARTIES_FOR_SIEGE.map((p) => p.name).join('; ')}.`);
+  lines.push(grid(head, rowsParty));
+  return { name: 'siege', text: lines.join('\n'), data: { limit, results: results.map((r, k) => ({ ...metas[k], ...r })) } };
+}
+
+// ------------------------------------------------------------------------------------------------
+// cards
+// ------------------------------------------------------------------------------------------------
+
+// Is a card worth taking? The usage probe's "won when picked" is only a hint: bots pick by the
+// situation they are in. So here two bots of the same faction play the desert, and they differ in
+// one thing only: one always takes the card when it is offered, and the other never does. Both
+// pick every other card on purpose (no random picks). The share the taker wins says what the card
+// is worth against whatever else would have been picked.
+async function cardsProbe(ctx) {
+  const N = ctx.size('cards');
+  const fs = ctx.factions;
+  const ids = ctx.cards || UPGRADE_ORDER;
+  const jobs = [], metas = [];
+  for (const id of ids) for (const f of fs) for (const flip of [0, 1]) for (let g = 0; g < N; g++) {
+    const key = id.startsWith('u_') ? unlockKey(f, id) : id;
+    const yes = { pickSense: 1, taste: { [key]: 50 } }, no = { pickSense: 1, taste: { [key]: -50 } };
+    jobs.push(ctx.match({ map: 'desert', factions: [f, f], levels: ctx.difficulty, seatTunes: flip ? [no, yes] : [yes, no], seed: seedFor(ctx.seed, 'cards', id, f, flip, g) }));
+    metas.push({ id, f, yes: flip ? 1 : 0 });
+  }
+  const games = await ctx.run(jobs, 'cards');
+  const t = tally(games);
+  const lines = [];
+  lines.push(`CARDS: is each upgrade card worth taking? ${ctx.difficulty} bots, the same faction in both seats, on the desert. One seat`);
+  lines.push('always takes the card when it is offered, the other never does, and otherwise they pick alike. Every faction,');
+  lines.push(`both ways round, ${N} game${N === 1 ? '' : 's'} each: ${2 * N * fs.length} games a card. ${ctx.setup()}.`);
+  lines.push(standsOn(t));
+  lines.push('"Taker won" is the share the taker won (a draw is half). Over about 65% is a must-pick; under about 35%, a trap.');
+  lines.push('"Taken" is how many times the taker took it a game, on average.');
+  const rows = [], data = { size: N, cards: {} };
+  for (const id of ids) {
+    const r = wdl();
+    const byF = Object.fromEntries(fs.map((f) => [f, wdl()]));
+    let taken = 0, n = 0;
+    games.forEach((g, i) => {
+      const m = metas[i];
+      if (m.id !== id || !done(g)) return;
+      const s = scoreFor(g, g.players[m.yes].team);
+      addScore(r, s); addScore(byF[m.f], s);
+      taken += g.players[m.yes].picks.filter((x) => x === id).length;
+      n++;
+    });
+    const name = UPGRADES[id].name || (id.startsWith('u_') ? `unlock ${id.slice(2).replace(/(\d)$/, ' $1')}` : id === 's_static' ? 'stronger static' : id === 's_action' ? 'stronger action' : id);
+    const flag = share(r) > 0.65 ? 'must-pick?' : share(r) < 0.35 ? 'trap?' : '';
+    rows.push([id, name, r.n, pct(share(r)), span(interval(r)), num(n ? taken / n : null), fs.map((f) => pct(share(byF[f]))).join(' '), flag]);
+    data.cards[id] = { ...r, share: share(r), interval: interval(r), taken: n ? taken / n : null, byFaction: byF };
+  }
+  lines.push(grid(['card', 'name', 'games', 'taker won', '95% interval', 'taken', `by faction (${fs.map((f) => SHORT[f] || f).join(' ')})`, ''], rows, 2));
+  lines.push(...errorNotes(t));
+  data.games = games;
+  return { name: 'cards', text: lines.join('\n'), data };
+}
+
+// ------------------------------------------------------------------------------------------------
+// couch
+// ------------------------------------------------------------------------------------------------
+
+// Scripted people together on one side of a team map, against bots. 'bot' is a bot friend at the
+// same level as the enemy. People take the first seats of team 0; every other seat is a bot.
+export const COUCH = [
+  { id: 'parent+kid', map: 'meadow', people: ['parent', 'kid'] },
+  { id: 'kid+kid', map: 'meadow', people: ['kid', 'kid'] },
+  { id: 'parent+kid+kid', map: 'volcano', people: ['parent', 'kid', 'kid'] },
+  { id: 'parent+bot', map: 'meadow', people: ['parent', 'bot'] },
+  { id: 'kid+bot', map: 'meadow', people: ['kid', 'bot'] },
+  { id: 'kid+kid+bot', map: 'volcano', people: ['kid', 'kid', 'bot'] },
+];
+
+async function couchProbe(ctx) {
+  const N = ctx.size('couch');
+  const levels = ctx.levels || DIFFICULTY_ORDER;
+  const lineups = ctx.strategies ? COUCH.filter((c) => ctx.strategies.includes(c.id)) : COUCH;
+  const jobs = [], metas = [];
+  for (const c of lineups) for (const level of levels) for (let g = 0; g < N; g++) {
+    const n = MAPS[c.map].slots.length;
+    const drivers = Array.from({ length: n }, (_, i) => (c.people[i] && c.people[i] !== 'bot' ? c.people[i] : null));
+    jobs.push(ctx.match({ map: c.map, factions: ctx.randomFactions(seedFor(ctx.seed, 'couch-factions', c.id, level, g), n), levels: level, drivers, seed: seedFor(ctx.seed, 'couch', c.id, level, g) }));
+    metas.push({ id: c.id, level });
+  }
+  const games = await ctx.run(jobs, 'couch');
+  const t = tally(games);
+  const lines = [];
+  lines.push('COUCH: scripted people on one side of a team map, against bots. The game is made for this: a parent and a');
+  lines.push('child, or two children, side by side. "bot" in a lineup is a bot friend at the same level as the enemy.');
+  lines.push(`${N} games for each lineup and level, random factions in every seat. ${ctx.setup()}.`);
+  lines.push(standsOn(t));
+  lines.push('');
+  lines.push('Each cell: games the people\'s side won, the share, the median length of the games it won, and how they ended.');
+  const rows = [], data = { size: N, rows: [] };
+  for (const c of lineups) {
+    const row = [c.id, c.map];
+    const d = { id: c.id, map: c.map, people: c.people, levels: {} };
+    for (const level of levels) {
+      const mine = games.filter((g, i) => metas[i].id === c.id && metas[i].level === level);
+      const r = wdl(), won = [];
+      for (const g of mine) if (done(g)) { addScore(r, scoreFor(g, 0)); if (g.winner === 0) won.push(g.seconds); }
+      row.push(`${r.w + r.d / 2}/${r.n}`, pct(share(r)), clock(median(won)), endsOf(mine, 0));
+      d.levels[level] = { ...r, share: share(r), interval: interval(r), wonSeconds: median(won), ends: endsOf(mine, 0) };
+    }
+    rows.push(row);
+    data.rows.push(d);
+  }
+  lines.push(grid(['lineup', 'map', ...levels.flatMap((l) => [`${l}: won`, 'share', 'won in', 'ends'])], rows, 2));
+  lines.push(...errorNotes(t));
+  data.games = games;
+  data.meta = metas;
+  return { name: 'couch', text: lines.join('\n'), data };
 }
 
 // What one of a unit actually cost its side in the staged fights (its faction's prices).
@@ -970,8 +1273,8 @@ function ctxCost(fights, metas, x) {
 // All of it
 // ------------------------------------------------------------------------------------------------
 
-export const PROBES = { factions: factionsProbe, usage: usageProbe, mirror: mirrorProbe, teams: teamsProbe, ladder: ladderProbe, styles: stylesProbe, pacing: pacingProbe, units: unitsProbe };
-export const PROBE_ORDER = ['factions', 'usage', 'mirror', 'teams', 'ladder', 'styles', 'pacing', 'units'];
+export const PROBES = { factions: factionsProbe, usage: usageProbe, mirror: mirrorProbe, teams: teamsProbe, ladder: ladderProbe, styles: stylesProbe, couch: couchProbe, pacing: pacingProbe, units: unitsProbe, siege: siegeProbe, cards: cardsProbe };
+export const PROBE_ORDER = ['factions', 'usage', 'mirror', 'teams', 'ladder', 'styles', 'couch', 'pacing', 'units', 'siege', 'cards'];
 
 // Runs the named probes, in the order given. Gives { text, data }.
 export async function runProbes(names, options = {}) {
@@ -992,7 +1295,7 @@ export async function runProbes(names, options = {}) {
   const text = [head, ...sections.map((s) => `${rule}\n${s.text}`)].join('\n\n') + '\n';
   const data = {
     tool: 'tools/balance.mjs',
-    options: { probes: list, modest, seed: ctx.seed, dt: ctx.dt, difficulty: ctx.difficulty, levels: ctx.levels, factions: ctx.factions, maps: ctx.maps, games: ctx.games, minutes: ctx.minutes, gameOptions: ctx.options, strategies: ctx.strategies, budget: ctx.budget },
+    options: { probes: list, modest, seed: ctx.seed, dt: ctx.dt, difficulty: ctx.difficulty, levels: ctx.levels, factions: ctx.factions, maps: ctx.maps, games: ctx.games, minutes: ctx.minutes, gameOptions: ctx.options, strategies: ctx.strategies, cards: ctx.cards, budget: ctx.budget, screen: ctx.screen, formation: ctx.formation, patch: ctx.patch, tune: ctx.tune },
     probes: Object.fromEntries(sections.map((s) => [s.name, s.data])),
   };
   return { text, data };
@@ -1017,8 +1320,9 @@ function parseArgs(argv) {
 
 const USAGE = `Usage: node tools/balance.mjs <probe>[,<probe>...] [options]
 Probes: ${PROBE_ORDER.join(', ')}, all
-Options: --games N  --maps a,b  --factions a,b  --difficulty normal  --strategies a,b  --budget 800  --dt 0.0333  --seed 1
+Options: --games N  --maps a,b  --factions a,b  --difficulty normal  --strategies a,b  --cards a,b  --budget 800  --screen 0.5  --formation march  --dt 0.0333  --seed 1
          --workers N  --json FILE  --out DIR  --minutes M  --rounds R  --round-time S
+         --patch FILE.mjs  --tune '{"normal":{"waveGap":40}}'
 Read the top of tools/balance.mjs for what each probe does.`;
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
@@ -1046,8 +1350,9 @@ if (isMain) {
   try {
     const { text, data } = await runProbes(names, {
       games: a.games, maps: listOf(a.maps), factions: listOf(a.factions), difficulty: typeof a.difficulty === 'string' ? a.difficulty : null,
-      strategies: listOf(a.strategies), dt: a.dt, seed: a.seed, workers: a.workers === undefined ? undefined : a.workers,
-      minutes: a.minutes, rounds: a.rounds, roundTime: a['round-time'], budget: a.budget, progress,
+      strategies: listOf(a.strategies), cards: listOf(a.cards), dt: a.dt, seed: a.seed, workers: a.workers === undefined ? undefined : a.workers,
+      minutes: a.minutes, rounds: a.rounds, roundTime: a['round-time'], budget: a.budget, screen: a.screen, formation: a.formation, progress,
+      patch: typeof a.patch === 'string' ? a.patch : null, tune: typeof a.tune === 'string' ? a.tune : null,
     });
     process.stdout.write(text);
     if (typeof a.json === 'string') writeFileSync(a.json, JSON.stringify(data));

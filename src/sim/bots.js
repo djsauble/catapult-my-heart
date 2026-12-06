@@ -22,16 +22,26 @@
 //
 // Levels use DIFFICULTY's knobs. `think` is how often a brain looks. `partySize` is how big a
 // wave it waits for. `buildRate` is how keen it is to build. `actionUse` is how keen it is to use
-// its action. `defend` is how quickly it notices trouble at home. Easy is slow, forgetful, and
-// small. Hard is quick, greedy, and picks its fights.
+// its action. `defend` is how quickly it notices trouble at home. A level's `plays` says the rest
+// in behaviour()'s own numbers, its `couch.plays` lies over that on the couch (a team map with two
+// people on a side; game.onCouch), and its `bots.plays` in a game of bots alone (game.withPeople).
+// Easy is slow, forgetful, and leaves its door open: it is made for a small child to beat. Normal
+// is a fair fight for a parent. Hard is quick and picks its fights. Normal and hard put up towers
+// where the roads come in, visit an enemy digging mines with nobody to guard them before their
+// usual time (an army waiting off the map counts: a brain reads the state freely), and come to a
+// friend's keep with a crowd at it. While it defends, a full wave waiting at home comes out to help
+// if the keep needs it, or marches on if it does not. A shooter that reaches farther than an archer
+// is trouble from where it stands, and is met there.
 //
 // Styles (adopt's `style`): 'balanced' (the default), 'rush' (early, small, and often), and
 // 'turtle' (towers, mines, and one big wave late).
 //
 // What a brain does each time it thinks, in order:
 //   1. looks round: its parties, its buildings, the enemy's army, and trouble near its stuff
-//   2. defends: sends the nearest parties home, and buys defenders, when something is attacked
-//   3. picks a target: the weakest enemy keep, the one its friends are already hitting
+//   2. defends: sends the nearest parties home, and buys defenders, when something is attacked;
+//      then helps a friend whose keep has a crowd at it
+//   3. picks a target: the weakest enemy keep, the one its friends are already hitting (easy would
+//      rather visit someone else)
 //   4. zones: sends party B to take a zone when that looks safe
 //   5. spends: mines, barracks, the special building, towers, then units for its parties
 //   6. marches: a full party goes down a route, in waves you can see coming
@@ -66,24 +76,24 @@ const DAYDREAMS = [
 // How a level plays, made from DIFFICULTY's knobs and a style.
 // ------------------------------------------------------------------------------------------------
 
-function behaviour(level, style) {
+function behaviour(level, style, couch = false, people = true) {
   const s = STYLES[style] || STYLES.balanced;
-  const skill = (level.buildRate + level.actionUse + level.defend) / 3;   // easy 0.32, normal 0.7, hard 1
+  const skill = (level.buildRate + level.actionUse + level.defend) / 3;   // easy 0.3, normal 0.7, hard 0.8
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
-  return {
+  const k = {
     skill,
     think: level.think,
     defend: level.defend,                                 // the chance a think notices trouble at home
-    noticeDelay: 15 * (1 - level.defend),                 // seconds before it even looks: easy 10.5, normal 4.5, hard 0
+    noticeDelay: 15 * (1 - level.defend),                 // seconds before it even looks: normal 4.5, hard 3
     actionUse: level.actionUse,                           // the chance a think remembers the action
     buildRate: level.buildRate,
     wave: clamp(Math.round(level.partySize * s.wave), 2, RULES.reserveMax),
     waveGrow: 0.05 + 0.5 * skill,                         // more units in a wave, round by round
-    firstWave: (70 + 200 * Math.pow(1 - skill, 1.6)) * s.first,   // no march before this: easy 178 s, normal 99, hard 70
+    firstWave: (70 + 200 * Math.pow(1 - skill, 1.6)) * s.first,   // no march before this: hard 85 s
     forget: clamp(0.4 * (1 - skill) - 0.02, 0, 0.5),      // the chance a think does nothing at all
     maxMines: clamp(Math.round((1 + 4 * level.buildRate) * s.mines), 1, 8),
     mineEvery: 30 / Math.max(0.2, level.buildRate),       // seconds between the mines it wants
-    waveGap: 20 + 60 * Math.pow(1 - skill, 1.3),          // seconds at least between waves: easy 56, normal 33, hard 20
+    waveGap: 20 + 60 * Math.pow(1 - skill, 1.3),          // seconds at least between waves: normal 33, hard 27
     maxBarracks: clamp(Math.round(0.5 + 2.5 * level.buildRate), 1, 4),
     barracksAt: 35 / Math.max(0.2, level.buildRate),
     towers: s.towers,
@@ -91,18 +101,47 @@ function behaviour(level, style) {
     hold: clamp(Math.round(level.partySize * 0.5 * s.hold), 2, 6),   // party B's size at home
     maxBuys: Math.round(2 + 8 * skill),
     counters: skill,                                      // how well it answers the enemy's army
-    recall: skill > 0.8,                                  // calls a marching party home when the keep is hurt
+    recall: skill > 0.75,                                 // calls a marching party home when the keep is hurt (hard)
     reinforce: skill > 0.6,
     push: s.wave >= 1,                                    // gathers both attack parties for one big wave
-    pushRound: Math.round(10.5 - 7.5 * skill),            // from this round on: easy 8, normal 5, hard 3
+    pushRound: Math.round(10.5 - 7.5 * skill),            // from this round on: normal 5, hard 4
     allIn: skill > 0.9,                                   // party B joins a big push when money is no object
-    lateRound: Math.round(9.5 - 2.5 * skill),             // and from this round on, it always does: easy 9, normal 8, hard 7
-    actionMin: 40 + 140 * skill,                          // how big a crowd it waits for, in money: normal 138, hard 180
+    lateRound: Math.round(9.5 - 2.5 * skill),             // and from this round on, it always does: normal 8, hard 7
+    actionMin: 40 + 140 * skill,                          // how big a crowd it waits for, in money: normal 138, hard 152
     pickSense: 0.35 + 0.65 * skill,                       // the chance it picks a card on purpose
     margin: 0.9 + 0.5 * skill,                            // how much stronger it wants its defense than the threat
     towerCap: Math.round(4 * level.buildRate),            // towers it will put up when it has money to spare
     feed: skill >= 0.5,                                   // lets a barracks fill the next wave
+    siege: 0.22,                                          // the share of an attack wave that is siege, once it has some
+    helper: 0.6,                                          // how much a party of 3 or more wants its one helper (was 0.25:
+                                                          // Treesingers and Bards were 1 to 2% of what bots spent)
+    variety: 0.05,                                        // a unit is worth this much less for each of its kind already in
+                                                          // the party, so a party mixes (Ogres and riders went unbought)
+    taste: null,                                          // for tools: card tastes laid over FACTION_TASTE, { key: n }
+    punish: 0,                                            // marches before firstWave on a target with this many mines and no army; 0 never
+    rich: 260, richStep: 30,                              // money above rich + richStep x round goes on more buildings
+    defendBuy: 1,                                         // the share of a shortfall at home it buys defenders for
+    defendFull: 1,                                        // a full wave waiting off the map comes out to defend when needed
+    busyMarch: 1,                                         // a full wave not needed at home marches even while it defends
+    punishArmy: 100,                                      // greedy means an army worth no more than this (0: 2 units seen)
+    gang: 1,                                              // how keen it is to go after the keep its friends are hitting;
+                                                          // below 0 it picks another, so a side's people are visited alike
+    help: 1, helpMin: 200, helpReach: 1600,               // goes to a friend's keep with a crowd at it worth helpMin or
+                                                          // more, more than the friend has there; a wave within helpReach turns
   };
+  // What the level itself says it does (DIFFICULTY[level].plays) comes before the style's say;
+  // in a game of bots alone, what it says for that (bots.plays) before that; and on the couch
+  // (couch.plays: a team map with two people on a side, and a friend at its side) before that.
+  const plays = {
+    ...(level.plays || {}),
+    ...(!people && level.bots && level.bots.plays ? level.bots.plays : {}),
+    ...(couch && level.couch && level.couch.plays ? level.couch.plays : {}),
+  };
+  Object.assign(k, plays);
+  if (plays.firstWave !== undefined) k.firstWave = plays.firstWave * s.first;
+  if (plays.hold !== undefined) k.hold = Math.round(plays.hold * s.hold);
+  if (plays.push !== undefined) k.push = plays.push && s.wave >= 1;
+  return k;
 }
 
 function tuning(t, difficulty) {
@@ -115,15 +154,24 @@ function tuning(t, difficulty) {
 // What a unit is for, and how good it is.
 // ------------------------------------------------------------------------------------------------
 
+// A Skunk's cloud is help, not harm, and it does not add up when there are many: a party wants one,
+// like a healer or a Bard. Counted as a shooter, it was bought only as one of a party's first two.
 function roleOf(def) {
   if (def.traits.keg) return 'keg';
-  if (def.tags.includes('support') || def.traits.cheerAura || def.traits.healer) return 'support';
+  if (def.tags.includes('support') || def.traits.cheerAura || def.traits.healer || def.traits.stink) return 'support';
   if (def.tags.includes('siege')) return 'siege';
   if (def.range > 0) return 'ranged';
   return 'front';
 }
 
 const QUALITY = new Map();
+// How much a trick adds to a unit's worth, for shopping. Splash and a big body were worth too little:
+// Ogres, Clankers, Bears, and Old Mossy were under 2% of what bots spent, yet they win most of their
+// staged fights for the money. A chain counts each jump, at its falloff.
+const SPLASH_WORTH = 1.6, BIG_WORTH = 0.25, COAT_WORTH = 1.5, CHAIN_WORTH = 0.7, BURN_WORTH = 1.4;
+// How much more a rider is worth against shooters and siege, times their share of the enemy army.
+// Was 1.4: riders were bought in droves, ran ahead of their parties, and the cavalry card lost games.
+const RIDER_WORTH = 0.7;
 // Fighting worth, before cost: health times harm, square-rooted, with a nod to its tricks.
 function quality(def) {
   let q = QUALITY.get(def);
@@ -136,15 +184,15 @@ function quality(def) {
   else {
     q = Math.sqrt(def.hp * Math.max(2, def.dmg / def.cd));
     if (def.range > 0) q *= 1.3;        // it shoots from behind the line
-    if (tr.splash) q *= 1.25;
+    if (tr.splash) q *= SPLASH_WORTH;
+    if ((def.pop || 1) > 1) q *= 1 + BIG_WORTH * ((def.pop || 1) - 1);
     if (tr.dodge) q *= 1 + tr.dodge * 0.6;
     if (tr.charge) q *= 1.15;
     if (tr.berserk) q *= 1.1;
-    if (tr.coat) q *= 1.25;
-    if (tr.chain) q *= 1.3;
+    if (tr.coat) q *= COAT_WORTH;
+    if (tr.chain) { let j = 0, f = 1; for (let i = 0; i < tr.chain.jumps; i++) { f *= tr.chain.falloff; j += f; } q *= 1 + CHAIN_WORTH * j; }
     if (tr.chill) q *= 1.1;
-    if (tr.burnAura) q *= 1.15;
-    if (tr.stink) q *= 2.2;             // weak harm, but the cloud is the point
+    if (tr.burnAura) q *= BURN_WORTH;
     if (def.vsBuildings > 1) q *= 1.1;
   }
   QUALITY.set(def, q);
@@ -170,13 +218,15 @@ const CARD_TASTE = {
   b_bunks: 0.5, b_muster: 3, b_quick: 3, b_loot: 1.5, b_bulk: 4, s_static: 3.5, s_action: 4,
 };
 // Each faction's taste for its own unlocks, statics, and actions, by unit key or building kind.
+// The helpers' and the Pikeman's and Frostling's cards were 4 to 5: they were weak once, and their
+// cards were taken by a third of the players who saw them.
 const FACTION_TASTE = {
-  elves: { bladedancer: 6.5, longshot: 5, treesinger: 4, special: 4, s_static: 3.5, s_action: 4.5 },
+  elves: { bladedancer: 6.5, longshot: 5, treesinger: 5.5, special: 4, s_static: 3.5, s_action: 4.5 },
   dwarves: { shieldbeard: 6, kegrunner: 5.5, clanker: 6.5, special: 4, s_static: 4, s_action: 4 },
-  men: { pikeman: 5, knight: 7, bard: 4.5, special: 6, s_static: 4, s_action: 4.5 },
+  men: { pikeman: 5.5, knight: 7, bard: 5.5, special: 6, s_static: 4, s_action: 4.5 },
   orcs: { berserker: 6, goblinstack: 6, ogre: 6.5, special: 4, s_static: 5, s_action: 3.5 },
-  woodland: { bear: 7, skunk: 4, ent: 6, special: 4, s_static: 4, s_action: 4 },
-  elementals: { frostling: 4.5, magmabrute: 6.5, stormcaller: 6, special: 4.5, s_static: 3, s_action: 5 },
+  woodland: { bear: 7, skunk: 5.5, ent: 6, special: 4, s_static: 4, s_action: 4 },
+  elementals: { frostling: 5.5, magmabrute: 6.5, stormcaller: 6, special: 4.5, s_static: 3, s_action: 5 },
 };
 // Special buildings that want to stand at the front (they fight or help fighters), not the back.
 const FRONT_SPECIAL = { elves: true, dwarves: true, men: false, orcs: true, woodland: true, elementals: true };
@@ -200,7 +250,7 @@ export function createBots(game, opts = {}) {
     const level = DIFFICULTY[difficulty];
     // tune: numbers to lay over the behaviour, for balance tools and experiments. Either flat, or
     // one set for each level: { normal: { waveGap: 40 } }.
-    const k = Object.assign(behaviour(level, style), tuning(opts.tune, difficulty), tuning(o.tune, difficulty));
+    const k = Object.assign(behaviour(level, style, game.onCouch(playerId), game.withPeople()), tuning(opts.tune, difficulty), tuning(o.tune, difficulty));
     const rng = makeRng(((game.seed >>> 0) * 7919 + (playerId + 1) * 104729 + 17) >>> 0);
     const brain = {
       id: playerId, difficulty, style, level, k, rng,
@@ -219,6 +269,7 @@ export function createBots(game, opts = {}) {
       waves: 0, lastWave: -99, readySince: -1,
       refused: {},
       saving: null,
+      helpAt: 0,
     };
     brains.set(playerId, brain);
     return brain;
@@ -347,10 +398,13 @@ export function createBots(game, opts = {}) {
       else c.melee++;
       if (def.traits.bonus && def.traits.bonus.mounted) c.pikes++;
       // Is it near something of ours?
+      // A shooter that reaches farther than an archer counts from farther out: Longshots picked
+      // buildings apart from beyond where a brain looked for trouble, and nobody came.
       let at = null, nd = Infinity;
+      const far = def.tags.includes('siege') ? 0 : Math.max(0, (def.range || 0) - 180);
       for (const a of assets) {
         const d = Math.hypot(u.x - a.x, u.y - a.y) - a.radius;
-        const reach = a.kind === 'keep' ? 330 : 250;
+        const reach = (a.kind === 'keep' ? 330 : 250) + far;
         if (d < reach && d < nd) { nd = d; at = a; }
       }
       if (at) near.push([u, at, worth(u) * (def.tags.includes('siege') ? 1.5 : 1)]);
@@ -434,6 +488,7 @@ export function createBots(game, opts = {}) {
       if (b.tasks[i] === 'march' && p.parties[i].state === 'home') b.tasks[i] = i === B ? 'guard' : 'fill';
     }
     defend(b, S);
+    help(b, S);
     chooseTarget(b, S);
     zones(b, S);
     spend(b, S);
@@ -516,6 +571,7 @@ export function createBots(game, opts = {}) {
     // Who can come: parties at home first, party B before the others.
     const order = [B, b.fill, b.fill === Y ? X : Y];
     const sendList = [];
+    const skipped = [];   // full waves left on task
     for (const i of order) {
       if (need <= 0) break;
       const party = S.p.parties[i];
@@ -529,6 +585,7 @@ export function createBots(game, opts = {}) {
       } else if (T.far && i !== B) {
         continue;   // the parties at home stay home for trouble far away; party B and new recruits go
       } else if (i !== B && b.tasks[i] !== 'defend' && party.reserve.length + sp.near >= waveSize(b) && !(T.keep && (T.siege > 0 || keepHurt > 0.15))) {
+        skipped.push(i);
         continue;   // a full wave is about to march; it stays on task unless the keep itself is hurting
       } else if (i === B && b.tasks[B] === 'zone') {
         // Party B leaves its zone for the keep, or for trouble close by.
@@ -542,10 +599,19 @@ export function createBots(game, opts = {}) {
       sendList.push(i);
       need -= value;
     }
+    // Still short, and a full wave waits off the map: it comes out to help rather than wait.
+    if (b.k.defendFull) {
+      for (const i of skipped) {
+        if (need <= 0) break;
+        const sp = S.parties[i];
+        sendList.push(i);
+        need -= sp.nearValue + reserveValue(S.p, S.p.parties[i]) + 0.5 * (sp.value - sp.nearValue);
+      }
+    }
     // Still short: buy defenders, at the gate, right now.
     let primary = sendList.length ? sendList[0] : B;
-    if (need > 0) {
-      const bought = buyDefenders(b, S, primary, need);
+    if (need > 0 && b.k.defendBuy > 0) {
+      const bought = buyDefenders(b, S, primary, need * b.k.defendBuy);
       if (bought > 0 && !sendList.includes(primary)) sendList.push(primary);
     }
     for (const i of sendList) {
@@ -559,6 +625,72 @@ export function createBots(game, opts = {}) {
     b.why = sendList.length ? `defending with party ${sendList.map((i) => PARTIES[i].name).join(' and ')}` : 'defending its keep';
   }
 
+  // ----------------------------------------------------------------------------------------------
+  // 2b. Helping a friend
+  // ----------------------------------------------------------------------------------------------
+
+  // A crowd at a friend's keep, more than the friend has there: parties at home go to help, and a
+  // wave on the road nearby turns to help, the way a friend on the couch would. Two people who
+  // sent everything at one bot found its friend never came. Home comes first: not while busy there.
+  function help(b, S) {
+    const now = S.time;
+    const F = b.k.help > 0 && !b.busy ? friendTrouble(b, S) : null;
+    if (!F) {
+      if (b.helpAt > 0 && now - b.helpAt > 8) {
+        for (let i = 0; i < 3; i++) if (b.tasks[i] === 'help') b.tasks[i] = i === B ? 'guard' : 'fill';
+        b.helpAt = 0;
+        note(b, 'its friend is safe again');
+      }
+      return;
+    }
+    b.helpAt = now;
+    const k = F.keep;
+    const d = Math.hypot(F.x - k.x, F.y - k.y) || 1;
+    const step = Math.min(d, 200);
+    const point = { x: k.x + ((F.x - k.x) / d) * step, y: k.y + ((F.y - k.y) / d) * step };
+    let need = F.value * b.k.margin - F.have;
+    const sent = [];
+    for (const i of [b.fill, b.fill === Y ? X : Y, B]) {
+      if (need <= 0) break;
+      const party = S.p.parties[i], sp = S.parties[i];
+      let value;
+      if (party.state === 'marching') {
+        // A wave on the road turns round only if it is near.
+        if (!sp.units.length || dist(sp, k) > b.k.helpReach) continue;
+        value = sp.value;
+      } else {
+        if (b.tasks[i] === 'zone') continue;
+        value = sp.nearValue + reserveValue(S.p, party);
+        if (value < 60) continue;
+      }
+      if (b.tasks[i] !== 'help') note(b, `party ${PARTIES[i].name} goes to help ${game.players[k.owner].name}`);
+      b.tasks[i] = 'help';
+      giveOrder(b, S, i, point, 160);
+      sent.push(i);
+      need -= value;
+    }
+    if (sent.length) b.why = `helping ${game.players[k.owner].name} with party ${sent.map((i) => PARTIES[i].name).join(' and ')}`;
+  }
+
+  // The friend's keep in the most trouble: enemies near it worth more than what stands with it.
+  function friendTrouble(b, S) {
+    let best = null;
+    for (const q of game.players) {
+      if (q.id === S.p.id || !q.alive || q.team !== S.team || q.keep === null) continue;
+      const k = game.buildingById(q.keep);
+      if (!k) continue;
+      let value = 0, have = 160, x = 0, y = 0;   // the keep itself shoots
+      forUnitsNear(game, k.x, k.y, 520, (u) => {
+        if (u.team === S.team) { if (u.owner !== S.p.id) have += worth(u); return; }
+        const v = worth(u);
+        value += v; x += u.x * v; y += u.y * v;
+      });
+      if (value < b.k.helpMin || value <= have) continue;
+      if (!best || value - have > best.value - best.have) best = { keep: k, value, have, x: x / value, y: y / value };
+    }
+    return best;
+  }
+
   function reserveValue(p, party) {
     const units = FACTIONS[p.faction].units;
     let v = 0;
@@ -567,11 +699,13 @@ export function createBots(game, opts = {}) {
   }
 
   // Where to meet trouble: between the thing under attack and the attackers, nearer the attackers.
+  // Attackers that shoot from far off are met where they stand, or the defenders would wait in
+  // their sights.
   function defensePoint(S, T) {
     const a = T.asset;
     const dx = T.x - a.x, dy = T.y - a.y;
     const d = Math.hypot(dx, dy) || 1;
-    const step = Math.min(d, a.kind === 'keep' ? 200 : 120);
+    const step = Math.max(Math.min(d, a.kind === 'keep' ? 200 : 120), d - 120 - a.radius);
     return { x: a.x + (dx / d) * step, y: a.y + (dy / d) * step };
   }
 
@@ -638,7 +772,8 @@ export function createBots(game, opts = {}) {
       let len = Infinity;
       for (const r of routes) if (r.target === id && r.length < len) len = r.length;
       if (len === Infinity) len = dist(k, S.home) * 1.3;
-      let score = (k.hp / k.maxHp) * 2 + len / 2500 - Math.min(30, pressure.get(id) || 0) / 15 - 0.5 * (friends.get(id) || 0) + b.rng() * 0.3;
+      let score = (k.hp / k.maxHp) * 2 + len / 2500 + b.rng() * 0.3
+        - b.k.gang * (Math.min(30, pressure.get(id) || 0) / 15 + 0.5 * (friends.get(id) || 0));
       if (id === b.target) score -= 0.4;
       if (q.exiled) score += 0.2;
       if (score < bestS) { bestS = score; best = id; }
@@ -743,10 +878,11 @@ export function createBots(game, opts = {}) {
       const w = buildWant(b, S, 'special', true);
       if (w) yield w;
     }
-    // Mines, on a schedule. Early ones are worth saving for.
+    // Mines, on a schedule. Early ones are worth saving for. A guest on a friend's couch has lost
+    // its home spots, and fights on with what it earns rather than dig on the road.
     const zonesHeld = countSafeZones(S);
     const wantMines = Math.min(k.maxMines + zonesHeld, 1 + Math.floor(t / k.mineEvery));
-    if (owned.mine < wantMines && !b.busy) {
+    if (owned.mine < wantMines && !b.busy && !p.exiled) {
       const w = buildWant(b, S, 'mine', t < 400 || owned.mine < 2);
       if (w) yield w;
     }
@@ -767,8 +903,9 @@ export function createBots(game, opts = {}) {
     // A tower for a zone we hold, and towers at home when we keep being visited.
     const zoneTower = towerWantedInZone(b, S);
     if (zoneTower) yield zoneTower;
+    // (Not for a guest on a friend's couch: it has no home spots left, and would save for ever.)
     const homeTowers = Math.min(k.towerCap, k.towers + (t > 240 && b.k.buildRate >= 0.6 ? 1 : 0) + Math.min(2, Math.floor(b.threats / 3)));
-    if (homeTowersOwned(S) < homeTowers) {
+    if (homeTowersOwned(S) < homeTowers && !p.exiled) {
       const w = buildWant(b, S, 'tower', !b.busy);
       if (w) yield w;
     }
@@ -792,7 +929,7 @@ export function createBots(game, opts = {}) {
     }
     // Rich, and nothing left to recruit: more buildings, wherever there is room. Barracks first
     // when the parties are full, since their troops need no room in them.
-    const rich = 260 + 30 * game.round;
+    const rich = b.k.rich + b.k.richStep * game.round;
     if (p.gold > rich) {
       const capped = p.pop >= p.popCap - 2;
       const kinds = capped ? ['barracks', 'tower', 'mine'] : ['tower', 'mine', 'barracks'];
@@ -944,7 +1081,11 @@ export function createBots(game, opts = {}) {
     const siegeKinds = f.unitOrder.filter((key) => p.unlocked[key] && roleOf(f.units[key]) === 'siege').length;
     const siegeOpen = siegeKinds > 0;
     let share;
-    if (mix === 'attack') share = siegeOpen ? { front: 0.5, ranged: 0.28, siege: 0.22 } : { front: 0.58, ranged: 0.42, siege: 0 };
+    if (mix === 'attack') {
+      // The front line and the shooters share what siege leaves, in the same proportion as ever.
+      const sg = b.k.siege, rest = (1 - sg) / (1 - 0.22);
+      share = siegeOpen ? { front: 0.5 * rest, ranged: 0.28 * rest, siege: sg } : { front: 0.58, ranged: 0.42, siege: 0 };
+    }
     else if (mix === 'hold') share = { front: 0.55, ranged: 0.45, siege: 0 };
     else share = { front: 0.65, ranged: 0.35, siege: 0 };
     // Answer what the enemy fields: riders want more stabbing and fewer bows; bows want more riders.
@@ -958,8 +1099,20 @@ export function createBots(game, opts = {}) {
 
     const popRoom = p.popCap - p.pop;
     const tight = popRoom < 8 && p.gold > 150;
-    const kegMax = mix === 'attack' ? (b.k.skill > 0.8 ? 3 : 2) : 0;
+    const kegMax = mix === 'attack' ? (b.k.skill > 0.75 ? 3 : 2) : 0;
     let best = null, bestS = -Infinity;
+    // Rams and catapults do different jobs, so they are rated alike (their mean worth for the
+    // money) and each gets its own share. Rated apart, the ram won nearly every time.
+    let siegeValue = 0, siegeN = 0;
+    for (const key of f.unitOrder) {
+      const def = f.units[key];
+      if (!def.buyable || !p.unlocked[key] || roleOf(def) !== 'siege') continue;
+      const cost = game.costOf(p.id, key);
+      if (!(cost > 0)) continue;
+      siegeValue += (quality(def) * counter(def, E, skill)) / priceOf(def, cost, tight);
+      siegeN++;
+    }
+    if (siegeN) siegeValue /= siegeN;
     for (const key of f.unitOrder) {
       const def = f.units[key];
       if (!def.buyable || !p.unlocked[key]) continue;
@@ -968,7 +1121,7 @@ export function createBots(game, opts = {}) {
       let need;
       if (role === 'support') {
         if (have.support >= 1 || have.all < 3 || mix === 'defend') continue;
-        need = 0.25;
+        need = b.k.helper;
       } else if (role === 'keg') {
         if (have.keg >= kegMax || have.all < 3) continue;
         need = 0.2;
@@ -981,11 +1134,12 @@ export function createBots(game, opts = {}) {
         if (share[role] <= 0) continue;
         need = share[role] - (have.all > 0 ? have[role] / have.all : 0);
       }
-      if (def.traits.stink && have.ranged >= 2) need -= 0.3;
       const cost = game.costOf(p.id, key);
       if (!Number.isFinite(cost) || cost <= 0) continue;
       const q = quality(def) * counter(def, E, skill);
-      const score = (1 + 4 * need) * (q / priceOf(def, cost, tight)) * (0.85 + 0.3 * b.rng());
+      let value = role === 'siege' ? siegeValue : q / priceOf(def, cost, tight);
+      if (role === 'front' || role === 'ranged') value /= 1 + b.k.variety * (kind[key] || 0);
+      const score = (1 + 4 * need) * value * (0.85 + 0.3 * b.rng());
       if (score > bestS) { bestS = score; best = { key, cost }; }
     }
     return best;
@@ -995,7 +1149,7 @@ export function createBots(game, opts = {}) {
   function counter(def, E, skill) {
     let m = 1;
     const tr = def.traits;
-    if (def.tags.includes('mounted')) m *= 1 + 1.4 * (E.ranged + E.siege) - 1.2 * E.pikes;
+    if (def.tags.includes('mounted')) m *= 1 + RIDER_WORTH * (E.ranged + E.siege) - 1.2 * E.pikes;
     if (tr.bonus && tr.bonus.mounted) m *= 1 + 2.5 * E.mounted;
     if (tr.resist && tr.resist.shot) m *= 1 + (1 - tr.resist.shot) * 1.5 * E.ranged;
     if (tr.splash) m *= 1 + 0.4 * Math.min(1, E.total / 15);
@@ -1021,10 +1175,16 @@ export function createBots(game, opts = {}) {
             || Math.hypot(b.orders[B].x - at.x, b.orders[B].y - at.y) > 150) giveOrder(b, S, B, at, 150);
       }
     }
-    if (b.busy || b.target === null) return;
-    if (S.time < b.k.firstWave) { if (!b.why && !b.saving) b.why = 'getting ready'; return; }
+    if (b.target === null) return;
+    if (b.busy) {
+      // A full wave that is not needed at home goes on its way, unless the keep itself is in danger.
+      const T = S.threat;
+      const keepHurt = S.keep ? 1 - S.keep.hp / S.keep.maxHp : 0;
+      if (!b.k.busyMarch || (T.keep && (T.siege > 0 || keepHurt > 0.15))) return;
+    }
+    if (S.time < b.k.firstWave && !greedy(b, S)) { if (!b.why && !b.saving) b.why = 'getting ready'; return; }
     // A party that came home to defend stays until it is let go. The other one may fill and go instead.
-    const onDuty = (j) => b.tasks[j] === 'defend';
+    const onDuty = (j) => b.tasks[j] === 'defend' || b.tasks[j] === 'help';
     if (onDuty(b.fill) && !onDuty(b.fill === Y ? X : Y)) b.fill = b.fill === Y ? X : Y;
     if (onDuty(b.fill)) return;
     const since = S.time - b.lastWave;
@@ -1046,7 +1206,9 @@ export function createBots(game, opts = {}) {
     // A big push: both attack parties together, and party B too for a sharp brain with money to
     // spare. One crowd at the gate is much harder to stop than two that come one after the other.
     const rich = p.gold > 500 && capped;
-    if (b.k.push && (game.round >= b.k.pushRound || rich)) {
+    // A greedy enemy with nobody about, early on: go now with what there is, not with a big wave.
+    const early = have >= 4 && S.time < b.k.firstWave + 120 && greedy(b, S);
+    if (b.k.push && (game.round >= b.k.pushRound || rich) && !early) {
       if (!full(i, have)) return;
       // At the cap the other party cannot grow, so waiting longer for it gains nothing.
       const ready = full(other, haveOther) || (since > b.k.waveGap * 3 && (capped || haveOther >= Math.ceil(target * 0.5)));
@@ -1061,7 +1223,7 @@ export function createBots(game, opts = {}) {
       const sb = S.parties[B], pb = p.parties[B];
       // Late in the game everybody goes, so the last rounds settle something.
       const allIn = (b.k.allIn && rich && game.round >= b.k.pushRound + 1) || game.round >= b.k.lateRound;
-      if (allIn && b.tasks[B] !== 'defend' && sb.units.length + pb.reserve.length >= 3
+      if (allIn && !onDuty(B) && sb.units.length + pb.reserve.length >= 3
           && marchParty(b, S, B, route)) sent.push(B);
       if (!sent.length) return;
       // The wave is who leaves home together. Anyone already out on the road just changes course.
@@ -1070,7 +1232,7 @@ export function createBots(game, opts = {}) {
       return;
     }
 
-    let go = full(i, have);
+    let go = full(i, have) || early;
     // Help a wave that is already knocking on a keep.
     if (!go && b.k.reinforce && S.parties[other].sieging >= 3 && have >= Math.ceil(target * 0.6)) go = true;
     if (!go) return;
@@ -1078,6 +1240,41 @@ export function createBots(game, opts = {}) {
     if (!route) return;
     if (!marchParty(b, S, i, route)) return;
     waveSent(b, S, [i], route, have);
+  }
+
+  // An enemy digging mines with nobody to guard them is worth a visit before the usual time: a
+  // sharp brain marches early on a target with `punish` or more mines and next to nobody about.
+  function greedy(b, S) {
+    if (!b.k.punish || b.target === null) return false;
+    const q = game.players[b.target];
+    if (!q || q.done.mine < b.k.punish) return false;
+    // punishArmy: the most the enemy's whole army (on the map and waiting at home) may be worth.
+    if (b.k.punishArmy > 0) return armyOf(S, q.id).total <= b.k.punishArmy;
+    let seen = 0;
+    for (const u of S.foes) if (u.owner === q.id) seen++;
+    return seen <= 2;
+  }
+
+  // A player's army as money: on the map, waiting off it (a brain reads the state freely, and a
+  // person's reserve is no secret to it), near its home, and all together. Counted once a think.
+  function armyOf(S, id) {
+    if (!S.armies) S.armies = new Map();
+    let a = S.armies.get(id);
+    if (a) return a;
+    const q = game.players[id];
+    const home = q.home !== null ? game.buildingById(q.home) : null;
+    a = { map: 0, reserve: 0, home: 0, total: 0 };
+    for (const u of game.units) {
+      if (u.dead || u.owner !== id) continue;
+      const v = worth(u);
+      a.map += v;
+      if (home && dist(u, home) < HOME_NEAR) a.home += v;
+    }
+    for (const party of q.parties) a.reserve += reserveValue(q, party);
+    a.home += a.reserve;
+    a.total = a.map + a.reserve;
+    S.armies.set(id, a);
+    return a;
   }
 
   function marchParty(b, S, i, route) {
@@ -1099,7 +1296,7 @@ export function createBots(game, opts = {}) {
     // The other attack party fills next.
     const last = sent.includes(Y) && sent.includes(X) ? b.fill : sent[0];
     b.fill = last === Y ? X : Y;
-    for (const j of [Y, X]) if (!sent.includes(j) && b.tasks[j] !== 'defend') b.tasks[j] = 'fill';
+    for (const j of [Y, X]) if (!sent.includes(j) && b.tasks[j] !== 'defend' && b.tasks[j] !== 'help') b.tasks[j] = 'fill';
   }
 
   function chooseRoute(b, S) {
@@ -1149,7 +1346,7 @@ export function createBots(game, opts = {}) {
       if (bd.kind !== 'barracks' || bd.built < 1) continue;
       n++;
       // While money is short and there is room, fill the next wave for free. Otherwise send them down a road.
-      const feed = b.k.feed && p.gold < 160 && p.pop <= p.popCap - 4 && (n % 2 === 1 || b.k.skill < 0.8) && !b.busy;
+      const feed = b.k.feed && p.gold < 160 && p.pop <= p.popCap - 4 && (n % 2 === 1 || b.k.skill < 0.75) && !b.busy;
       const a = bd.assign;
       if (feed) {
         if (a && a.mode === 'party' && a.party === b.fill) continue;
@@ -1159,7 +1356,7 @@ export function createBots(game, opts = {}) {
         const to = b.target;
         if (to === null) continue;
         if (a && a.mode === 'route' && (a.target === to || game.targetsFor(b.id).includes(a.target))) {
-          if (a.target === to || b.k.skill < 0.8) continue;
+          if (a.target === to || b.k.skill < 0.75) continue;
         }
         if (a && a.mode === 'party' && p.pop <= p.popCap - 4 && p.gold < 260) continue;
         send(b, { type: 'assign', building: bd.id, mode: 'route', target: to });
@@ -1316,7 +1513,7 @@ export function createBots(game, opts = {}) {
   function cardScore(b, p, id) {
     const up = UPGRADES[id];
     if (!up) return 0;
-    const taste = FACTION_TASTE[p.faction] || {};
+    const taste = b.k.taste ? { ...FACTION_TASTE[p.faction], ...b.k.taste } : FACTION_TASTE[p.faction] || {};
     const round = game.round;
     if (up.kind === 'unlock') {
       const info = game.upgradeInfo(p.id, id);
@@ -1348,8 +1545,9 @@ export function createBots(game, opts = {}) {
   }
 
   // True when chooseUnit would never buy this unit: for the same job, a unit already unlocked beats
-  // it by more than chooseUnit's dice (0.85 to 1.15) can make up, with money to spare and with the
-  // cap close. Siege, support, and kegs are bought by their own shares, so they never lose this way.
+  // it by more than chooseUnit's dice (0.85 to 1.15) and its taste for a mixed party can make up,
+  // with money to spare and with the cap close. Siege, support, and kegs are bought by their own
+  // shares, so they never lose this way.
   function outclassed(b, p, key) {
     const f = FACTIONS[p.faction];
     const def = f.units[key];
@@ -1361,7 +1559,7 @@ export function createBots(game, opts = {}) {
       return (quality(d) * counter(d, b.seen, b.k.counters)) / priceOf(d, game.costOf(p.id, k), tight);
     };
     return [false, true].every((tight) => f.unitOrder.some((k) => k !== key && p.unlocked[k] && f.units[k].buyable
-      && roleOf(f.units[k]) === role && value(k, tight) > value(key, tight) * (1.15 / 0.85)));
+      && roleOf(f.units[k]) === role && value(k, tight) > value(key, tight) * (1.15 / 0.85) * (1 + 6 * b.k.variety)));
   }
 
   // Every bot seat gets a brain.

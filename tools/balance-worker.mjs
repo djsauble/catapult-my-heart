@@ -11,22 +11,45 @@
 //   match   One whole game. It plays exactly as tools/match.mjs's playMatch does (a test holds it to
 //           that), and also watches a few things playMatch does not report: when a keep is first
 //           hit, when the first building falls, the money spent on each unit and building, the
-//           cards offered and picked, how long each player sat at the pop cap, and how much gold
-//           it sat on. drivers holds strategy names from tools/strategies.mjs, or null for a bot.
+//           cards offered and picked, how long each player sat at the pop cap, how much gold it
+//           sat on, when an enemy first walked into its home zone, and when its keep fell. drivers holds strategy names from tools/strategies.mjs, or null for a bot.
+//           seatTunes (optional) lays numbers over one bot seat's behaviour, as createBots' tune.
 //   duel    A staged fight on the practice field: about `budget` money's worth of unit a against
 //           the same of unit b, set down on a flat road facing each other, strung out the way a
 //           party leaves its gate. No bots, no buildings in reach, no actions. side 0 puts a in
-//           the west.
+//           the west. screen and part put a front line of conscripts in front (see runDuel).
 //   siege   How much of one unit it takes to knock down a Watch Tower or a keep (both the Men's),
 //           trying bigger and bigger groups until one does it.
+//   raid    A mixed group (say 4 siege units and an escort of 8) set down together and sent at an
+//           undefended Watch Tower or keep. How long it takes, and who is left.
+//
+// Any job may carry `patch`: the file URL of a module that changes the rules' numbers in memory
+// before the job is played (see loadPatch below). It is how experiments try a number without
+// touching src/sim/config.js. A thread can only take one patch: numbers cannot be put back.
 //
 // No Math.random and no clock in here, so the same job always comes back the same.
 import { parentPort, isMainThread } from 'node:worker_threads';
 import { createGame, spawnUnit } from '../src/sim/game.js';
 import { createBots } from '../src/sim/bots.js';
 import { MAPS } from '../src/sim/maps.js';
-import { FACTIONS, RULES } from '../src/sim/config.js';
+import * as config from '../src/sim/config.js';
 import { strategy } from './strategies.mjs';
+
+const { FACTIONS, RULES } = config;
+
+// A patch is a module that changes numbers in src/sim/config.js's objects when it is imported, or
+// whose default export is a function that does, given the config module ({ RULES, FACTIONS,
+// UPGRADES, DIFFICULTY, LEANINGS, ... }). FACTIONS holds final numbers, so a patch to RULES.keep or
+// to a common unit must change each faction's copy too.
+let patched = null;
+export async function loadPatch(url) {
+  if (!url) return;
+  if (patched === url) return;
+  if (patched) throw new Error(`This thread already has the patch ${patched}, and numbers cannot be put back.`);
+  patched = url;
+  const mod = await import(url);
+  if (typeof mod.default === 'function') await mod.default(config);
+}
 
 const list = (v, n, fallback) => {
   const a = Array.isArray(v) ? v : v === undefined || v === null ? [] : [v];
@@ -41,6 +64,7 @@ export function runJob(job) {
   if (job.type === 'match') return runMatch(job);
   if (job.type === 'duel') return runDuel(job);
   if (job.type === 'siege') return runSiege(job);
+  if (job.type === 'raid') return runRaid(job);
   throw new Error(`There is no job called ${job.type}.`);
 }
 
@@ -50,7 +74,7 @@ export function runJob(job) {
 
 export function runMatch({
   map = 'desert', factions = ['men'], levels = 'normal', drivers = null, seed = 1, dt = 1 / 30,
-  maxMinutes = 40, options = {}, tune = null,
+  maxMinutes = 40, options = {}, tune = null, seatTunes = null,
 } = {}) {
   const m = typeof map === 'string' ? MAPS[map] : map;
   if (!m) throw new Error(`There is no map called ${map}.`);
@@ -72,8 +96,9 @@ export function runMatch({
   const per = game.players.map(() => ({
     refused: {}, commands: {}, trained: {}, built: {},
     bought: {}, free: {}, spentUnits: {}, spentBuildings: {}, offers: [], picks: [], actionIds: {},
-    capT: 0, goldT: 0, fightT: 0,
+    capT: 0, goldT: 0, fightT: 0, popMax: 0, unitsMax: 0, troopsMax: 0,
   }));
+  const onMap = game.players.map(() => 0), troops = game.players.map(() => 0);
   const command = game.command;
   game.command = (id, cmd) => {
     const pl = game.players[id];
@@ -91,6 +116,8 @@ export function runMatch({
 
   const bots = createBots(game, tune ? { tune } : {});
   game.players.forEach((p, i) => { if (seatDrivers[i]) bots.release(i); });
+  // seatTunes: numbers laid over one seat's bot only, for experiments such as the cards probe.
+  if (Array.isArray(seatTunes)) seatTunes.forEach((t, i) => { if (t && !seatDrivers[i] && bots.brains.has(i)) bots.adopt(i, { tune: t }); });
   const driven = seatDrivers.map((make, i) => {
     if (!make) return null;
     try { return make(game, i); } catch (err) { errors.push(`driver ${i}: ${err && err.stack ? err.stack : err}`); return null; }
@@ -98,6 +125,11 @@ export function runMatch({
 
   const keeps = new Set(game.slotKeeps.map((k) => k.id));
   let firstKeepHit = null, firstRazed = null, firstKeepFell = null, offersRound = -1;
+  // When an enemy unit first stood in each player's home zone, and when each player's keep fell.
+  // Looked at four times a second, until every player has had a visitor.
+  const homeZone = game.players.map((p) => game.zones.find((z) => z.home === p.id) || null);
+  const intrudedAt = game.players.map(() => null), keepFellAt = game.players.map(() => null);
+  let lookAt = 0, looking = true;
   const limit = maxMinutes * 60;
   let elapsed = 0, steps = 0, lastError = null;
   while (game.phase !== 'over' && elapsed < limit && errors.length < 20) {
@@ -132,7 +164,10 @@ export function runMatch({
         case 'built': { const r = per[e.owner]; if (r) bump(r.built, e.kind); break; }
         case 'hit': if (firstKeepHit === null && e.building && keeps.has(e.target)) firstKeepHit = game.time; break;
         case 'razed':
-          if (e.kind === 'keep') { if (firstKeepFell === null) firstKeepFell = game.time; }
+          if (e.kind === 'keep') {
+            if (firstKeepFell === null) firstKeepFell = game.time;
+            if (per[e.owner] && keepFellAt[e.owner] === null) keepFellAt[e.owner] = game.time;
+          }
           else if (firstRazed === null && e.by !== null) firstRazed = game.time;
           break;
         case 'action': { const r = per[e.player]; if (r) bump(r.actionIds, e.id); break; }
@@ -145,13 +180,35 @@ export function runMatch({
       offersRound = game.round;
       game.players.forEach((p, i) => { if (p.offers && p.offers.length) per[i].offers.push([...p.offers]); });
     }
+    if (looking && game.phase === 'fight' && game.time >= lookAt) {
+      lookAt = game.time + 0.25;
+      looking = false;
+      game.players.forEach((p, i) => {
+        const z = homeZone[i];
+        if (!z || intrudedAt[i] !== null) return;
+        for (const u of game.units) {
+          if (u.dead || u.team === p.team) continue;
+          if (Math.hypot(u.x - z.x, u.y - z.y) < z.r) { intrudedAt[i] = game.time; return; }
+        }
+        looking = true;
+      });
+    }
     if (game.phase === 'fight') {
+      onMap.fill(0); troops.fill(0);
+      for (const u of game.units) {
+        if (u.dead) continue;
+        onMap[u.owner]++;
+        if (u.source !== null && u.party === null) troops[u.owner]++;
+      }
       for (const p of game.players) {
         if (!p.alive) continue;
         const r = per[p.id];
         r.fightT += dt;
         r.goldT += p.gold * dt;
         if (p.popCap - p.pop < 1) r.capT += dt;
+        if (p.pop > r.popMax) r.popMax = p.pop;
+        if (onMap[p.id] > r.unitsMax) r.unitsMax = onMap[p.id];
+        if (troops[p.id] > r.troopsMax) r.troopsMax = troops[p.id];
       }
     }
     elapsed += dt;
@@ -180,6 +237,8 @@ export function runMatch({
         goldMean: r.fightT > 0 ? r.goldT / r.fightT : 0,
         capShare: r.fightT > 0 ? r.capT / r.fightT : 0,
         fightT: r.fightT,
+        popMax: r.popMax, unitsMax: r.unitsMax, troopsMax: r.troopsMax,
+        intrudedAt: intrudedAt[i], keepFellAt: keepFellAt[i],
       };
     }),
   };
@@ -220,7 +279,8 @@ function arenaGame(west, east, seed) {
 
 // Sets n units down on the road, front at frontX, marching on. 'march' strings them out the way
 // a party leaves its gate: one every RULES.musterGap seconds, each in its own lane. 'block' packs
-// them four abreast, as a group that arrives all together.
+// them four abreast, as a group that arrives all together. Gives back the x just behind the last
+// of them, where a column that follows on would start.
 function column(game, owner, key, n, frontX, formation = 'march') {
   const route = game.nav.routes[owner][0];
   const start = owner === 0 ? ARENA.nodes.k0.x : ARENA.nodes.k1.x;
@@ -229,12 +289,14 @@ function column(game, owner, key, n, frontX, formation = 'march') {
   const goal = game.slotKeeps[1 - owner];
   const front = Math.abs(frontX - start);
   const step = formation === 'block' ? def.radius * 2 + 6 : Math.max(def.radius * 2 + 4, def.speed * RULES.musterGap);
+  const block = formation === 'block';
   for (let i = 0; i < n; i++) {
-    const block = formation === 'block';
     const lane = block ? LANES[i % LANES.length] : (game.rng() * 2 - 1) * RULES.laneWidth;
     const d = front - (block ? Math.floor(i / LANES.length) : i) * step;
     spawnUnit(game, owner, key, start + sign * d, ROAD_Y + lane, { points: route.points, cum: route.cum, goal, job: 'march', from: Math.max(0, d), lane });
   }
+  const rows = block ? Math.ceil(n / LANES.length) : n;
+  return start + sign * (front - rows * step);
 }
 
 const sideOf = (game, owner) => game.units.filter((u) => !u.dead && u.owner === owner);
@@ -261,15 +323,25 @@ export function evenCounts(ca, cb, budget) {
 
 export const DUEL_BUDGET = 800;   // about one bot wave's worth
 
-export function runDuel({ a, b, budget = DUEL_BUDGET, seed = 1, dt = 1 / 30, side = 0, limit = 90, quiet = 10, formation = 'march' } = {}) {
+// screen: a front line for each side, as a share of the budget. With screen 0.5 and a budget of
+// 800, each side brings 16 of its own conscripts (the same number on both sides, at the common
+// price of 25) in front of its 800 of the unit being tried, the way a party leaves its gate:
+// melee first, then the rest. Shooters are judged this way, since nobody sends archers alone.
+// part: the share of the budget spent on the units being tried. Helpers are judged with screen 1
+// and part 0.25: a few of them in a big party, the way they are used. The worth kept counts the
+// whole side, front line too.
+export function runDuel({ a, b, budget = DUEL_BUDGET, seed = 1, dt = 1 / 30, side = 0, limit = 90, quiet = 10, formation = 'march', screen = 0, part = 1 } = {}) {
   const west = side === 0 ? a : b, east = side === 0 ? b : a;
   const game = arenaGame(west.faction, east.faction, seed);
   const cw = game.costOf(0, west.key), ce = game.costOf(1, east.key);
   if (!(cw > 0) || !(ce > 0)) throw new Error(`Cannot stage ${west.faction} ${west.key} against ${east.faction} ${east.key}.`);
-  const { na: nw, nb: ne } = evenCounts(cw, ce, budget);
-  column(game, 0, west.key, nw, MID_X - 160, formation);
-  column(game, 1, east.key, ne, MID_X + 160, formation);
-  const start = [nw * cw, ne * ce];
+  const { na: nw, nb: ne } = evenCounts(cw, ce, budget * part);
+  const ns = screen > 0 ? Math.max(1, Math.round((budget * screen) / FACTIONS.men.units.conscript.cost)) : 0;
+  let fw = MID_X - 160, fe = MID_X + 160;
+  if (ns) { fw = column(game, 0, 'conscript', ns, fw, formation); fe = column(game, 1, 'conscript', ns, fe, formation); }
+  column(game, 0, west.key, nw, fw, formation);
+  column(game, 1, east.key, ne, fe, formation);
+  const start = [nw * cw + ns * game.costOf(0, 'conscript'), ne * ce + ns * game.costOf(1, 'conscript')];
   game.takeEvents();
   // Until one side is gone, or nobody has hurt anybody for a while (two sides that will not
   // fight each other, like rams, walk past and that is that), or time is up.
@@ -288,7 +360,7 @@ export function runDuel({ a, b, budget = DUEL_BUDGET, seed = 1, dt = 1 / 30, sid
   }
   const left = [worthOf(game, 0), worthOf(game, 1)];
   const res = {
-    type: 'duel', seed, side, budget, seconds: t, timedOut: t >= limit, walkedOff,
+    type: 'duel', seed, side, budget, screen: ns, part, seconds: t, timedOut: t >= limit, walkedOff,
     west: { ...west, n: nw, cost: cw, worth: start[0], left: left[0], alive: sideOf(game, 0).length },
     east: { ...east, n: ne, cost: ce, worth: start[1], left: left[1], alive: sideOf(game, 1).length },
   };
@@ -353,15 +425,68 @@ export function runSiege({ unit, target = 'tower', seed = 1, dt = 1 / 30, limit 
   return { type: 'siege', unit, target, cost, seed, least, atFixed, tries };
 }
 
+// A raid: a mixed group of one faction, set down together and walking at the Men's Watch Tower or
+// keep, with nobody to stop it but the building's own shooting. group is { unitKey: count }, set
+// down front line first, shooters behind, siege last. upgrades are upgrade ids the raiders have
+// (say the Sharper and Thicker Stuff of round 4 or so); everything is unlocked. Gives the seconds
+// from the start until it fell (null if it stood), and who was left.
+export function runRaid({ faction = 'men', group = { ram: 1 }, target = 'keep', upgrades = [], seed = 1, dt = 1 / 30, limit = 600 } = {}) {
+  const game = arenaGame(faction, 'men', seed);
+  game.unlock(0, 'all');
+  for (const id of upgrades) game.applyUpgrade(0, id);
+  let goal, front;
+  if (target === 'tower') {
+    game.grant(1, 1000);
+    const spot = game.spots.find((s) => game.zones[s.zone].id === 'yard');
+    const res = game.command(1, { type: 'build', kind: 'tower', spot: spot.index });
+    if (!res.ok) throw new Error(`The practice tower would not go up: ${res.reason}.`);
+    for (let i = 0; i < 200 && game.buildings.some((b) => b.kind === 'tower' && b.built < 1); i++) game.step(dt);
+    goal = game.buildings.find((b) => b.kind === 'tower' && !b.dead);
+    front = MID_X - 340;
+  } else {
+    goal = game.slotKeeps[1];
+    front = ARENA.slots[1].keep.x - 400;
+  }
+  const units = FACTIONS[faction].units;
+  const rank = (key) => (units[key].tags.includes('siege') ? 2 : units[key].range > 0 || units[key].tags.includes('support') ? 1 : 0);
+  const keys = Object.keys(group).filter((key) => group[key] > 0).sort((a, b) => rank(a) - rank(b));
+  let at = front, worth = 0, count = 0;
+  for (const key of keys) {
+    if (!units[key]) throw new Error(`${faction} have no unit called ${key}.`);
+    const n = group[key];
+    column(game, 0, key, n, at, 'block');
+    at -= Math.ceil(n / LANES.length) * (units[key].radius * 2 + 6) + 10;
+    worth += n * game.costOf(0, key);
+    count += n;
+  }
+  game.takeEvents();
+  let t = 0;
+  while (t < limit && !goal.dead) {
+    game.step(dt);
+    t += dt;
+    game.takeEvents();
+    if (!sideOf(game, 0).length) break;
+  }
+  const left = sideOf(game, 0);
+  return {
+    type: 'raid', faction, group, target, upgrades, seed, worth, count,
+    fell: !!goal.dead, seconds: goal.dead ? t : null, hpLeft: goal.dead ? 0 : goal.hp / goal.maxHp,
+    left: left.length, leftWorth: worthOf(game, 0),
+  };
+}
+
 // ------------------------------------------------------------------------------------------------
 // As a worker: take jobs, send back accounts.
 // ------------------------------------------------------------------------------------------------
 
 if (!isMainThread && parentPort) {
-  parentPort.on('message', (msg) => {
+  parentPort.on('message', async (msg) => {
     if (!msg || msg.type !== 'job') return;
     let out;
-    try { out = { i: msg.i, result: runJob(msg.job) }; } catch (err) { out = { i: msg.i, error: String(err && err.stack ? err.stack : err) }; }
+    try {
+      if (msg.job && msg.job.patch) await loadPatch(msg.job.patch);
+      out = { i: msg.i, result: runJob(msg.job) };
+    } catch (err) { out = { i: msg.i, error: String(err && err.stack ? err.stack : err) }; }
     parentPort.postMessage(out);
   });
 }

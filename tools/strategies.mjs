@@ -29,13 +29,24 @@
 //   spam-action   A rusher who presses A the moment it lights up: at the biggest clump of enemies
 //                 it can see, or at its own party for Call to Arms and Frenzy.
 //   kid           A small child. Looks round every 2 to 4 seconds. Buys whatever is lit, at random.
-//                 Sends parties of 1 to 3 down the same road every time. Now and then builds on a
-//                 random spot (often a tower, rarely a mine). Presses A whenever it is ready, at
-//                 wherever the cursor happens to be. Never defends. Takes the first card.
-//   parent        A sensible first-timer. A mine or two, a tower when attacked, a small home guard
-//                 sent to meet trouble, mixed parties of 6 down alternating roads, the action used
-//                 on fights. Picks unlocks first.
+//                 Sends parties of 1 to 3 down the same road every time: the one the road picker
+//                 offers first. Now and then sets its heart on a building (often a tower, rarely a
+//                 mine), saves up for it, and puts it on a random spot. Presses A whenever it is
+//                 ready, at wherever the cursor happens to be. Never defends. Takes the first card.
+//   parent        A sensible first-timer on their second or third game, who has read the tips. Three
+//                 mines over the first five minutes, a tower when attacked, a home guard sent to meet
+//                 trouble (and the other parties called back when it is a crowd), mixed parties of 6
+//                 down each road in turn, the action used on fights. Picks unlocks first.
 //   idle          Has put the controller down to make a sandwich. Does nothing at all.
+//   flood         A cheap trick: one mine, a barracks on every spot it may build (all pointed at the
+//                 nearest enemy keep), a guard of 3, then conscripts and archers sent in lumps of 10,
+//                 every party down the shortest road at once. Uses its action near its own fights.
+//   deathball     A cheap trick: two mines, then everything waits at home until 34 are there, and
+//                 every party goes down the shortest road at once. Again and again.
+//   greed         A cheap trick: a mine on every home spot first (and the Market), then one huge army
+//                 sent all at once when the cap is reached.
+//   camp          A cheap trick: two mines, a crowd kept at home until 2:00, then everyone stands just
+//                 outside the nearest enemy keep's reach, in front of its gate, and new recruits follow.
 //   bot:<level>   A bot's brain in a person's seat, so with no bot income bonus. A yardstick.
 //
 // Exports: STRATEGIES (name -> driver factory), STRATEGY_ORDER, BLURBS, strategy(name) (which also
@@ -54,9 +65,13 @@ export const BLURBS = {
   towers: 'Towers everywhere it may build, and the special if it shoots.',
   barracks: 'Barracks everywhere it may build, all pointed at one enemy.',
   'spam-action': 'A rusher who presses A the moment it is ready.',
-  kid: 'A small child. Buys at random, sends 1 to 3 at a time, never defends.',
-  parent: 'A sensible first-timer. A mine or two, mixed parties of 6.',
+  kid: 'A small child. Buys at random, sends 1 to 3 at a time, builds now and then, never defends.',
+  parent: 'A sensible first-timer. Three mines, a tower and the home guard when attacked, mixed parties of 6.',
   idle: 'Has gone to make a sandwich.',
+  flood: 'One mine, barracks on every spot at one keep, then lumps of 10 down one road.',
+  deathball: 'Two mines, then everything waits at home and goes at once at 34.',
+  greed: 'Mines on every home spot, then one huge army at the cap.',
+  camp: 'Two mines, then at 2:00 everyone stands at the enemy\'s door, and stays.',
 };
 
 // What a unit is for. 'front' fights up close, 'ranged' shoots, 'siege' knocks on buildings,
@@ -555,34 +570,41 @@ function mass(key) {
 
 // A small child. Slow, cheerful, and a little random.
 function kid(game, id) {
-  const st = { road: null, want: [1, 2, 3] };
+  const st = { road: null, want: [1, 2, 3], wish: null };
   return shell(game, id, 'kid', {
     every: [2, 4],
     think(k) {
       const { p, rng } = k;
-      // Whatever is lit, at random, into whichever button is nearest the thumb.
-      const buys = rng() < 0.3 ? 2 : 1;
+      // Now and then (about once a minute and a bit) it sets its heart on a building: often a tower,
+      // rarely a mine. It saves up for that, buying nothing else, and puts it on a random spot the
+      // moment it can. (Buying units first, it never had the money for one.)
+      if (!st.wish && rng() < 0.04) {
+        const roll = rng();
+        st.wish = roll < 0.6 ? 'tower' : roll < 0.85 ? 'barracks' : roll < 0.95 ? 'mine' : 'special';
+        if (!p.unlocked[st.wish]) st.wish = 'tower';
+      }
+      if (st.wish) {
+        const free = k.spots(false);
+        if (!free.length) st.wish = null;
+        else if (p.gold >= game.costOf(id, st.wish)) {
+          k.build(st.wish, free[rng.int(free.length)]);
+          st.wish = null;
+        }
+      }
+      // Otherwise, whatever is lit, at random, into whichever button is nearest the thumb.
+      const buys = st.wish ? 0 : rng() < 0.3 ? 2 : 1;
       for (let b = 0; b < buys; b++) {
         const lit = k.f.unitOrder.filter((key) => k.lit(key) && k.afford(key));
         if (!lit.length) break;
         k.recruit(lit[rng.int(lit.length)], rng.int(3));
       }
-      // Now and then, a building on a random spot. Often a tower, rarely a mine.
-      if (rng() < 0.15) {
-        const free = k.spots(false);
-        if (free.length) {
-          const roll = rng();
-          let kind = roll < 0.6 ? 'tower' : roll < 0.85 ? 'barracks' : roll < 0.95 ? 'mine' : 'special';
-          if (!p.unlocked[kind]) kind = 'tower';
-          k.build(kind, free[rng.int(free.length)]);
-        }
-      }
-      // Parties of 1 to 3, down the same road every time.
+      // Parties of 1 to 3, down the same road every time: the one the road picker offers first,
+      // since pressing the party's button twice takes it.
       for (let i = 0; i < 3; i++) {
         if (p.parties[i].reserve.length < st.want[i]) continue;
         const routes = k.routes();
         if (!routes.length) break;
-        if (!st.road || !routes.some((r) => r.id === st.road.id)) st.road = routes[rng.int(routes.length)];
+        if (!st.road || !routes.some((r) => r.id === st.road.id)) st.road = routes[0];
         if (k.march(i, st.road)) st.want[i] = 1 + rng.int(3);
       }
       // A, whenever it is ready, wherever the cursor happens to be: somewhere near its own units.
@@ -596,10 +618,12 @@ function kid(game, id) {
   });
 }
 
-// A sensible first-timer.
+// A sensible first-timer, on their second or third game. They have read the tips on the title page:
+// build a mine early, put a tower where the road comes in, and send everybody home when the keep is
+// in trouble. They are not quick, and they do not plan ahead.
 function parent(game, id) {
   const MIX = ['front', 'front', 'ranged', 'ranged', 'extra', 'siege'];
-  const st = { fill: Y, slot: 0, key: null, marches: 0, towerAt: -99, guardAt: -99, guardSpot: null };
+  const st = { fill: Y, slot: 0, key: null, marches: 0, towerAt: -99, guardAt: -99, guardSpot: null, calledAt: -99 };
   // The unit for one place in the mix. A person saves up for the thing they chose.
   const choose = (k, role) => {
     let pool = role === 'extra'
@@ -616,9 +640,11 @@ function parent(game, id) {
       const p = k.p;
       const home = k.home();
       if (!home) return;
-      // Trouble at home: a tower, and the home guard goes to meet them.
+      // Trouble at home: a tower if there is money for one, the home guard goes to meet them, and
+      // with a real crowd at the door, any party still near home comes back to help.
       const near = k.foes().filter((u) => Math.hypot(u.x - home.x, u.y - home.y) < 600);
-      if (near.length >= 2) {
+      const trouble = near.length >= 2;
+      if (trouble) {
         const cx = near.reduce((s, u) => s + u.x, 0) / near.length;
         const cy = near.reduce((s, u) => s + u.y, 0) / near.length;
         if (game.time - st.towerAt > 20) {
@@ -629,6 +655,15 @@ function parent(game, id) {
         const moved = !st.guardSpot || Math.hypot(at.x - st.guardSpot.x, at.y - st.guardSpot.y) > 200;
         if (k.size(B) && (moved || game.time - st.guardAt > 10)) {
           if (k.order(B, at.x, at.y)) { st.guardAt = game.time; st.guardSpot = at; }
+        }
+        if (near.length >= 5 && game.time - st.calledAt > 10) {
+          const mine = k.units();
+          for (const i of [Y, X]) {
+            const us = mine.filter((u) => u.party === i);
+            const close = us.filter((u) => Math.hypot(u.x - home.x, u.y - home.y) < 1200).length;
+            if ((us.length && close * 2 >= us.length) || (!us.length && p.parties[i].reserve.length)) k.order(i, at.x, at.y);
+          }
+          st.calledAt = game.time;
         }
       }
       // The action, on a fight.
@@ -648,17 +683,20 @@ function parent(game, id) {
           k.act(x, y);
         }
       }
-      // A mine at once, and a second one after two minutes. Saves up for them.
-      const wantMines = game.time > 120 ? 2 : 1;
+      // Mines: one at once, a second after a minute and a half, a third after five minutes. It saves
+      // up for them, but not with enemies at the door: then the money goes on defenders.
+      const wantMines = game.time > 300 ? 3 : game.time > 90 ? 2 : 1;
       const free = k.spots(true);
-      if (p.owned.mine < wantMines && free.length) {
+      if (!trouble && p.owned.mine < wantMines && free.length) {
         if (!k.build('mine', free[free.length - 1])) return;
       }
-      // After the first wave, a home guard of 3 in party B. Otherwise parties of 6 in Y and X.
+      // After the first wave, a home guard of 3 in party B, and up to 6 while there is trouble.
+      // Otherwise parties of 6 in Y and X. Under attack it buys what it can pay for now.
       for (let tries = 0; tries < 4; tries++) {
-        const guard = st.marches >= 1 && k.size(B) < 3;
+        const guard = (st.marches >= 1 && k.size(B) < 3) || (trouble && k.size(B) < 6);
         const party = guard ? B : st.fill;
         if (!guard && p.parties[party].reserve.length >= 6) break;
+        if (trouble && st.key && !k.afford(st.key)) st.key = null;
         const key = st.key || choose(k, guard ? 'front' : MIX[st.slot % MIX.length]);
         if (!key) break;
         st.key = key;
@@ -666,7 +704,8 @@ function parent(game, id) {
         st.key = null;
         if (!guard) st.slot++;
       }
-      if (p.parties[st.fill].reserve.length >= 6) {
+      // A full party marches, down each road in turn. Not while the keep is in trouble.
+      if (!trouble && p.parties[st.fill].reserve.length >= 6) {
         const routes = k.routes();
         if (routes.length && k.march(st.fill, routes[st.marches % routes.length])) {
           st.marches++;
@@ -681,6 +720,295 @@ function parent(game, id) {
       (u) => UPGRADES[u].kind === 'unlock',
       ...BOOSTS,
     ]),
+  });
+}
+
+// ------------------------------------------------------------------------------------------------
+// Cheap tricks: plans simple enough for a child to copy that beat the bots far more often than they
+// should. Kept here so the styles probe keeps an eye on them.
+// ------------------------------------------------------------------------------------------------
+
+// The nearest enemy seat with a keep standing, or null.
+function nearestFoe(k) {
+  const h = k.home();
+  let best = null, bestD = Infinity;
+  for (const t of k.game.targetsFor(k.id)) {
+    const q = k.game.players[t];
+    const kp = q.keep !== null ? k.game.buildingById(q.keep) : null;
+    const d = kp && h ? Math.hypot(kp.x - h.x, kp.y - h.y) : Infinity;
+    if (best === null || d < bestD) { bestD = d; best = t; }
+  }
+  return best;
+}
+
+// The shortest road to that seat's keep (or any road, with none to it).
+function roadTo(k, foe) {
+  let best = null;
+  for (const r of k.routes()) if ((foe === null || r.target === foe) && (!best || r.length < best.length)) best = r;
+  return best || k.shortest();
+}
+
+// Enemies within r of home: { n, x, y }, or null for fewer than 2.
+function crowdAtHome(k, r = 650) {
+  const home = k.home();
+  if (!home) return null;
+  const near = k.foes().filter((u) => Math.hypot(u.x - home.x, u.y - home.y) < r);
+  if (near.length < 2) return null;
+  return { n: near.length, x: near.reduce((s, u) => s + u.x, 0) / near.length, y: near.reduce((s, u) => s + u.y, 0) / near.length };
+}
+
+// With minN or more enemies near home, every party not out on a march meets them, halfway between
+// them and the keep. At most every 6 s.
+function meetAtHome(k, st, minN) {
+  const t = crowdAtHome(k);
+  if (!t || t.n < minN) return false;
+  if (k.game.time - st.defAt < 6) return true;
+  st.defAt = k.game.time;
+  const home = k.home();
+  const mine = k.units();
+  for (let i = 0; i < 3; i++) {
+    const us = mine.filter((u) => u.party === i);
+    const far = us.filter((u) => Math.hypot(u.x - home.x, u.y - home.y) > 1300).length;
+    if (far > 0 && far * 2 >= us.length) continue;
+    if (us.length || k.p.parties[i].reserve.length) k.order(i, (t.x + home.x) / 2, (t.y + home.y) / 2);
+  }
+  return true;
+}
+
+// Recruits choose(k, st)'s units into the party with the smallest reserve, or into `party`.
+function fillUp(k, st, choose, tries, party = null) {
+  for (let t = 0; t < tries; t++) {
+    const key = st.key || choose(k, st);
+    if (!key) break;
+    st.key = key;
+    if (k.f.units[key].pop > k.popRoom()) { st.key = null; break; }
+    if (!k.afford(key)) break;
+    let i = party;
+    if (i === null) { i = B; for (const j of [Y, X]) if (k.p.parties[j].reserve.length < k.p.parties[i].reserve.length) i = j; }
+    if (!k.recruit(key, i)) break;
+    st.key = null;
+    st.n++;
+  }
+}
+
+// Mines at the back of home, to a schedule of [seconds, how many]. True while saving for one.
+function minesBy(k, schedule) {
+  let want = 0;
+  for (const [t, n] of schedule) if (k.game.time >= t) want = n;
+  const free = k.spots(true);
+  if (k.p.owned.mine >= want || !free.length) return false;
+  const g = k.gate();
+  if (g) free.sort((a, b) => Math.hypot(b.x - g.x, b.y - g.y) - Math.hypot(a.x - g.x, a.y - g.y));
+  if (k.p.gold >= k.game.costOf(k.id, 'mine')) { k.build('mine', free[0]); return false; }
+  return true;
+}
+
+// How many wait at home: the reserves, and party units within 1200 of the keep.
+function waitingAtHome(k) {
+  const home = k.home();
+  let n = k.p.parties.reduce((s, q) => s + q.reserve.length, 0);
+  if (home) for (const u of k.units()) if (u.party !== null && Math.hypot(u.x - home.x, u.y - home.y) < 1200) n += u.def.pop || 1;
+  return n;
+}
+
+// The action, the way a person watching their own fights uses it: on the worthiest clump of 4 or
+// more enemies near its own units or buildings (2 or more, once it has waited 20 s), Earthshaker and
+// Meteor also on a building three of ours are knocking on, Frenzy with 8 fighting, and Call to Arms on
+// a fight of 3 or more, or on a crowd of 4 at home.
+function actNear(k, st) {
+  if (!k.ready()) { st.readyAt = null; return; }
+  if (st.readyAt === null) st.readyAt = k.game.time;
+  const { game, p } = k;
+  const a = p.action.id;
+  const mine = k.units();
+  const fighting = mine.filter((u) => u.tgt && !u.tgt.dead);
+  const home = k.home();
+  if (a === 'frenzy') { if (fighting.length >= 8 && home) k.act(home.x, home.y); return; }
+  if (a === 'call') {
+    if (fighting.length >= 3) {
+      const cx = fighting.reduce((s, u) => s + u.tgt.x, 0) / fighting.length;
+      const cy = fighting.reduce((s, u) => s + u.tgt.y, 0) / fighting.length;
+      let best = fighting[0];
+      for (const u of fighting) if (Math.hypot(u.x - cx, u.y - cy) < Math.hypot(best.x - cx, best.y - cy)) best = u;
+      k.act((best.x + cx) / 2, (best.y + cy) / 2);
+    } else {
+      const t = crowdAtHome(k, 500);
+      if (t && t.n >= 4 && home) k.act((t.x + home.x) / 2, (t.y + home.y) / 2);
+    }
+    return;
+  }
+  const r = (p.action.radius || 130) * 0.9;
+  const ours = mine.concat(game.buildings.filter((b) => !b.dead && b.owner === k.id));
+  const pool = k.foes().filter((f) => ours.some((u) => Math.hypot(u.x - f.x, u.y - f.y) < 450));
+  let clump = null;
+  for (const c of pool) {
+    let n = 0, sx = 0, sy = 0, v = 0;
+    for (const f of pool) {
+      if (Math.hypot(f.x - c.x, f.y - c.y) > r) continue;
+      n++; sx += f.x; sy += f.y; v += (f.def.cost || 20) * (f.hp / f.maxHp);
+    }
+    if (!clump || v > clump.v) clump = { x: sx / n, y: sy / n, n, v };
+  }
+  if (clump && clump.n >= 4) { k.act(clump.x, clump.y); return; }
+  if (a === 'quake' || a === 'meteor') {
+    const hit = new Map();
+    for (const u of fighting) if (u.tgt.kind) hit.set(u.tgt, (hit.get(u.tgt) || 0) + 1);
+    let best = null, bn = 0;
+    for (const [b, n] of hit) if (n > bn) { bn = n; best = b; }
+    if (best && bn >= 3) { k.act(best.x, best.y); return; }
+  }
+  if (clump && clump.n >= 2 && game.time - st.readyAt > 20) k.act(clump.x, clump.y);
+}
+
+// A barracks flood done properly. One mine, then a barracks on every spot it may build, all pointed
+// at the nearest enemy keep, and a guard of 3 at home. With every spot full, conscripts and archers,
+// two to one, and every party goes down the shortest road whenever 10 are waiting. Three barracks are
+// enough: the bot it floods spends its time defending, and its next wave waits off the map.
+function flood(game, id) {
+  const st = { n: 0, key: null, defAt: -99, readyAt: null };
+  return shell(game, id, 'flood', {
+    every: [0.75, 1.25],
+    think(k) {
+      const p = k.p;
+      const foe = nearestFoe(k);
+      for (const b of game.buildings) {
+        if (foe === null || b.dead || b.owner !== id || b.kind !== 'barracks') continue;
+        if (b.assign && b.assign.mode === 'route' && b.assign.target === foe) continue;
+        k.cmd({ type: 'assign', building: b.id, mode: 'route', target: foe });
+      }
+      if (minesBy(k, [[0, 1]])) return;
+      const free = k.spots(false);
+      if (free.length) {
+        const h = k.home();
+        if (h) free.sort((a, b) => Math.hypot(a.x - h.x, a.y - h.y) - Math.hypot(b.x - h.x, b.y - h.y));
+        if (p.gold >= game.costOf(id, 'barracks')) k.build('barracks', free[0]);
+        if (k.size(B) < 3) fillUp(k, st, () => 'conscript', 3, B);
+        meetAtHome(k, st, 4);
+        actNear(k, st);
+        return;
+      }
+      fillUp(k, st, () => (st.n % 3 === 2 ? 'archer' : 'conscript'), 10);
+      meetAtHome(k, st, 4);
+      if (p.parties.reduce((s, q) => s + q.reserve.length, 0) >= 10) {
+        const route = roadTo(k, foe);
+        for (let i = 0; i < 3; i++) k.march(i, route);
+      }
+      actNear(k, st);
+    },
+    pick: (k) => pickFrom(k, ['b_bunks', 's_static', 'b_income', 'b_blades', 'b_armor', 'b_bricks']),
+  });
+}
+
+// One big crowd. Two mines, then front line and shooters two to one (now and then siege), kept off
+// the map until 34 or more wait at home, then every party down the shortest road at once.
+function deathball(game, id) {
+  const st = { n: 0, key: null, defAt: -99, readyAt: null, marchedAt: -99 };
+  const choose = (k) => {
+    const front = k.ofRole('front'), ranged = k.ofRole('ranged'), siege = k.ofRole('siege');
+    let pool = st.n % 3 === 2 ? ranged : front;
+    if (st.n % 9 === 8 && siege.length) pool = siege;
+    if (!pool.length) pool = front;
+    const fits = pool.filter((key) => k.f.units[key].pop <= k.popRoom());
+    return fits.length ? fits[k.rng.int(fits.length)] : null;
+  };
+  return shell(game, id, 'deathball', {
+    every: [0.75, 1.25],
+    think(k) {
+      if (!minesBy(k, [[0, 1], [60, 2]])) fillUp(k, st, choose, 12);
+      meetAtHome(k, st, 3);
+      const home = waitingAtHome(k);
+      const capped = k.popRoom() < 2 || k.p.parties.every((q) => q.reserve.length >= 12);
+      if ((home >= 34 || (capped && home >= 12)) && game.time - st.marchedAt > 20) {
+        const route = roadTo(k, nearestFoe(k));
+        let sent = false;
+        for (let i = 0; i < 3; i++) if (k.march(i, route)) sent = true;
+        if (sent) st.marchedAt = game.time;
+      }
+      actNear(k, st);
+    },
+    pick: (k) => pickFrom(k, [(u) => UPGRADES[u].kind === 'unlock' && k.cardKey(u) !== 'special', ...BOOSTS]),
+  });
+}
+
+// Greed: a mine on every home spot first (and the Market, for Men), a guard only when there is
+// trouble, then one huge army, sent all at once when the cap is reached.
+function greed(game, id) {
+  const st = { n: 0, key: null, defAt: -99, readyAt: null, marchedAt: -99 };
+  const pays = !!FACTIONS[game.players[id].faction].buildings.special.traits.income;
+  const choose = (k) => {
+    const front = k.ofRole('front'), ranged = k.ofRole('ranged'), siege = k.ofRole('siege');
+    let pool = st.n % 3 === 2 ? ranged : front;
+    if (st.n % 8 === 7 && siege.length) pool = siege;
+    if (!pool.length) pool = front;
+    const fits = pool.filter((key) => k.f.units[key].pop <= k.popRoom());
+    return fits.length ? fits[k.rng.int(fits.length)] : null;
+  };
+  return shell(game, id, 'greed', {
+    every: [0.75, 1.25],
+    think(k) {
+      const p = k.p;
+      const free = k.spots(true);
+      if (pays && p.unlocked.special && p.owned.special < 2 && free.length) {
+        if (p.gold >= game.costOf(id, 'special')) k.build('special', free[0]);
+        else { meetAtHome(k, st, 4); return; }
+      }
+      if (free.length && p.owned.mine < 6) {
+        if (p.gold >= game.costOf(id, 'mine')) k.build('mine', free[free.length - 1]);
+        const t = crowdAtHome(k);
+        if (t && t.n >= 3) { fillUp(k, st, () => k.cheapest(), 4, B); meetAtHome(k, st, 3); }
+        return;
+      }
+      fillUp(k, st, choose, 12);
+      meetAtHome(k, st, 3);
+      const capped = k.popRoom() < 3 || p.parties.every((q) => q.reserve.length >= 12);
+      if (capped && waitingAtHome(k) >= 20 && game.time - st.marchedAt > 30) {
+        const route = roadTo(k, nearestFoe(k));
+        let sent = false;
+        for (let i = 0; i < 3; i++) if (k.march(i, route)) sent = true;
+        if (sent) st.marchedAt = game.time;
+      }
+      actNear(k, st);
+    },
+    pick: (k) => pickFrom(k, ['b_income', 'b_mines', (u) => pays && k.cardKey(u) === 'special', 's_static', 'b_muster', 'u_catapult', 'b_blades', 'b_armor']),
+  });
+}
+
+// Camp at the door: two mines, a crowd of front line and shooters, two to one, kept at home until
+// 2:00. Then everyone goes to stand just outside the nearest enemy keep's reach, in front of its
+// gate, and whoever is bought after follows. It never marches. A child pointing at the enemy's
+// castle with the trigger, a little short of it. It won nineteen games in twenty against a normal
+// bot that had spent its money on mines and had nothing at home.
+function camp(game, id) {
+  const st = { n: 0, key: null, defAt: -99, readyAt: null, orderAt: -99 };
+  const choose = (k) => {
+    const pool = st.n % 3 === 2 && k.ofRole('ranged').length ? k.ofRole('ranged') : k.ofRole('front');
+    const fits = pool.filter((key) => k.f.units[key].pop <= k.popRoom());
+    return fits.length ? fits[k.rng.int(fits.length)] : null;
+  };
+  return shell(game, id, 'camp', {
+    every: [0.75, 1.25],
+    think(k) {
+      if (minesBy(k, [[0, 1], [45, 2]])) { meetAtHome(k, st, 3); return; }
+      fillUp(k, st, choose, 12);
+      const foe = nearestFoe(k);
+      const q = foe === null ? null : game.players[foe];
+      const kp = q && q.keep !== null ? game.buildingById(q.keep) : null;
+      if (game.time < 120 || !kp) { meetAtHome(k, st, 3); actNear(k, st); return; }
+      // 430 from the keep's middle, toward its gate: the keep reaches 250.
+      const eg = game.nav.nodes.get(game.map.slots[kp.slot].node);
+      const d = Math.hypot(eg.x - kp.x, eg.y - kp.y) || 1;
+      const at = { x: kp.x + ((eg.x - kp.x) / d) * 430, y: kp.y + ((eg.y - kp.y) / d) * 430 };
+      if (game.time - st.orderAt > 5) {
+        st.orderAt = game.time;
+        for (let i = 0; i < 3; i++) {
+          const party = k.p.parties[i];
+          const there = party.order && Math.hypot(party.order.x - at.x, party.order.y - at.y) < 30 && party.state === 'holding';
+          if (k.size(i) && (!there || party.reserve.length)) k.order(i, at.x, at.y);
+        }
+      }
+      actNear(k, st);
+    },
+    pick: (k) => pickFrom(k, ['b_blades', 'b_armor', 'b_bulk', 'b_muster', (u) => UPGRADES[u].kind === 'unlock' && k.cardKey(u) !== 'special', 's_action']),
   });
 }
 
@@ -706,6 +1034,10 @@ export const STRATEGIES = {
   kid,
   parent,
   idle,
+  flood,
+  deathball,
+  greed,
+  camp,
 };
 export const STRATEGY_ORDER = Object.keys(STRATEGIES);
 

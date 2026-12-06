@@ -60,7 +60,11 @@ export function damage(game, target, amount, hit) {
       dmg *= owner.mods.unitDmg * from.boost.dmg;
       if (from.status.weak > 0) dmg *= RULES.status.weak;
       const def = from.def;
-      if (!unit) dmg *= def.vsBuildings;
+      if (!unit) {
+        dmg *= def.vsBuildings;
+        // A keep's walls are thick: siege does it only this share of its harm.
+        if (target.kind === 'keep' && def.tags.includes('siege') && RULES.keep.vsSiege !== undefined) dmg *= RULES.keep.vsSiege;
+      }
       else if (def.traits.bonus) {
         let best = 1;
         for (const tag of target.def.tags) if (def.traits.bonus[tag] > best) best = def.traits.bonus[tag];
@@ -84,6 +88,7 @@ export function damage(game, target, amount, hit) {
   if (unit) target.calm = 0;
   else {
     target.hurtT = 0;
+    if (from && isUnit(from)) { target.hitBy = from; target.hitAt = game.time; }
     alert(game, target.owner, target.kind === 'keep' ? 'keep' : 'building', target.x, target.y);
   }
   emit(game, 'hit', { x: target.x, y: target.y, kind: hit.kind, target: target.id, building: !unit, dmg });

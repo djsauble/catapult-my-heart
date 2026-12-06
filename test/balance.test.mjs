@@ -6,12 +6,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame } from '../src/sim/game.js';
-import { FACTION_ORDER, FACTIONS } from '../src/sim/config.js';
+import { FACTION_ORDER, FACTIONS, RULES } from '../src/sim/config.js';
 import { MAPS } from '../src/sim/maps.js';
 import { validateMap } from '../src/sim/nav.js';
 import { playMatch } from '../tools/match.mjs';
 import { STRATEGIES, STRATEGY_ORDER, strategy, massKeys } from '../tools/strategies.mjs';
-import { runJob, runMatch, runDuel, ARENA } from '../tools/balance-worker.mjs';
+import { runJob, runMatch, runDuel, runRaid, ARENA } from '../tools/balance-worker.mjs';
 import { runPool, runProbes, seedFor, wilson } from '../tools/balance.mjs';
 
 const SHORT = { rounds: 8, roundTime: 30 };   // seven intermissions, so every script picks cards
@@ -137,6 +137,47 @@ test('the practice field is a proper map, and a staged fight adds up', () => {
   assert.ok(siege.least.fell);
 });
 
+test('a staged fight can put a front line in front, or a few helpers in a big party', () => {
+  // Shooters behind a front line: 16 of each side's own conscripts first, then 800 of the unit tried.
+  const r = runDuel({ a: { faction: 'elves', key: 'archer' }, b: { faction: 'orcs', key: 'archer' }, seed: 1, side: 0, screen: 0.5 });
+  assert.equal(r.screen, 16);
+  const bare = runDuel({ a: { faction: 'elves', key: 'archer' }, b: { faction: 'orcs', key: 'archer' }, seed: 1, side: 0 });
+  assert.equal(r.a.n, bare.a.n, 'the same archers either way');
+  assert.equal(r.a.worth, r.a.n * r.a.cost + 16 * 25, 'the worth counts the front line too');
+  assert.ok(r.a.left >= 0 && r.a.left <= r.a.worth && r.b.left >= 0 && r.b.left <= r.b.worth);
+  // Helpers: a full budget of conscripts, and a quarter of the budget of the unit tried.
+  const h = runDuel({ a: { faction: 'men', key: 'bard' }, b: { faction: 'men', key: 'conscript' }, seed: 1, side: 1, screen: 1, part: 0.25 });
+  assert.equal(h.screen, 32);
+  assert.ok(h.a.n >= 3 && h.a.n <= 4, `${h.a.n} Bards for 200`);
+  assert.ok(Math.abs(h.a.n * h.a.cost - h.b.n * h.b.cost) <= 30);
+});
+
+test('the units probe judges shooters behind a front line, and helpers as a few in a party', async () => {
+  const { data } = await runProbes('units', { factions: ['men', 'woodland'], budget: 400, workers: 0 });
+  const u = data.probes.units;
+  const of = (f, key) => u.units.find((x) => x.faction === f && x.key === key);
+  // Bare, a Bard is a free win and sits out as a foe. Judged, he plays his part.
+  assert.ok(!('men:bard' in of('men', 'conscript').vs));
+  assert.ok('men:bard' in of('men', 'conscript').judged.vs);
+  assert.ok('woo:skunk' in of('men', 'archer').judged.vs);
+  // Rams sit out as foes either way.
+  assert.ok(!('men:ram' in of('men', 'conscript').judged.vs));
+  for (const x of u.units) if (x.key !== 'ram') assert.ok(x.judged.won >= 0 && x.judged.won <= 1 && x.judged.n > 0, `${x.faction} ${x.key}`);
+  assert.deepEqual([...new Set(u.fights.map((f) => f.format))].sort(), ['bare', 'helper', 'screen']);
+});
+
+test('a seat may be tuned alone, and the cards probe makes one seat take a card the other never takes', async () => {
+  const yes = { pickSense: 1, taste: { b_blades: 50 } }, no = { pickSense: 1, taste: { b_blades: -50 } };
+  const r = runMatch({ map: 'desert', factions: ['men', 'men'], levels: 'normal', seatTunes: [yes, no], seed: 5, options: SHORT });
+  assert.equal(r.errors, 0, r.error);
+  const offered = (p) => p.offers.some((o) => o.includes('b_blades'));
+  if (offered(r.players[0])) assert.ok(r.players[0].picks.includes('b_blades'), 'the taker took it');
+  assert.ok(!r.players[1].picks.includes('b_blades'), 'the other never did');
+  const { data, text } = await runProbes('cards', { cards: ['b_blades'], factions: ['men'], games: 1, rounds: 4, roundTime: 30, workers: 0 });
+  assert.equal(data.probes.cards.cards.b_blades.n, 2);
+  assert.match(text, /taker won/);
+});
+
 test('the worker pool gives the same results as playing in-line', async () => {
   const jobs = [
     { type: 'match', map: 'desert', factions: ['men', 'orcs'], levels: 'normal', seed: 1, options: { rounds: 3, roundTime: 60 } },
@@ -171,6 +212,114 @@ test('the factions probe with one game per pairing gives a full matrix, the same
   for (const f of FACTION_ORDER) assert.match(a.text, new RegExp(`\\n${f} `));
   const b = await runProbes('factions', { ...opts, workers: 0 });
   assert.equal(b.text, a.text);
+});
+
+test('no two cells of a probe play the same starts', async () => {
+  // Bot brains seed from the game seed, so shared seeds would repeat the same luck in every cell.
+  const opts = { games: 2, rounds: 1, roundTime: 5, workers: 2 };
+  const f = await runProbes('factions', opts);
+  const seeds = f.data.probes.factions.games.map((g) => g.seed);
+  assert.equal(new Set(seeds).size, seeds.length, 'every pairing, seat, and game has its own seed');
+  const m = await runProbes('mirror', { ...opts, maps: ['desert'] });
+  const ms = m.data.probes.mirror.games.map((g) => g.seed);
+  assert.equal(new Set(ms).size, ms.length, 'every faction has its own seeds');
+});
+
+test('a patch changes the numbers in the workers, and nothing here', async () => {
+  const patch = 'data:text/javascript,export default (c) => { c.RULES.popCap = 7; }';
+  // Two rounds of two minutes: normal bots dig and put up towers first, and gather an army after.
+  const job = { type: 'match', map: 'desert', factions: ['men', 'elves'], levels: 'normal', seed: 3, options: { rounds: 2, roundTime: 120 } };
+  const [patched] = await runPool([{ ...job, patch }], { workers: 1 });
+  const [plain] = await runPool([job], { workers: 1 });
+  assert.ok(!patched.error, String(patched.error));
+  for (const p of patched.players) assert.ok(p.popMax <= 7, `pop ${p.popMax} on a cap of 7`);
+  assert.ok(plain.players.some((p) => p.popMax > 7), 'without it, the usual cap');
+  assert.equal(RULES.popCap, 50, 'this thread is untouched');
+});
+
+test('a raid: one catapult cannot knock a keep down from afar, and a siege party can', () => {
+  const lone = runRaid({ faction: 'men', group: { catapult: 1 }, target: 'keep', seed: 1, limit: 120 });
+  assert.equal(lone.fell, false);
+  assert.equal(lone.left, 0, 'the keep shot back');
+  const party = runRaid({ faction: 'men', group: { ram: 2, catapult: 2, conscript: 5, archer: 3 }, target: 'keep', seed: 1, limit: 300 });
+  assert.equal(party.fell, true);
+  assert.equal(party.count, 12);
+  assert.ok(party.seconds > 10 && party.seconds < 300);
+  const tower = runRaid({ faction: 'orcs', group: { ogre: 1 }, target: 'tower', seed: 1, limit: 120 });
+  assert.equal(tower.fell, false, 'one Ogre does not knock a tower down');
+});
+
+test('the runner notes when an enemy first walks into each home zone, and when each keep falls', () => {
+  const r = runMatch({ map: 'desert', factions: ['men', 'orcs'], levels: 'normal', drivers: ['idle', null], seed: 4 });
+  const [me, bot] = r.players;
+  assert.equal(r.kind, 'conquest');
+  assert.ok(me.intrudedAt > 30 && me.intrudedAt < r.seconds, `first visitor at ${me.intrudedAt}`);
+  assert.ok(Math.abs(me.keepFellAt - r.seconds) < 0.1, 'the idle keep fell at the end');
+  assert.equal(bot.keepFellAt, null);
+});
+
+test('the kid sets its heart on a building now and then, and sends everyone down the first road', () => {
+  const game = createGame({ map: MAPS.desert, seed: 9, players: [{ faction: 'woodland', kind: 'human' }, { faction: 'men', kind: 'human' }] });
+  const roads = [];
+  const command = game.command;
+  game.command = (id, cmd) => { const res = command(id, cmd); if (id === 0 && res.ok && cmd.type === 'march') roads.push(cmd.route); return res; };
+  const kid = strategy('kid')(game, 0);
+  const firstRoad = game.routesFor(0)[0].id;
+  for (let i = 0; i < 30 * 400 && game.phase !== 'over'; i++) {
+    game.step(1 / 30); kid.step(1 / 30); game.takeEvents();
+    if (game.phase === 'intermission' && !game.players[0].picked) game.command(0, { type: 'pick', index: 0 });
+  }
+  assert.ok(game.players[0].stats.built >= 2, `built ${game.players[0].stats.built}`);
+  assert.ok(roads.length >= 10 && roads.every((r) => r === firstRoad), 'the road the picker offers first');
+});
+
+test('the camp digs two mines, waits at home until 2:00, then stands at the enemy\'s door and never marches', () => {
+  // Against someone who has gone to make a sandwich, so the camp is left to stand where it was sent.
+  const game = createGame({ map: MAPS.desert, seed: 5, players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'human' }] });
+  const sent = [];
+  const command = game.command;
+  game.command = (id, cmd) => { const res = command(id, cmd); if (id === 0 && res.ok && (cmd.type === 'march' || cmd.type === 'order')) sent.push({ ...cmd, t: game.time }); return res; };
+  const camp = strategy('camp')(game, 0);
+  const idle = strategy('idle')(game, 1);
+  for (let i = 0; i < 30 * 200 && game.phase !== 'over'; i++) {
+    game.step(1 / 30); camp.step(1 / 30); idle.step(1 / 30); game.takeEvents();
+    if (game.phase === 'intermission') for (const p of game.players) if (!p.picked) game.command(p.id, { type: 'pick', index: 0 });
+  }
+  assert.equal(game.players[0].owned.mine, 2);
+  assert.ok(!sent.some((c) => c.type === 'march'), 'it never marches');
+  const keep = game.slotKeeps[1];
+  const door = sent.filter((c) => c.t >= 120);
+  assert.ok(door.length > 0 && door.every((c) => Math.abs(Math.hypot(c.x - keep.x, c.y - keep.y) - 430) < 1), 'sent to stand 430 from the enemy keep');
+  assert.ok(game.units.filter((u) => !u.dead && u.owner === 0 && Math.hypot(u.x - keep.x, u.y - keep.y) < 700).length >= 10, 'and they are there');
+});
+
+test('the flood puts up a mine and barracks, points every barracks at one keep, and sends its parties down one road', () => {
+  // Against a turtle, so the free troops alone do not end it before the army marches.
+  const game = createGame({ map: MAPS.desert, seed: 11, players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'human' }] });
+  const roads = new Set();
+  const command = game.command;
+  game.command = (id, cmd) => { const res = command(id, cmd); if (id === 0 && res.ok && cmd.type === 'march') roads.add(cmd.route); return res; };
+  const flood = strategy('flood')(game, 0);
+  const turtle = strategy('turtle')(game, 1);
+  for (let i = 0; i < 30 * 420 && game.phase !== 'over'; i++) {
+    game.step(1 / 30); flood.step(1 / 30); turtle.step(1 / 30); game.takeEvents();
+    if (game.phase === 'intermission') for (const p of game.players) if (!p.picked) game.command(p.id, { type: 'pick', index: 0 });
+  }
+  const mine = game.buildings.filter((b) => !b.dead && b.owner === 0);
+  assert.ok(game.players[0].stats.built >= 4, `built ${game.players[0].stats.built}`);
+  const barracks = mine.filter((b) => b.kind === 'barracks');
+  assert.ok(barracks.length >= 3, `${barracks.length} barracks standing`);
+  assert.ok(barracks.every((b) => b.assign.mode === 'route' && b.assign.target === 1));
+  assert.equal(roads.size, 1, `marched down ${roads.size} roads`);
+});
+
+test('the couch probe: a parent and a child together beat two easy bots more often than not', async () => {
+  // 24 games: the true rate is about 70%, and on 12 the first seeds gave exactly half.
+  const { data, text } = await runProbes('couch', { strategies: ['parent+kid'], difficulty: 'easy', games: 24, workers: 2 });
+  const row = data.probes.couch.rows.find((r) => r.id === 'parent+kid');
+  assert.equal(row.levels.easy.n, 24);
+  assert.ok(row.levels.easy.w > 12, `won ${row.levels.easy.w} of 24`);
+  assert.match(text, /COUCH/);
 });
 
 test('the little sums are right', () => {

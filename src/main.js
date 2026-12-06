@@ -172,7 +172,7 @@ function fence(fn, drew = false) {
 // A match from a config: { map, difficulty, seed, seats: [{ slot, kind, faction, device }] }.
 function makeMatch(config, { title = false } = {}) {
   const map = known(MAPS, config.map) ? MAPS[config.map] : MAPS[MAP_ORDER[0]];
-  const difficulty = known(DIFFICULTY, config.difficulty) ? config.difficulty : 'normal';
+  const asked = known(DIFFICULTY, config.difficulty) ? config.difficulty : 'normal';
   const seed = Number.isFinite(config.seed) ? config.seed >>> 0 : newSeed();
   const given = new Map((config.seats || []).map((s, i) => [Number.isInteger(s.slot) ? s.slot : i, s]));
   const seats = map.slots.map((slot, i) => {
@@ -184,6 +184,9 @@ function makeMatch(config, { title = false } = {}) {
       device: s.kind === 'human' ? s.device || null : null,
     };
   });
+  // Easy bots are too polite to finish each other off. With nobody playing, they would stand
+  // about for twenty minutes, so a game that is only watched is played at normal.
+  const difficulty = asked === 'easy' && seats.every((s) => s.kind === 'bot') ? 'normal' : asked;
   // Everybody, bot or person, goes by their color. A child knows they are Blue. They do not know
   // they are Player 2.
   const game = createGame({

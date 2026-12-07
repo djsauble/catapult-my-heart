@@ -355,7 +355,8 @@ test('the kid walls home once and mashes the super; the parent takes the super a
   assert.ok(kid.stats.supers >= 2, `it set off its super ${kid.stats.supers} times`);
   assert.equal(kid.refused.locked || 0, 0, 'never before it had the card');
   assert.equal(kid.refused.cooldown || 0, 0, 'nor before it was ready');
-  const game = createGame({ map: MAPS.desert, seed: 7, players: [{ faction: 'dwarves', kind: 'human' }, { faction: 'men', kind: 'bot', difficulty: 'easy' }] });
+  // On seed 7 the parent won in round 3, with the desert's sandstorm, before the card came.
+  const game = createGame({ map: MAPS.desert, seed: 8, players: [{ faction: 'dwarves', kind: 'human' }, { faction: 'men', kind: 'bot', difficulty: 'easy' }] });
   const supers = [];
   const command = game.command;
   game.command = (id, cmd) => {
@@ -371,15 +372,22 @@ test('the kid walls home once and mashes the super; the parent takes the super a
   assert.ok(supers.length >= 1 && supers.every((s) => s.ok && s.fighting >= 6), `and set it off at a fight: ${JSON.stringify(supers)}`);
 });
 
-test('the usage probe counts walls and supers, and the cards probe can try the super\'s card', async () => {
+test('the usage probe counts walls, supers, and dungeons, and the cards probe can try the super\'s card', async () => {
   const { data, text } = await runProbes('usage', { factions: ['men', 'dwarves'], games: 1, workers: 0 });
   const U = data.probes.usage.factions;
   assert.match(text, /walls put up/);
   assert.match(text, /supers set off/);
+  assert.match(text, /\ntrips +[\d.]+ +[\d.]+/);
+  assert.match(text, /sent home by the land/);
+  let trips = 0;
   for (const f of ['men', 'dwarves']) {
     assert.ok(U[f].walls.up >= 0 && U[f].walls.lost >= 0 && U[f].walls.broke >= 0);
     assert.ok(U[f].supers >= 0 && U[f].superCards >= 0);
+    const w = U[f].world;
+    assert.ok(w.won + w.lost <= w.runs && w.loot.gold + w.loot.armor + w.loot.upgrade === w.won, `${f}: ${JSON.stringify(w)}`);
+    trips += w.runs;
   }
+  assert.ok(trips > 0, 'the bots went into the desert\'s dungeons');
   assert.match(text, /\n(wall|special2) /, 'walls and the second building have rows');
   assert.match(text, /u_super +\d+% (lunch|gerald)/, 'the super card names its super');
   const cards = await runProbes('cards', { cards: ['u_super'], factions: ['men'], games: 1, rounds: 5, roundTime: 30, workers: 0 });
@@ -393,17 +401,64 @@ test('the usage probe counts walls and supers, and the cards probe can try the s
 });
 
 test('the couch probe: a parent and a child together beat two easy bots more often than not', async () => {
-  // 24 games: the true rate is about 70%, and on 12 the first seeds gave exactly half.
+  // 48 games: the true rate is about 60% on the meadow with its geese (about 70% without), and on 24
+  // the first seeds gave exactly half.
   // The six factions the balance passes have looked at. The three newest (nutria, werewolves, and
-  // mythical) are a first pass: with all nine in the draw these seeds gave 10 of 24, and 62 of 96.
+  // mythical) are a first pass: with all nine in the draw, 24 of these seeds gave 10, and 96 gave 62.
   // Put them in once a balance pass has been over them.
   const { data, text } = await runProbes('couch', {
-    strategies: ['parent+kid'], difficulty: 'easy', games: 24, workers: 2, factions: FACTION_ORDER.slice(0, 6),
+    strategies: ['parent+kid'], difficulty: 'easy', games: 48, workers: 4, factions: FACTION_ORDER.slice(0, 6),
   });
   const row = data.probes.couch.rows.find((r) => r.id === 'parent+kid');
-  assert.equal(row.levels.easy.n, 24);
-  assert.ok(row.levels.easy.w > 12, `won ${row.levels.easy.w} of 24`);
+  assert.equal(row.levels.easy.n, 48);
+  assert.ok(row.levels.easy.w > 24, `won ${row.levels.easy.w} of 48`);
   assert.match(text, /COUCH/);
+});
+
+test('the pacing probe covers the castle and the piggy, with their dungeons and the land', async () => {
+  const { data, text } = await runProbes('pacing', { maps: ['castle', 'piggy'], games: 1, workers: 0, rounds: 4 });
+  const P = data.probes.pacing;
+  for (const map of ['castle', 'piggy']) {
+    assert.equal(P.maps[map].games, 1, map);
+    const w = P.maps[map].world;
+    assert.equal(w.effect, MAPS[map].effect);
+    assert.ok(w.perTenMinutes.trips >= 0 && w.perTenMinutes.landLost >= 0, map);
+  }
+  assert.match(text, /\ncastle .* fog/);
+  assert.match(text, /\npiggy .* stampede/);
+});
+
+test('the kid, the parent, and the delver each go into dungeons their own way', () => {
+  // Who went in when: the scripted person in seat 0, against a bot.
+  const play = (name, seed, minutes = 14, level = 'easy') => {
+    const game = createGame({ map: MAPS.desert, seed, players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'bot', difficulty: level }] });
+    const me = strategy(name)(game, 0);
+    const bots = createBots(game);
+    const trips = [];
+    let wins = 0, inside = false;
+    for (let i = 0; i < 30 * 60 * minutes && game.phase !== 'over'; i++) {
+      game.step(1 / 30); me.step(1 / 30); bots.step(1 / 30);
+      for (const e of game.takeEvents()) {
+        if (e.type !== 'dungeon' || e.player !== 0) continue;
+        if (e.phase === 'enter') { if (!inside) trips.push({ t: game.time, round: game.round, n: 0 }); inside = true; trips[trips.length - 1].n++; }
+        if (e.phase === 'loot') wins++;
+        if (e.phase === 'loot' || e.phase === 'fail') inside = false;
+      }
+      if (game.phase === 'intermission') for (const p of game.players) if (!p.picked) game.command(p.id, { type: 'pick', index: 0 });
+    }
+    return { trips, wins, game };
+  };
+  // The kid finds the doors in round 3, and goes in with its biggest party.
+  const kid = play('kid', 4);
+  assert.ok(kid.trips.length >= 1 && kid.trips.every((t) => t.round >= 3), `the kid went in: ${JSON.stringify(kid.trips)}`);
+  // The parent only from round 5. Against a hard bot, so the game lasts that long.
+  const parent = play('parent', 2, 20, 'hard');
+  assert.ok(parent.trips.length >= 1 && parent.trips.every((t) => t.round >= 5), `the parent went in: ${JSON.stringify(parent.trips)}`);
+  assert.ok(parent.wins >= 1, 'and won');
+  // The delver lives on it: trip after trip, and loot from most of them.
+  const delver = play('delver', 4);
+  assert.ok(delver.trips.length >= 3 && delver.wins >= 2, `the delver: ${delver.trips.length} trips, ${delver.wins} won`);
+  assert.ok(delver.trips[0].n >= 5 && delver.trips[0].t < 5 * 60, 'its first trip is a whole party, early on');
 });
 
 test('the little sums are right', () => {

@@ -5,13 +5,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame, raze, spawnUnit } from '../src/sim/game.js';
 import { pointAlong } from '../src/sim/nav.js';
-import { TINY } from './helpers/tinymap.mjs';
-import { MAPS } from '../src/sim/maps.js';
+import { TINY, TINY_DEN, LONG } from './helpers/tinymap.mjs';
+import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
 import {
   createController, createSpectator, rtMeaning, hintFor, cardList, glyphKind, colorName, partyLabel, barracksRoad, LIFE, ZOOMS, UI_WORDS, HINT_WORDS,
 } from '../src/ui/controller.js';
-import { refusal, toast } from '../src/words.js';
-import { FACTIONS, FACTION_ORDER, UPGRADE_ORDER } from '../src/sim/config.js';
+import { refusal, toast, HAZARDS, LOBBY, MODE_WORDS } from '../src/words.js';
+import { FACTIONS, FACTION_ORDER, UPGRADE_ORDER, RULES } from '../src/sim/config.js';
 import { padStyle, buttonWord } from '../src/ui/glyphs.js';
 
 const FACTIONS_MEN = FACTIONS.men;
@@ -1626,7 +1626,7 @@ test('the spectator follows a marching party when nobody is fighting', () => {
 // every font it is asked for.
 // ------------------------------------------------------------------------------------------------
 
-import { createHud, hudScale, isCompact, isNarrow, unitNote } from '../src/ui/hud.js';
+import { createHud, hudScale, isCompact, isNarrow, unitNote, HUD_WORDS } from '../src/ui/hud.js';
 import { drawGlyph, glyphWidth } from '../src/ui/glyphs.js';
 
 function fakeCtx() {
@@ -2129,4 +2129,371 @@ test('news keeps off the upgrade cards, and the clear band the renderer is told 
   assert.ok(f.texts.some((t) => t.str === 'Round 1 is over. Pick one.'));
   assert.ok(!f.texts.some((t) => t.str === 'You lost the Turnip Patch.'), 'no toast over the cards');
   assert.deepEqual(c.view.clear, L.clear);
+});
+
+// ------------------------------------------------------------------------------------------------
+// The world: dungeons' doors, the land's tricks, and six maps on the title page
+// ------------------------------------------------------------------------------------------------
+
+// The world goes on, its news shared out each step, and each controller looks each frame.
+function play(game, cs, seconds) {
+  const list = Array.isArray(cs) ? cs : [cs];
+  for (let t = 0; t < seconds - 1e-9; t += 1 / 60) {
+    game.step(1 / 60);
+    const events = game.takeEvents();
+    for (const c of list) { c.onEvents(events); c.update(idle(), 1 / 60); }
+  }
+}
+// Units of a party standing by the door, sent into its dungeon. They go in at the next zone tick.
+function atDoor(game, n, { party = 0, key = 'conscript' } = {}) {
+  const d = game.dungeons[0];
+  for (let i = 0; i < n; i++) {
+    const x = d.x - 30 + i * 30, y = d.y + 40 + party * 26;
+    spawnUnit(game, 0, key, x, y, { party, post: { x, y } });
+  }
+  assert.ok(game.command(0, { type: 'order', party, x: d.x, y: d.y }).ok);
+  return d;
+}
+// Beats the monster at its next blow, with the loot rolls given.
+function lootWith(game, cs, ...rolls) {
+  const real = game.rng, queue = [...rolls];
+  game.rng = Object.assign(() => (queue.length ? queue.shift() : real()), { range: real.range, int: real.int, pick: real.pick, chance: real.chance, shuffle: real.shuffle });
+  const d = game.dungeons[0];
+  d.hp = 0.001;
+  for (let i = 0; i < 60 && d.state !== 'shut'; i++) play(game, cs, 1 / 60);
+  game.rng = real;
+  assert.equal(d.state, 'shut');
+}
+const rtWords = (v, game) => (hintFor(v, game).find((h) => h.buttons.length === 1 && h.buttons[0] === 'rt') || {}).text;
+const news = (v) => v.toasts.filter((t) => t.kind === 'news').map((t) => t.text);
+
+test("RT on a dungeon's door sends the parties in, and its words say so: open, busy, and shut", () => {
+  const { game, c, v, p } = setup({ map: TINY_DEN });
+  const d = game.dungeons[0];
+  for (const party of [0, 1]) assert.ok(game.command(0, { type: 'recruit', unit: 'conscript', party }).ok);
+  // Near enough to the door for the rules: an order here goes in.
+  aimAt(c, d.x + 20, d.y - 30);
+  c.update(idle(), 1 / 60);
+  assert.equal(v.hoverDungeon, 0);
+  assert.deepEqual(v.rtWill, { kind: 'dungeon', dungeon: 0, party: null, state: 'open', owner: null, opensIn: 0 });
+  assert.equal(rtWords(v, game), 'Send your parties into the Test Cellar');
+  c.update(press('rt'), 1 / 60);
+  assert.deepEqual(p.parties.map((q) => q.order), [{ x: d.x, y: d.y, dungeon: 0 }, { x: d.x, y: d.y, dungeon: 0 }, null]);
+  assert.ok(!news(v).some((t) => /wait by the door/.test(t)), 'an open door is no news');
+  // B picks a party (its roads open), and RT on the door sends only that one, in.
+  c.update(press('y'), 1 / 60);
+  assert.equal(v.picker.kind, 'party');
+  c.update(idle(), 1 / 60);
+  assert.equal(rtWords(v, game), 'Send party Y into the Test Cellar');
+  game.command(0, { type: 'order', party: null, x: 300, y: 300 });
+  c.update(press('rt'), 1 / 60);
+  assert.equal(v.picker, null);
+  assert.deepEqual(p.parties.map((q) => q.order && q.order.dungeon), [undefined, 0, null]);
+  c.update(press('lt'), 1 / 60);
+  assert.equal(v.party, null);
+  // Just past the door's reach, it is a plain order, as the rules have it.
+  aimAt(c, d.x + RULES.dungeon.radius + 5, d.y);
+  c.update(idle(), 1 / 60);
+  assert.equal(v.hoverDungeon, null);
+  assert.equal(v.rtWill.kind, 'order');
+  // Shut, restocking: they will wait by the door, and the words say how long.
+  d.state = 'shut';
+  d.shutLeft = 39.2;
+  aimAt(c, d.x, d.y);
+  c.update(idle(), 1 / 60);
+  assert.deepEqual([v.rtWill.state, v.rtWill.opensIn], ['shut', 40]);
+  assert.equal(rtWords(v, game), 'Wait by the door. It opens in 40 seconds');
+  c.update(press('rt'), 1 / 60);
+  assert.deepEqual(p.parties.map((q) => q.order && q.order.dungeon), [0, 0, null], 'they go anyway, and wait');
+  assert.equal(lastToast(v), UI_WORDS.waitShut('Your parties'));
+  d.shutLeft = 0.4;
+  c.update(idle(), 1 / 60);
+  assert.equal(rtWords(v, game), 'Wait by the door. It opens in 1 second');
+  // Busy with somebody else: they wait for them to come out.
+  d.state = 'busy';
+  d.shutLeft = 0;
+  d.owner = 1;
+  c.update(idle(), 1 / 60);
+  assert.deepEqual([v.rtWill.state, v.rtWill.owner], ['busy', 1]);
+  assert.equal(rtWords(v, game), `Wait by the door. ${colorName(game, 1)} is in there`);
+  c.update(press('b'), 1 / 60);
+  c.update(press('rt'), 1 / 60);
+  assert.equal(lastToast(v), UI_WORDS.waitBusy('Party B', colorName(game, 1)));
+  // Busy with our own: in they go.
+  d.owner = 0;
+  c.update(idle(), 1 / 60);
+  assert.equal(v.rtWill.state, 'open');
+  // A card in hand means what it always means.
+  c.arm('unit', 'conscript');
+  c.update(idle(), 1 / 60);
+  assert.equal(v.rtWill.kind, 'unitcard');
+  c.arm('building', 'tower');
+  c.update(idle(), 1 / 60);
+  assert.equal(v.rtWill.kind, 'nospot');
+  c.update(press('lt'), 1 / 60);
+  // The cursor slows over a door, as over anything else it can use.
+  const push = (x) => { aimAt(c, x, d.y); c.update(idle(), 1 / 60); const sx = v.cursor.sx; c.update({ aim: { x: 1, y: 0 } }, 1 / 60); return v.cursor.sx - sx; };
+  assert.ok(push(d.x - 20) < push(d.x - 300) * 0.6, 'slower on the door');
+  // A map with no doors never has one under the cursor.
+  const plain = setup();
+  aimAt(plain.c, 1100, 900);
+  plain.c.update(idle(), 1 / 60);
+  assert.equal(plain.v.hoverDungeon, null);
+  assert.equal(plain.v.rtWill.kind, 'order');
+});
+
+test('a trip into a dungeon: Exploring on the badge, the news once a party, and the loot says who found what', () => {
+  const { game, c, v, p } = setup({ map: TINY_DEN });
+  const them = createController(game, { player: 1, device: 'pad1', rect: { ...RECT }, hud: fakeHud(), coach: false });
+  const cs = [c, them];
+  const d = atDoor(game, 3);
+  d.hp = d.maxHp = 1e9;
+  play(game, cs, 0.5);
+  assert.deepEqual([d.state, d.inside.length, p.parties[0].state], ['busy', 3, 'delving']);
+  assert.deepEqual(news(v).filter((t) => /went into/.test(t)), ['Party B went into the Test Cellar.'], 'once, for three units');
+  assert.deepEqual(news(them.view), [], 'not news for the other side');
+  // The badge says so, in a word as long as Marching: it fits a compact badge in a real browser.
+  // (This fake measures wide, so a compact badge cuts it short here.)
+  assert.equal(HUD_WORDS.states.delving, 'Exploring');
+  assert.ok(HUD_WORDS.states.delving.length <= HUD_WORDS.states.marching.length + 1);
+  for (const [w, h] of [[1920, 1080], [800, 900], [960, 540], [640, 360]]) {
+    const hud = createHud();
+    const look = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w, h }, hud, coach: false });
+    const f = fakeCtx();
+    hud.draw(f.ctx, look.view, game, 1, { views: [look.view] });
+    const full = !hud.layout(look.view, game).compact;
+    assert.ok(f.texts.some((t) => (full ? t.str === 'Exploring' : t.str.startsWith('Expl'))), `${w}x${h}`);
+  }
+  // A second party joins them: that is news too, once.
+  atDoor(game, 2, { party: 1 });
+  play(game, cs, 0.5);
+  assert.equal(d.inside.length, 5);
+  assert.equal(news(v).filter((t) => t === 'Party Y went into the Test Cellar.').length, 1);
+  play(game, cs, 1);
+  assert.equal(news(v).filter((t) => /went into/.test(t)).length, 2);
+  // Money: both parties found it.
+  lootWith(game, cs, 0);
+  assert.equal(lastToast(v), `Parties B and Y found ${RULES.dungeon.gold} Crowns.`);
+  assert.ok(!news(them.view).some((t) => /found/.test(t)), 'their loot is not our news');
+  // It opens again, one level tougher, and everybody hears.
+  d.shutLeft = 0.01;
+  play(game, cs, 0.1);
+  assert.deepEqual([d.state, d.level], ['open', 2]);
+  for (const x of [v, them.view]) assert.equal(lastToast(x), 'The Test Cellar is open again.');
+  // Armor, for party B's three.
+  assert.ok(game.command(0, { type: 'order', party: 0, x: d.x, y: d.y }).ok);
+  play(game, cs, 1);
+  assert.equal(d.inside.length, 3);
+  lootWith(game, cs, RULES.dungeon.loot.gold + 0.01);
+  assert.equal(lastToast(v), 'Party B found 3 suits of armor.');
+  // A free card, by its name.
+  d.shutLeft = 0.01;
+  play(game, cs, 0.1);
+  assert.ok(game.command(0, { type: 'order', party: 0, x: d.x, y: d.y }).ok);
+  play(game, cs, 1);
+  const was = { ...p.upgrades };
+  lootWith(game, cs, 0.99, 0);
+  const id = Object.keys(p.upgrades).find((k) => (p.upgrades[k] || 0) > (was[k] || 0));
+  assert.ok(id, 'a card was taken');
+  assert.equal(lastToast(v), `Party B found a card: ${game.upgradeInfo(0, id).name}.`);
+  // A run that fails: everyone in there goes home, and the monster is left tired.
+  d.shutLeft = 0.01;
+  play(game, cs, 0.1);
+  assert.ok(game.command(0, { type: 'order', party: 0, x: d.x, y: d.y }).ok);
+  play(game, cs, 1);
+  assert.ok(d.inside.length > 0);
+  d.hp = d.maxHp = 1e9;
+  for (const r of d.inside) r.hp = 0.001;
+  play(game, cs, RULES.dungeon.tick * (d.inside.length + 1));
+  assert.equal(d.state, 'open');
+  assert.equal(lastToast(v), 'Party B lost, but the monster is tired now.');
+  assert.notEqual(p.parties[0].state, 'delving');
+  // Healers who gave up, and a Phoenix back up: the news from the rules' own events.
+  c.onEvents([{ type: 'dungeon', phase: 'fail', dungeon: 0, player: 0, x: d.x, y: d.y, out: 2 }]);
+  assert.equal(lastToast(v), 'Your party gave up. Healers need a fighter.');
+  c.onEvents([{ type: 'dungeon', phase: 'rise', dungeon: 0, player: 0, x: d.x, y: d.y, unit: 'conscript' }]);
+  assert.equal(lastToast(v), `Your ${FACTIONS.men.units.conscript.name} got back up. Not done yet.`);
+  // Nonsense is ignored.
+  c.onEvents([{ type: 'dungeon', phase: 'loot', dungeon: 7, player: 0 }, { type: 'dungeon' }]);
+});
+
+test('the hint line mentions the dungeons once, early in a game on a map with doors, and never after a party goes in', () => {
+  const firstGame = (map) => {
+    const s = setup({ map, coach: true });
+    // The coach's lessons come first: somebody in party B, and off they go.
+    s.c.arm('unit', 'conscript');
+    s.c.update(press('b'), 1 / 60);
+    s.c.update(press('lt'), 1 / 60);
+    s.c.update(press('b'), 1 / 60);
+    s.c.update(press('b'), 1 / 60);
+    assert.equal(s.p.parties[0].state, 'marching');
+    return s;
+  };
+  const { game, c, v } = firstGame(TINY_DEN);
+  wait(c, 3);
+  assert.equal(v.lesson, null, 'not while the march is news');
+  wait(c, 3);
+  assert.equal(v.lesson, 'dungeons');
+  assert.match(lineOf(v, game), /\[rt\] .*See a door\? Send a party in for loot/);
+  // Not over a card in hand: the lesson waits.
+  c.arm('unit', 'conscript');
+  c.update(idle(), 1 / 60);
+  assert.equal(v.lesson, null);
+  wait(c, 20);
+  c.update(press('lt'), 1 / 60);
+  c.update(idle(), 1 / 60);
+  assert.equal(v.lesson, 'dungeons', 'back once the line is quiet');
+  wait(c, 13);
+  assert.equal(v.lesson, null);
+  wait(c, 30);
+  assert.equal(v.lesson, null, 'once a game');
+  assert.doesNotMatch(lineOf(v, game), /See a door/);
+  // A party sent in before the lesson comes: it never does.
+  const early = firstGame(TINY_DEN);
+  const d = early.game.dungeons[0];
+  aimAt(early.c, d.x, d.y);
+  early.c.update(press('rt'), 1 / 60);
+  early.c.onEvents(early.game.takeEvents());
+  wait(early.c, 30);
+  assert.equal(early.v.lesson, null);
+  // No doors, no lesson.
+  const plain = firstGame(TINY);
+  wait(plain.c, 30);
+  assert.equal(plain.v.lesson, null);
+});
+
+test("the land's first trick of the game is one toast for everyone, and the fog has its word by the clock", () => {
+  const map = { ...LONG, effect: 'fog' };
+  const game = createGame({ map, seed: 3, players: map.slots.map((s, i) => ({ slot: i, faction: 'men', kind: 'human' })) });
+  const hud = createHud();
+  const cs = [0, 1].map((player) => createController(game, { player, device: `pad${player}`, rect: { ...RECT }, hud, coach: false }));
+  const foggy = () => { const f = fakeCtx(); hud.draw(f.ctx, cs[0].view, game, 1, { views: [cs[0].view] }); return f.texts.some((t) => t.str === HUD_WORDS.foggy); };
+  play(game, cs, RULES.effects.fog.first - 1);
+  assert.equal(game.fog, 0);
+  assert.ok(!foggy());
+  play(game, cs, 1.1);
+  assert.ok(game.fog > 0);
+  for (const c of cs) assert.deepEqual(news(c.view).filter((t) => t === HAZARDS.fog.first).length, 1);
+  assert.ok(foggy(), 'Foggy, by the clock');
+  // In a small window too, where the top bar is one line.
+  const small = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: 640, h: 360 }, hud, coach: false });
+  { const f = fakeCtx(); hud.draw(f.ctx, small.view, game, 1, { views: [small.view] }); assert.ok(f.texts.some((t) => t.str === HUD_WORDS.foggy)); }
+  play(game, cs, RULES.effects.fog.duration);
+  assert.equal(game.fog, 0);
+  assert.ok(!foggy(), 'gone when the fog lifts');
+  // Once a game: the next fog is not news. (It comes sooner here: a round is shorter than its wait.)
+  for (const c of cs) c.view.toasts.length = 0;
+  game.effect.next = game.time + 0.5;
+  play(game, cs, 1);
+  assert.ok(game.effect.times >= 2 && game.fog > 0);
+  for (const c of cs) assert.ok(!news(c.view).includes(HAZARDS.fog.first));
+  // Every kind says what it is, on its first warning or start, and not on a strike or an end.
+  for (const kind of Object.keys(RULES.effects)) {
+    const { c, v } = setup();
+    c.onEvents([{ type: 'hazard', kind, phase: 'strike', x: 500, y: 500, r: 100 }, { type: 'hazard', kind, phase: 'end' }]);
+    assert.deepEqual(news(v), []);
+    c.onEvents([{ type: 'hazard', kind, phase: kind === 'fog' || kind === 'geese' || kind === 'sandstorm' ? 'start' : 'warn', x: 500, y: 500, r: 100 }]);
+    c.onEvents([{ type: 'hazard', kind, phase: 'warn', x: 600, y: 500, r: 100 }]);
+    assert.deepEqual(news(v), [HAZARDS[kind].first], kind);
+  }
+});
+
+test("the spectator goes to see the land's tricks and a dungeon with somebody in it, but a real fight wins", () => {
+  const game = createGame({ map: TINY_DEN, seed: 1, players: [{ slot: 0, faction: 'men', kind: 'bot' }, { slot: 1, faction: 'orcs', kind: 'bot' }] });
+  const s = createSpectator(game, { rect: RECT });
+  for (let i = 0; i < 60 * 3; i++) s.update(1 / 60);
+  assert.equal(s.goal.why, 'tour');
+  s.onEvents([{ type: 'hazard', kind: 'geese', phase: 'start', x: 300, y: 700, r: 110 }, { type: 'hazard', kind: 'fog', phase: 'start' }]);
+  for (let i = 0; i < 60 * 1.5; i++) s.update(1 / 60);
+  assert.deepEqual([s.goal.why, s.goal.x, s.goal.y], ['hazard', 300, 700]);
+  for (let i = 0; i < 60 * 8; i++) s.update(1 / 60);
+  assert.equal(s.goal.why, 'tour', 'and back when it is over');
+  // Somebody in a dungeon.
+  const d = game.dungeons[0];
+  d.state = 'busy';
+  d.owner = 0;
+  d.inside = [{ key: 'conscript', hp: 100, maxHp: 100, party: 0, armored: false, lane: 0, reborn: false, pups: null, litterT: 0 }];
+  for (let i = 0; i < 60 * 1.5; i++) s.update(1 / 60);
+  assert.deepEqual([s.goal.why, s.goal.x, s.goal.y], ['dungeon', d.x, d.y]);
+  // A real fight beats a dungeon, and the land's tricks.
+  for (let i = 0; i < 6; i++) spawnUnit(game, 0, 'conscript', 600 + i * 8, 600, {});
+  for (let i = 0; i < 6; i++) spawnUnit(game, 1, 'conscript', 640 + i * 8, 620, {});
+  s.onEvents([{ type: 'hazard', kind: 'geese', phase: 'start', x: 300, y: 1200, r: 110 }]);
+  for (let i = 0; i < 60 * 1.5; i++) s.update(1 / 60);
+  assert.equal(s.goal.why, 'fight');
+});
+
+// A pretend page, just enough of one for the title page to build itself in Node.
+function fakePage() {
+  class Node {
+    constructor(tag) { this.tagName = String(tag).toUpperCase(); this.kids = []; this.attrs = {}; this.className = ''; this.style = {}; this.hidden = false; this.text = ''; }
+    get textContent() { return this.text + this.kids.map((k) => (typeof k === 'string' ? k : k.textContent)).join(''); }
+    set textContent(t) { this.kids = []; this.text = String(t); }
+    set innerHTML(h) { this.kids = []; this.text = ''; }
+    append(...kids) { for (const k of kids) this.kids.push(k instanceof Node ? k : String(k)); }
+    setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'hidden') this.hidden = true; }
+    getAttribute(k) { return Object.hasOwn(this.attrs, k) ? this.attrs[k] : null; }
+    addEventListener() {}
+    getContext() { return null; }
+    getBoundingClientRect() { return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }; }
+    contains() { return true; }
+    closest() { return null; }
+    all() { return this.kids.flatMap((k) => (k instanceof Node ? [k, ...k.all()] : [])); }
+    querySelectorAll(sel) { return this.all().filter((n) => n.className.split(' ').includes(sel.replace(/^\./, ''))); }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+  const was = globalThis.document;
+  globalThis.document = { createElement: (t) => new Node(t), createElementNS: (ns, t) => new Node(t), addEventListener() {}, documentElement: new Node('html') };
+  return { root: new Node('div'), done: () => { if (was === undefined) delete globalThis.document; else globalThis.document = was; } };
+}
+
+test('the title page has all six maps in one row: left and right reach every one, round and round', async () => {
+  const page = fakePage();
+  try {
+    const { createLobby, pictures } = await import('../src/ui/lobby.js');
+    // No pictures in Node: the words are what is tested here.
+    pictures.thumbing = true;
+    pictures.ready = Promise.resolve();
+    const looked = [];
+    const lobby = createLobby(page.root, { seed: 1, settings: {}, onMap: (id) => looked.push(id) });
+    lobby.show();
+    const host = lobby.element;
+    assert.equal(MAP_ORDER.length, 6);
+    const cards = host.querySelectorAll('.map-card');
+    assert.equal(cards.length, 6);
+    cards.forEach((card, i) => {
+      const m = MAPS[MAP_ORDER[i]];
+      const text = card.textContent;
+      for (const want of [m.name, MODE_WORDS[m.mode], m.blurb, HAZARDS[m.effect].name, LOBBY.dungeons(m.dungeons.length)]) {
+        assert.ok(text.includes(want), `${m.id}'s card says ${want}: ${text}`);
+      }
+    });
+    const pressed = (nav, buttons = {}) => lobby.update([{ id: 'kbm', nav, pressed: buttons, held: buttons }], 1 / 60);
+    pressed({});   // the first frame after the page shows ignores buttons
+    const seen = [];
+    for (let i = 0; i < 6; i++) { pressed({ right: true }); seen.push(lobby.mapInFocus); }
+    assert.deepEqual(seen, [...MAP_ORDER.slice(1), MAP_ORDER[0]], 'right reaches every map, then wraps');
+    pressed({ left: true });
+    assert.equal(lobby.mapInFocus, MAP_ORDER[5], 'left wraps the other way');
+    assert.ok(looked.includes('castle') && looked.includes('piggy'));
+    // The focus is drawn on the card in focus, and only there.
+    assert.deepEqual(host.querySelectorAll('.map-card').map((n) => n.className.includes('is-focus')), [false, false, false, false, false, true]);
+    // Siege the Castle: each seat says who it is.
+    while (lobby.mapInFocus !== 'castle') pressed({ left: true });
+    pressed({}, { a: true });
+    assert.equal(lobby.step, 'who');
+    const castle = host.querySelectorAll('.seat-who').map((n) => n.textContent);
+    assert.match(castle[0], /The castle/);
+    assert.match(castle[1], /The besiegers/);
+    // Piggy in the Middle: the middle seat is the piggy, and only it.
+    pressed({}, { b: true });
+    assert.equal(lobby.step, 'where');
+    while (lobby.mapInFocus !== 'piggy') pressed({ right: true });
+    pressed({}, { a: true });
+    const piggy = host.querySelectorAll('.seat-who').map((n) => n.textContent);
+    assert.deepEqual(piggy.map((t) => /The piggy/.test(t)), [false, true, false]);
+    assert.match(piggy[1], /middle/);
+  } finally {
+    page.done();
+  }
 });

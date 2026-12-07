@@ -44,7 +44,7 @@ export const LANDING_SOUND = {
   // A blast's hits land with their boom, which says it all: a stamp, a meteor, a keg, a burst.
   // A burn ticks every half second, and the fire that lit it already said so.
   quake: null, meteor: null, keg: null, burst: null, burn: null,
-  // The world's own hits (src/sim/effects.js). A goose's peck honks now and then, and a pig that
+  // The land's own hits (src/sim/effects.js). A goose's peck honks now and then, and a pig that
   // runs somebody over oinks. A fireball or a snowball lands with a boom, and the boom covers it.
   peck: 'honk', trample: 'oink', fireball: null, snowball: null,
 };
@@ -61,8 +61,8 @@ export const BUILDING_HIT = {
   mud: 'splat', turnip: 'thock', net: 'netted', stick: 'clack', glitter: 'glint', puff: null,
   tangle: 'creak', bees: 'bees',   // they only grab and sting units today, but just in case
   dragon: 'scorch', quake: null, meteor: null, keg: null, burst: null, burn: null,
-  // A goose will peck a gate if there is nothing else. The pigs leave buildings alone, a fireball's
-  // boom says it all, and a snowball only dusts a roof.
+  // Geese peck only units, and pigs leave buildings alone, but just in case. A fireball's boom says
+  // it all, and a snowball only dusts a roof.
   peck: 'honk', trample: null, fireball: null, snowball: null,
 };
 
@@ -93,32 +93,35 @@ const isBig = (ev) => BIG_UNITS.has(ev.unitType) || BIG_SKINS.has(`${ev.faction}
 
 // ---- The world: dungeons and terrain effects
 
-// A trip into a dungeon is one creak of the door, and then, a moment later, a scuffle behind it.
-// Every unit that goes in says 'enter', so both have long gaps (SFX_RULES): one of each a trip.
+// A trip into a dungeon (src/sim/dungeons.js) is one creak of the door, and then, a moment later,
+// a scuffle behind it. Every unit that goes in says 'enter', so both have long gaps (SFX_RULES):
+// one of each a trip. Every phase the rules send has a sound (soundsFor).
+export const DUNGEON_PHASES = ['enter', 'snack', 'rise', 'loot', 'fail', 'open'];
 export const SCUFFLE_DELAY = 0.8;   // seconds after the door, so the scuffle starts as it shuts
+// The loot, by the kinds in RULES.dungeon.loot.
 export const LOOT_SOUND = { gold: 'loot_gold', armor: 'loot_armor', upgrade: 'loot_upgrade' };
 
 // The weather and the wildlife (src/sim/effects.js), by kind and phase: [name, volume, where].
-// A phase that is not here is quiet. A hazard comes round every half minute or so and is news
-// when it does, so its sounds are heard over a fight but have long gaps (SFX_RULES). Where a phase
-// might come as either of two, both are here: the long gaps make sure it is heard once.
+// Every phase the rules send is here, and an empty list is quiet on purpose. A hazard comes round
+// every half minute or so and is news when it does, so its sounds are heard over a fight but have
+// long gaps (SFX_RULES).
 export const HAZARD_SOUND = {
   // Mount Kaboom grumbles for everyone, and each fireball whistles down where it will land. It
   // lands as a boom of kind 'fireball', so the strike itself says nothing more.
-  fireballs: { warn: [['grumble', 0.8, 'ui'], ['whistle', 0.7, 'near']] },
+  fireballs: { warn: [['grumble', 0.8, 'ui'], ['whistle', 0.7, 'near']], strike: [] },
   // A gaggle lands, honking. While they stay, their pecks are hits of kind 'peck', and those honk
   // now and then. One last honk as they go, to have the last word.
-  geese: { start: [['honks', 0.85, 'near']], strike: [['honks', 0.85, 'near']], end: [['honk', 0.5, 'world']] },
+  geese: { start: [['honks', 0.85, 'near']], end: [['honk', 0.5, 'world']] },
   // There is no sound that loops, and no sound longer than three seconds, so a storm is a gust
   // rising as it starts and a gust falling as it ends.
   sandstorm: { start: [['gust_up', 0.8, 'near']], end: [['gust_down', 0.7, 'near']] },
   // The snowman throws, for everyone to hear. The snowball lands as a boom of kind 'snowball'.
-  snowballs: { warn: [['snowman', 0.8, 'ui']], start: [['snowman', 0.8, 'ui']] },
+  snowballs: { warn: [['snowman', 0.8, 'ui']], strike: [] },
   // The fog has no place: it is everywhere at once.
   fog: { start: [['foghorn', 0.8, 'ui']], end: [['foghorn_lift', 0.6, 'ui']] },
   // Pigs at one end of a road, squealing, then off they go. They oink as they run people over
-  // (hits of kind 'trample').
-  stampede: { warn: [['stampede', 0.9, 'near']], start: [['trotters', 0.75, 'near']] },
+  // (hits of kind 'trample'), and the one at the back oinks once more as they run off the end.
+  stampede: { warn: [['stampede', 0.9, 'near']], start: [['trotters', 0.75, 'near']], end: [['oink', 0.6, 'world']] },
 };
 export const HAZARD_KINDS = Object.keys(HAZARD_SOUND);
 
@@ -167,8 +170,9 @@ export const SFX_RULES = {
   // Mom scorches a whole crowd in one step, and the next crowd a moment later: one soft whoosh for
   // each, never two at once. It is a super's, so it gets through a busy fight, but it is not loud.
   scorch: { gap: 0.25, max: 1, level: 1 },
-  // A Phoenix comes back. Rare, and the point of the bird.
+  // A Phoenix comes back. Rare, and the point of the bird. In a dungeon too, behind the door.
   reborn: { gap: 0.4, max: 2, level: 1 },
+  reborn_inside: { gap: 0.4, max: 1, level: 1 },
   // Geese peck every tick, and pigs run over a crowd in a second: the odd honk, and an oink or two.
   honk: { gap: 1.4, max: 1, level: 0 },
   oink: { gap: 0.8, max: 1, level: 0 },
@@ -350,7 +354,11 @@ export function soundsFor(ev, look = lookups(null)) {
         // The door, and, as it shuts, the scuffle behind it. Nobody sees the fight, so this is it.
         case 'enter': return [...say('door_in', 0.8), { ...say('scuffle', 0.7)[0], delay: SCUFFLE_DELAY }];
         case 'snack': return say('poof', 0.45);   // from inside, through the door: the usual poof, quieter
+        // A Phoenix sent home in there is straight back in there, and the monster is not pleased.
+        case 'rise': return say('reborn_inside', 0.8);
         case 'loot': return say(LOOT_SOUND[ev.loot] || LOOT_SOUND.gold, 1, 'near');
+        // Everybody home early, or (out > 0) the healers left in there gave up and walked out. Either
+        // way they came out with nothing, and the trombone is sorry about it.
         case 'fail': return say('dungeon_fail', 0.9);
         case 'open': return one('door_open', 0.6, 'near');
         default: return [];

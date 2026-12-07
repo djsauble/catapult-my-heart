@@ -20,6 +20,20 @@
 //                                   // (pts, x and y in turn). The renderer draws the moonlight and the bolts.
 //   fx.nets                         // unit id -> fx.clock when a Wrangler's net last caught it. The
 //                                   // renderer draws the net over a unit caught lately that is still rooted.
+//   fx.frozen                       // unit id -> fx.clock when a giant snowball last landed on it. The
+//                                   // renderer puts a block of ice round a unit frozen lately that is still stunned.
+//   DOOR (export)                   // where things are on a dungeon door's picture, for the renderer and the keyhole
+//
+// Dungeons ('dungeon' events): a unit going in is a small poof at the door, one sent home from in
+// there pops out as the usual puff, and a Phoenix that comes back in there sends a lick of flame
+// out of the keyhole. Loot bursts out of the door: coins and the amount for money, a shower of
+// shiny bits for armor, confetti and the card's name for a free card. A failed run gets a rude
+// raspberry, and a door that opens again a puff of dust. While a fight goes on in there, stars,
+// puffs, and the odd sock fly out of the keyhole, and now and then a word.
+// The land ('hazard' events): the volcano coughs as it throws, the snowman puffs as it throws,
+// geese come down in a flurry of feathers and honk now and then, a sandstorm blows in and out in
+// dust, and pigs snort in a cloud before they run, and oink as they go. The renderer draws the
+// rest from the areas. Landings come as booms of kind 'fireball' and 'snowball'.
 //
 // Some things are watched rather than told: a unit turning into a frog and back (a poof each way),
 // a blow that Packed Lunch kept from sending a unit home (crumbs), a Wolf in Sheep's Clothing found
@@ -37,7 +51,7 @@
 import { OUTLINE, TAU, artFrame, paint, star, sparkle, rrect, ellipse, circle, blobPath, shade, alpha, line, limb, glow, rpoly, soft, clamp } from './draw.js';
 import { drawCurrency, unitTop } from './sprites.js';
 import { flungGoblin } from './art/orcs.js';
-import { PLAYER_COLORS, FACTIONS } from '../sim/config.js';
+import { PLAYER_COLORS, FACTIONS, RULES } from '../sim/config.js';
 
 export const CAP = 600;
 const MAX_BUBBLES = 6;          // speech bubbles alive in the whole game
@@ -56,6 +70,7 @@ const SPARE = {
   breach: ['Wall, gone.'], frog: ['Ribbit.'], gerald: ['Hello, Gerald.'], lunch: ['Nom.'],
   swarm: ['Nutria.'], howl: ['Awoo.'], rainbow: ['Ooh.'], chew: ['Chomp.'], moon: ['Awoo.'],
   mom: ['Hi, Mom.'], reborn: ['Back again.'], fear: ['Eep.'], riddle: ['Hmm.'], unmasked: ['Baa?'],
+  bonk: ['Bonk.'], raspberry: ['Pbbbt.'], shiny: ['Shiny.'], honk: ['Honk.'], brr: ['Brr.'], oink: ['Oink.'],
 };
 const SPARE_BARKS = {
   march: ['Off we go.'], fight: ['Oi.'], capture: ['Ours now.'], win: ['Hooray.'], couch: ['Nice couch.'], poof: ['Snack time.'],
@@ -184,6 +199,22 @@ export const PICS = {
     paint(g, (c) => { c.moveTo(0, -6); c.quadraticCurveTo(4.6, 0, 3.6, 2.6); c.arc(0, 2.6, 3.6, 0, Math.PI); c.quadraticCurveTo(-4.6, 0, 0, -6); c.closePath(); }, color, { lw: 1.3, light: false, sd: 1 });
     circle(g, -1.2, 1.6, 0.9, 'rgba(255,255,255,0.7)', { outline: false, light: false, shade: false });
   }),
+  // A sock out of a dungeon's keyhole: a toe, a heel, and stripes. Nobody knows whose.
+  sock: (color) => sprite(`sock|${color}`, 18, 20, 9, 10, (g) => {
+    const build = (c) => { c.moveTo(-3, -8); c.lineTo(3, -8); c.lineTo(3, 2); c.quadraticCurveTo(8, 2, 8, 5.5); c.quadraticCurveTo(8, 8.5, 3, 8.5); c.lineTo(-1, 8.5); c.quadraticCurveTo(-3, 8.5, -3, 5); c.closePath(); };
+    paint(g, build, color, { lw: 1.4, light: false, sd: 1 });
+    g.save(); g.beginPath(); build(g); g.clip();
+    g.fillStyle = '#ffffff';
+    for (const y of [-6.5, -3]) g.fillRect(-4, y, 8, 1.6);
+    g.fillRect(-4, 4.5, 14, 4.5);
+    g.restore();
+    paint(g, build, null, { lw: 1.4 });
+  }),
+  // A goose feather, white, with a quill.
+  feather: () => sprite('feather', 16, 12, 8, 6, (g) => {
+    soft(g, [[-7, 0.5], [-2, -3.5], [5, -2.2], [7, 0], [2, 2.6], [-4, 2.2]], '#fbfbf6', { lw: 1.2, shade: '#dcd9cf', light: false });
+    line(g, [[-7.5, 0.6], [6, -0.6]], '#c9c2b6', 0.9);
+  }),
   // Where Gerald came up, or went down: a heap of fresh dirt, with a worm who is not pleased.
   molehill: () => sprite('molehill', 84, 48, 42, 30, (g) => {
     g.fillStyle = 'rgba(40,28,20,0.28)';
@@ -214,12 +245,16 @@ function chance(seed) {
 // Particle kinds.
 const PUFF = 1, STAR = 2, SPARK = 3, PLANK = 4, COIN = 5, SPARKLE = 6, CONFETTI = 7, RING = 8, ZAP = 9,
   LEAF = 10, NOTE = 11, EMBER = 12, ROCKET = 13, SHARD = 14, HAMMER = 15, HEART = 16, SNACK = 17, HORN = 18, PLUS = 19,
-  TEETH = 20, DROP = 21;
+  TEETH = 20, DROP = 21, SOCK = 22, FEATHER = 23;
 
-const DUST = { meadow: '#e2cda0', desert: '#ecd39c', snow: '#ffffff', volcano: '#9a8a80' };
+// The dust a place kicks up, by theme: pale on the moor, brown on the farm. The renderer kicks it up too.
+export const DUST = { meadow: '#e2cda0', desert: '#ecd39c', snow: '#ffffff', volcano: '#9a8a80', castle: '#cfcbb8', piggy: '#b8946a' };
 const BLAST = {
   keg: { shake: 7, ring: '#ffb03a' },
   meteor: { shake: 14, ring: '#ff6a2a' },
+  // The land's: the volcano's fireballs land hard, the snowman's snowballs land soft.
+  fireball: { shake: 9, ring: '#ff7a2a' },
+  snowball: { shake: 4, ring: '#eaf6ff' },
   quake: { shake: 11, ring: '#c9a070' },
   burst: { shake: 0, ring: '#b78cff' },
   cannon: { shake: 2.5, ring: '#e8e1d6' },
@@ -248,6 +283,26 @@ const SUPER_LIFE = { moonrise: 2.2, shock: 0.9 };
 const BREACH_LIFE = 1.6;
 // A wall falls in a wave from the gate that broke: the far side goes down this long after.
 export const BREACH_WAVE = 0.55;
+// A dungeon door, in world units from its foot (the middle of its doorstep), up as -y: the doorway
+// is 2 * half wide, its sides go straight up to spring and its arch tops out at top. The keyhole is
+// at key, the owner's flag stands on the mound at flag, and the mound is w wide and h tall.
+export const DOOR = { half: 26, spring: -40, top: -66, key: [9, -28], flag: [40, -84], w: 196, h: 104 };
+// What flies out of a busy dungeon's keyhole, and the socks' colors. Nobody knows whose they are.
+const SOCKS = ['#e0453a', '#2f7fe0', '#f2b632', '#6fbf4a', '#ff7ab8', '#9b5de5'];
+const RASPBERRY = '#d6336c';
+const ICE = '#dff4ff';
+const FROZEN_FOR = 4;   // seconds a snowball's mark is remembered (it lasts as long as the stun)
+
+// Where the land throws from, on a landmark's picture (src/gfx/terrain.js draws them with their
+// foot that share of ry below the feature's middle): the volcano's crater, and the giant snowman's
+// waving hand. { x, y (the ground under it), z (how high up) }, or null if the map has no such landmark.
+const THROWS = { volcano: { foot: 0.55, dx: 0, z: 380 }, 'giant snowman': { foot: 0.45, dx: -120, z: 300 } };
+export function throwPoint(map, name) {
+  const T = THROWS[name];
+  const f = T && map && Array.isArray(map.features) ? map.features.find((o) => o && o.type === 'landmark' && o.name === name && Number.isFinite(o.x) && Number.isFinite(o.y)) : null;
+  if (!f) return null;
+  return { x: f.x + T.dx, y: f.y + (f.ry || f.rx || 0) * T.foot, z: T.z };
+}
 
 export function createFx({ seed = 1, theme = 'meadow' } = {}) {
   const rnd = chance((seed * 2654435761) >>> 0);
@@ -284,13 +339,17 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
   const nets = new Map();           // see fx.nets
   const sheep = new Set();          // ids of Wolves in Sheep's Clothing nobody has noticed yet
   const riddles = new Map();        // Sphinx id -> its b.auraT at the last step
+  const frozen = new Map();         // see fx.frozen
+  const doorT = new Map();          // dungeon index -> seconds until its keyhole next coughs something up
+  const noiseT = new Map();         // geese or pigs area id -> seconds until they next say so
   let lastDeathWord = -9, lastDodgeWord = -9, lastFightBark = -9, lastWinBark = -9, lastFrogWord = -9, lastLunchWord = -9, lastRebornWord = -9,
-    lastSheepWord = -9, lastRiddleWord = -9, fireworkT = 0;
-  let hitBudget = 0, healBudget = 0, lunchBudget = 0, chewBudget = 0;
+    lastSheepWord = -9, lastRiddleWord = -9, lastBonkWord = -9, lastBrrWord = -9, fireworkT = 0;
+  let hitBudget = 0, healBudget = 0, lunchBudget = 0, chewBudget = 0, doorBudget = 0;
   // Within one batch of events: the super that is catching what it did (the units Moonrise mends,
   // the units Static Shock strikes), the first gate that fell (where a breach starts), whether a
-  // wall's gates have said Ta-da yet, whether anyone's lunch is out, and whether anyone is chewing.
-  let catching = null, firstGate = null, wallDone = false, lunchOut = false, chewOut = false;
+  // wall's gates have said Ta-da yet, whether anyone's lunch is out, whether anyone is chewing, and
+  // whether the volcano or the snowman has already been seen to throw.
+  let catching = null, firstGate = null, wallDone = false, lunchOut = false, chewOut = false, thrown = false;
 
   // ---- making things ------------------------------------------------------------------------------
 
@@ -404,6 +463,14 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
         arms.push(pts);
       }
       d.pts = arms;
+    } else if (kind === 'snow') {
+      // A splat of snow: a few lumps round the middle, flat on the ground.
+      const lumps = [[0, 0, r * 0.62]];
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * TAU + R(-0.4, 0.4), far = r * R(0.45, 0.75);
+        lumps.push([Math.cos(a) * far, Math.sin(a) * far * 0.6, r * R(0.22, 0.36)]);
+      }
+      d.pts = lumps;
     }
     decals.push(d);
   }
@@ -664,6 +731,180 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
     }
   }
 
+  // ---- dungeons -------------------------------------------------------------------------------------
+
+  // A sock flung out of a busy dungeon's keyhole, at height z.
+  function sock(x, y, z) {
+    const p = spawn(SOCK, x, y, R(1.1, 1.5));
+    p.z = z; p.vx = R(-90, 90); p.vy = R(8, 40); p.vz = R(170, 250); p.g = 620; p.bounce = 0.3;
+    p.rot = R(0, TAU); p.vr = R(-10, 10); p.size = R(0.9, 1.15); p.color = SOCKS[Math.floor(rnd() * SOCKS.length) % SOCKS.length];
+  }
+
+  // Something happened at a dungeon's door, whose foot is (x, y).
+  function delve(e, game, x, y) {
+    const p = game && game.players ? game.players[e.player] : null;
+    switch (e.phase) {
+      // In they go, one at a time: a small poof in the doorway. A whole party going in at once
+      // shares a budget, so it is a few poofs and not a fog.
+      case 'enter':
+        if (doorBudget < 1) break;
+        doorBudget -= 1;
+        for (let i = 0; i < 2; i++) puff(x + R(-14, 14), y + R(0, 4), R(7, 10), '#ffffff', { z: R(8, 26), vz: R(10, 24), life: R(0.4, 0.6) });
+        if (rnd() < 0.4) stars(x, y + 2, 1, { z: 30, size: 0.5 });
+        break;
+      // Home for a snack from in there: out of the doorway, in the usual puff.
+      case 'snack':
+        poof(x, y + 8, false);
+        if (rnd() < 0.3) { const s = spawn(SNACK, x, y + 8, 1.3); s.z = 30; s.vz = 46; s.vy = 20; s.drag = 0.6; s.vr = R(-2, 2); s.size = 0.8; }
+        if (clock - lastDeathWord > 0.9 && rnd() < 0.3) { lastDeathWord = clock; word(floatWord('death', rnd()), x, y - 90, '#faf9f6', { size: 13 }); }
+        break;
+      // A Phoenix back for another go, in there: a lick of flame out of the keyhole.
+      case 'rise': {
+        const kx = x + DOOR.key[0], kz = -DOOR.key[1];
+        puff(kx, y + 2, 12, '#ffc94a', { z: kz, life: 0.35, grow: 0.8, vz: 0 });
+        twinkles(EMBER, kx, y + 2, 6, '#ff9a2a', { spread: 10, z: kz, vz: R(50, 80), life: 0.8 });
+        if (clock - lastRebornWord > 1.2) { lastRebornWord = clock; word(floatWord('reborn', rnd()), x, y - 110, '#ffd27a', { size: 15 }); }
+        break;
+      }
+      case 'loot': loot(e, game, p, x, y); break;
+      // Everybody in there went home, or gave up: the monster blows a raspberry after them.
+      case 'fail':
+        puff(x, y + 6, 20, RASPBERRY, { z: 26, vz: 6, vy: 30, life: 0.7, grow: 0.7, alpha: 0.9 });
+        for (let i = 0; i < 4; i++) {
+          puff(x + R(-12, 12), y + 6, R(8, 12), i % 2 ? '#f07ca8' : '#ffd0e0', { z: R(14, 34), vx: R(-50, 50), vy: R(30, 70), vz: R(10, 30), life: R(0.5, 0.8), delay: 0.05 + i * 0.05 });
+        }
+        debris(DROP, x, y + 4, 5, '#f07ca8', { z: 26, spMin: 30, spMax: 90, upMin: 60, upMax: 140, size: R(0.5, 0.7), life: 0.7 });
+        word(floatWord('raspberry', rnd()), x, y - 100, '#ffb3d0', { size: 18, life: 1.8 });
+        break;
+      // Restocked: the door opens again, and the lights come on inside.
+      case 'open':
+        for (let i = 0; i < 4; i++) puff(x + R(-24, 24), y + R(0, 6), R(9, 13), dust, { z: R(4, 20), vz: R(10, 30), life: R(0.6, 0.9) });
+        twinkles(SPARKLE, x, y + 2, 4, '#ffe9a8', { spread: DOOR.half, z: 30, vz: 20, life: 0.9 });
+        break;
+      default: break;
+    }
+  }
+
+  // The loot bursts out of the door: coins and the amount, a shower of shiny bits, or confetti
+  // and the card's name.
+  function loot(e, game, p, x, y) {
+    ring(x, y + 4, 60, '#ffe08a', { life: 0.5, width: 6, alpha: 0.8 });
+    if (e.loot === 'gold') {
+      debris(COIN, x, y + 6, 12, '#f2c230', { z: 30, upMin: 220, upMax: 330, spMin: 30, spMax: 120, life: 1.6, size: 1, faction: p ? p.faction : null });
+      twinkles(SPARKLE, x, y + 4, 5, '#fff3b0', { spread: 30, z: 40, vz: 50, life: 1 });
+      word(`+${Math.round(e.amount || 0)}`, x, y - 120, '#ffd84a', { size: 22, life: 2, delay: 0.3 });
+    } else if (e.loot === 'armor') {
+      debris(SHARD, x, y + 6, 10, '#d5dde6', { z: 30, upMin: 200, upMax: 300, spMin: 30, spMax: 110, life: 1.3, size: R(0.6, 0.9) });
+      twinkles(SPARKLE, x, y + 4, 12, '#ffffff', { spread: 44, z: 46, vz: R(50, 80), life: 1.2, delay: 0.3 });
+      twinkles(SPARKLE, x, y + 4, 6, '#bfe3ff', { spread: 30, z: 30, vz: 40, life: 1 });
+      word(floatWord('shiny', rnd()), x, y - 120, '#e8f1ff', { size: 20, life: 2, delay: 0.3 });
+    } else {
+      const c = colorOfPlayer(p && Number.isInteger(p.color) ? p.color : e.player);
+      confetti(x, y + 4, 40, [c.main, c.light, '#ffffff', '#ffd84a'], { r: 40, zMin: 60, zMax: 120 });
+      const info = e.upgrade && game && typeof game.upgradeInfo === 'function' ? game.upgradeInfo(e.player, e.upgrade) : null;
+      word(info && info.name ? info.name : floatWord('built', rnd()), x, y - 130, '#ffe08a', { size: 20, life: 2.4, delay: 0.3 });
+    }
+  }
+
+  // A fight going on in a dungeon: stars, puffs, and the odd sock out of the keyhole, and now and
+  // then a word.
+  function delving(game, dt) {
+    const list = game && Array.isArray(game.dungeons) ? game.dungeons : null;
+    if (!list || !list.length || game.phase === 'over') return;
+    for (const d of list) {
+      if (!d || d.state !== 'busy' || !Number.isFinite(d.x) || !Number.isFinite(d.y)) { if (d && doorT.size) doorT.delete(d.index); continue; }
+      let t = doorT.get(d.index);
+      if (t === undefined) t = R(0, 0.3);
+      t -= dt;
+      if (t <= 0 && game.phase === 'fight') {
+        t = R(0.3, 0.6);
+        const kx = d.x + DOOR.key[0], kz = -DOOR.key[1], roll = rnd();
+        if (roll < 0.12) sock(kx, d.y + 2, kz);
+        else if (roll < 0.45) stars(kx, d.y + 2, 1, { z: kz, size: R(0.45, 0.65) });
+        else puff(kx + R(-3, 3), d.y + 2, R(5, 8), '#ece7dd', { z: kz, vx: R(-30, 30), vy: R(5, 25), vz: R(20, 40), life: R(0.5, 0.8) });
+        if (clock - lastBonkWord > 3.5 && rnd() < 0.25) { lastBonkWord = clock; word(floatWord('bonk', rnd()), kx + 34, d.y - 60, '#faf9f6', { size: 14 }); }
+      }
+      doorT.set(d.index, t);
+    }
+  }
+
+  // ---- the land -------------------------------------------------------------------------------------
+
+  // Geese honk now and then, and pigs on the run oink.
+  function noises(game, dt) {
+    const areas = game && Array.isArray(game.areas) ? game.areas : null;
+    if (!areas || game.phase !== 'fight') return;
+    for (const a of areas) {
+      if (!a || a.cancelled || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
+      const geese = a.kind === 'geese';
+      if (!geese && !(a.kind === 'stampede' && a.running)) continue;
+      let t = noiseT.get(a.id);
+      if (t === undefined) t = R(0.6, 1.4);
+      t -= dt;
+      if (t <= 0) {
+        t = R(1.4, 2.6);
+        const r = Number.isFinite(a.r) && a.r > 0 ? a.r : 60;
+        word(floatWord(geese ? 'honk' : 'oink', rnd()), a.x + R(-r, r) * 0.6, a.y - (geese ? 60 : 70), geese ? '#ffffff' : '#ffc2d4', { size: 15 });
+      }
+      noiseT.set(a.id, t);
+    }
+    if (noiseT.size > 16) for (const id of noiseT.keys()) if (!areas.some((a) => a && a.id === id)) noiseT.delete(id);
+  }
+
+  // The land joins in: a 'hazard' event at (x, y).
+  function hazard(e, game, x, y) {
+    const r = Number.isFinite(e.r) && e.r > 0 ? e.r : 100;
+    switch (e.kind) {
+      // The volcano coughs, or the snowman puffs, as it throws: once for the whole throw.
+      case 'fireballs': case 'snowballs': {
+        if (e.phase !== 'warn' || thrown) break;
+        thrown = true;
+        const E = RULES.effects[e.kind];
+        const at = throwPoint(game && game.map, E && E.landmark);
+        if (!at) break;
+        if (e.kind === 'fireballs') {
+          for (let i = 0; i < 6; i++) puff(at.x + R(-40, 40), at.y, R(18, 28), i % 3 ? '#6b625c' : '#8b827a', { z: at.z + R(0, 30), vz: R(40, 90), vx: R(-30, 30), life: R(1.2, 1.8), delay: i * 0.08 });
+          twinkles(EMBER, at.x, at.y, 8, '#ff9a2a', { spread: 40, z: at.z, vz: R(80, 140), life: 1 });
+          blast(at.x, at.y, 3);
+        } else {
+          for (let i = 0; i < 4; i++) puff(at.x + R(-14, 14), at.y, R(8, 12), '#ffffff', { z: at.z + R(-10, 10), vz: R(10, 30), vx: R(-30, 30), life: R(0.5, 0.8) });
+          twinkles(SPARKLE, at.x, at.y, 3, ICE, { spread: 16, z: at.z, life: 0.7 });
+        }
+        break;
+      }
+      // Down they come in a flurry of feathers, and off they go in another.
+      case 'geese': {
+        const start = e.phase === 'start';
+        twinkles(FEATHER, x, y, start ? 8 : 6, '#ffffff', { spread: r * 0.6, z: start ? 70 : 30, vz: start ? -10 : 40, life: 1.4, spin: true });
+        if (start) word(floatWord('honk', rnd()), x, y - 80, '#ffffff', { size: 18 });
+        break;
+      }
+      // A storm blows in, and out, in a ring of dust.
+      case 'sandstorm': {
+        const n = e.phase === 'start' ? 12 : 8;
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * TAU + R(-0.2, 0.2);
+          puff(x + Math.cos(a) * r * 0.8, y + Math.sin(a) * r * 0.5, R(18, 28), dust, { z: R(4, 30), vx: Math.cos(a) * R(20, 50), vy: Math.sin(a) * R(8, 20), vz: R(10, 30), life: R(0.9, 1.4), alpha: 0.8 });
+        }
+        break;
+      }
+      // Pigs snort in a cloud at one end of a road, set off in a bigger one, and pull up at the other.
+      case 'stampede':
+        if (e.phase === 'warn') {
+          for (let i = 0; i < 6; i++) puff(x + R(-30, 30), y + R(-10, 10), R(12, 18), dust, { z: R(4, 20), vz: R(10, 30), life: R(0.8, 1.2) });
+          word(floatWord('oink', rnd()), x, y - 80, '#ffc2d4', { size: 18 });
+        } else if (e.phase === 'start') {
+          for (let i = 0; i < 10; i++) puff(x + R(-40, 40), y + R(-14, 14), R(14, 22), dust, { z: R(4, 26), vz: R(20, 40), vx: R(-40, 40), life: R(0.9, 1.4) });
+          stars(x, y, 2, { z: 40 });
+          blast(x, y, 2.5);
+        } else {
+          for (let i = 0; i < 6; i++) puff(x + R(-30, 30), y + R(-10, 10), R(14, 20), dust, { z: R(4, 20), vz: R(14, 30), life: R(0.8, 1.2) });
+        }
+        break;
+      default: break;   // fog: the renderer draws it, from game.fog
+    }
+  }
+
   // ---- events ---------------------------------------------------------------------------------------
 
   function unitOf(game, id) { return game && game.unitById ? game.unitById(id) : null; }
@@ -708,6 +949,8 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
         }
         // A Wrangler's net: the renderer draws it over the unit, whatever the budget says.
         if (e.kind === 'net' && !e.building && e.target !== undefined) nets.set(e.target, clock);
+        // A giant snowball: the renderer puts the ice round the unit, whatever the budget says.
+        if (e.kind === 'snowball' && !e.building && e.target !== undefined) frozen.set(e.target, clock);
         if (chewOut && e.building && game) chewBite(e, game, x, y);
         if (hitBudget < 1) break;
         hitBudget -= 1;
@@ -750,7 +993,18 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
           case 'tangle': twinkles(LEAF, x, y, 1, '#6fb64a', { z: 8, life: 0.7, spin: true }); break;
           case 'bees': if (rnd() < 0.25) twinkles(SPARKLE, x, y, 1, '#ffd84a', { z, life: 0.3, size: 0.5 }); break;
           case 'hex': twinkles(SPARKLE, x, y, 1, '#e7c2ff', { z, life: 0.45, size: 0.8 }); break;
-          case 'quake': case 'meteor': case 'keg': case 'burst': break;   // their booms carry it
+          // The land's: frost on whoever a snowball froze, a feather off whoever a goose pecked, and
+          // stars for whoever the pigs bowled over.
+          case 'snowball':
+            twinkles(SPARKLE, x, y, 2, ICE, { z, life: 0.5 });
+            if (clock - lastBrrWord > 2 && rnd() < 0.35) { lastBrrWord = clock; word(floatWord('brr', rnd()), x, y - 70, '#dff4ff', { size: 15 }); }
+            break;
+          case 'peck': if (rnd() < 0.35) twinkles(FEATHER, x, y, 1, '#ffffff', { z: z + 8, vz: R(20, 40), life: 0.9, spin: true }); break;
+          case 'trample':
+            stars(x, y, 2, { z: z + 10, size: 0.6 });
+            puff(x, y, R(8, 11), dust, { z: 4, life: 0.5 });
+            break;
+          case 'quake': case 'meteor': case 'keg': case 'burst': case 'fireball': break;   // their booms carry it
           default: sparks(x, y, 1, '#ffffff', { z });
         }
         break;
@@ -902,7 +1156,7 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
           debris(PLANK, x, y, 3, STRAW, { spMin: 60, spMax: 150, upMin: 120, upMax: 200, size: R(0.4, 0.6), life: 0.9 });
           break;
         }
-        ring(x, y, r, B.ring, { life: kind === 'meteor' ? 0.55 : 0.4, width: kind === 'meteor' ? 12 : 8 });
+        ring(x, y, r, B.ring, { life: kind === 'meteor' || kind === 'fireball' ? 0.55 : 0.4, width: kind === 'meteor' ? 12 : kind === 'fireball' ? 10 : 8 });
         if (kind === 'keg') {
           puff(x, y, 26, '#fff2b0', { z: 20, life: 0.25, grow: 0.6, vz: 0 });
           for (let i = 0; i < 8; i++) puff(x + R(-30, 30), y + R(-12, 12), R(12, 18), '#8b827a', { z: R(10, 40), vz: R(20, 50), life: R(0.8, 1.2) });
@@ -930,9 +1184,33 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
           for (let i = 0; i < 5; i++) puff(x + R(-20, 20), y + R(-8, 8), R(11, 16), '#cfc8bf', { z: R(4, 24), vz: R(14, 36) });
           debris(SHARD, x, y, 3, '#8f8a84', {});
           decal('scorch', x, y, r * 0.5, 4);
+        } else if (kind === 'fireball') {
+          // The volcano's: a meteor's little cousin.
+          puff(x, y, 30, '#fff2b0', { z: 20, life: 0.3, grow: 0.8, vz: 0 });
+          for (let i = 0; i < 9; i++) puff(x + R(-r * 0.55, r * 0.55), y + R(-r * 0.28, r * 0.28), R(13, 20), rnd() < 0.5 ? '#ff8a3a' : '#ffc94a', { z: R(4, 28), vz: R(20, 60), life: R(0.5, 0.9) });
+          for (let i = 0; i < 6; i++) puff(x + R(-r * 0.45, r * 0.45), y + R(-r * 0.22, r * 0.22), R(15, 22), '#6b625c', { z: R(20, 56), vz: R(20, 50), life: R(1, 1.5), delay: 0.15 });
+          debris(SHARD, x, y, 6, '#4a3f3b', { spMax: 180 });
+          twinkles(EMBER, x, y, 10, '#ff9a2a', { spread: r * 0.6, z: 20, vz: 60, life: 1 });
+          decal('scorch', x, y, r * 0.9, 8);
+        } else if (kind === 'snowball') {
+          // The snowman's: a soft white burst, chunks of snow, and a splat left on the ground.
+          puff(x, y, 30, '#ffffff', { z: 16, life: 0.3, grow: 0.9, vz: 0 });
+          for (let i = 0; i < 12; i++) {
+            const a = (i / 12) * TAU + R(-0.15, 0.15);
+            puff(x + Math.cos(a) * r * 0.3, y + Math.sin(a) * r * 0.18, R(12, 18), '#ffffff', { z: R(4, 20), vx: Math.cos(a) * R(60, 110), vy: Math.sin(a) * R(25, 45), vz: R(10, 40), life: R(0.6, 0.9) });
+          }
+          debris(SHARD, x, y, 8, '#f4fbff', { spMax: 160, upMin: 120, upMax: 220 });
+          twinkles(SPARKLE, x, y, 6, ICE, { spread: r * 0.6, z: 14, life: 0.8 });
+          decal('snow', x, y, r * 0.75, 6);
         }
         break;
       }
+      case 'dungeon':
+        delve(e, game, x, y);
+        break;
+      case 'hazard':
+        hazard(e, game, x, y);
+        break;
       case 'zap': {
         const ok = Number.isFinite(e.fromX) && Number.isFinite(e.toX);
         if (!ok) break;
@@ -1071,7 +1349,9 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
     healBudget = Math.min(4, healBudget + dt * 24);
     lunchBudget = Math.min(4, lunchBudget + dt * 12);
     chewBudget = Math.min(4, chewBudget + dt * 14);
+    doorBudget = Math.min(6, doorBudget + dt * 12);
     if (nets.size) for (const [id, t] of nets) if (clock - t > 4) nets.delete(id);
+    if (frozen.size) for (const [id, t] of frozen) if (clock - t > FROZEN_FOR) frozen.delete(id);
     for (let i = breaches.length - 1; i >= 0; i--) { breaches[i].age += dt; if (breaches[i].age >= breaches[i].life) breaches.splice(i, 1); }
     for (let i = supers.length - 1; i >= 0; i--) { supers[i].age += dt; if (supers[i].age >= supers[i].life) supers.splice(i, 1); }
     live = 0;
@@ -1116,6 +1396,8 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
     for (let i = blasts.length - 1; i >= 0; i--) { blasts[i].age += dt; if (blasts[i].age > 0.8) blasts.splice(i, 1); }
     if (pendingBarks.size) for (const [k, until] of pendingBarks) if (until < clock) pendingBarks.delete(k);
     hammers(game, dt);
+    delving(game, dt);
+    noises(game, dt);
     frogWatch(game);
     riddleWatch(game);
     celebrate(game, dt);
@@ -1140,6 +1422,15 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
         if (!s) continue;
         ctx.globalAlpha = a;
         blit(ctx, s, d.x, d.y, (d.r / 34) * (0.4 + 0.6 * Math.min(1, d.age / 0.25)));
+      } else if (d.kind === 'snow' && d.pts) {
+        // A splat of snow, a little blue under its lumps, melting away.
+        for (const [fill, dy, k] of [['#c9def0', 2, 1], ['#ffffff', 0, 0.94]]) {
+          ctx.globalAlpha = a * 0.85;
+          ctx.fillStyle = fill;
+          ctx.beginPath();
+          for (const [dx, ly, r] of d.pts) { ctx.moveTo(d.x + dx + r * k, d.y + ly + dy); ctx.ellipse(d.x + dx, d.y + ly + dy, r * k, r * k * 0.6, 0, 0, TAU); }
+          ctx.fill();
+        }
       } else if (d.kind === 'crack' && d.pts) {
         ctx.globalAlpha = a;
         ctx.lineJoin = 'round';
@@ -1183,10 +1474,13 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
           break;
         }
         case STAR: case PLANK: case SHARD: case LEAF: case NOTE: case HAMMER: case SNACK: case HEART: case PLUS: case SPARKLE: case EMBER: case COIN: case SPARK: case HORN:
-        case TEETH: case DROP: {
+        case TEETH: case DROP: case SOCK: case FEATHER: {
           let s = null, k = p.size, rot = p.rot;
           if (p.k === STAR) { s = PICS.star(p.color); k *= 1 - u * 0.4; }
           else if (p.k === TEETH) s = PICS.teeth();
+          else if (p.k === SOCK) s = PICS.sock(p.color);
+          // A feather rocks as it drifts down.
+          else if (p.k === FEATHER) { s = PICS.feather(); rot = Math.sin(time * 4 + i) * 0.7; }
           else if (p.k === DROP) { s = PICS.drop(p.color); rot = 0; }
           else if (p.k === PLANK) s = PICS.plank(p.color);
           else if (p.k === SHARD) s = PICS.shard(p.color);
@@ -1358,7 +1652,7 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
   return {
     add(events, game) {
       if (!events || !events.length) return;
-      catching = null; firstGate = null; wallDone = false;
+      catching = null; firstGate = null; wallDone = false; thrown = false;
       lunchOut = !!(game && Array.isArray(game.players) && game.players.some((p) => p && p.super && p.super.id === 'lunch' && p.super.active > 0));
       chewOut = !!(game && Array.isArray(game.players) && game.players.some((p) => p && p.super && p.super.id === 'chew' && p.super.active > 0));
       for (const e of events) {
@@ -1383,8 +1677,12 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
     get breaches() { return breaches; },
     get supers() { return supers; },
     get nets() { return nets; },
+    get frozen() { return frozen; },
     // For tests and tools: what is alive right now.
-    debug() { return { particles: live, floaters: floaters.length, bubbles: bubbles.length, decals: decals.length, blasts: blasts.length, breaches: breaches.length, supers: supers.length, frogs: frogs.size, nets: nets.size }; },
+    debug() {
+      return { particles: live, floaters: floaters.length, bubbles: bubbles.length, decals: decals.length, blasts: blasts.length, breaches: breaches.length,
+        supers: supers.length, frogs: frogs.size, nets: nets.size, frozen: frozen.size, words: floaters.map((f) => f.text) };
+    },
   };
 }
 

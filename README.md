@@ -6,7 +6,7 @@ Nobody dies in it. A beaten unit goes home for a snack.
 
 This is a split-screen strategy game for the couch, for one to four people plus bots. It runs in a browser, and there is nothing to install. One person gets the whole screen. Two get half each, side by side. Three and four get a quarter each, and with three, the spare quarter shows the whole map, live.
 
-You have a keep, some money that grows by itself, and three war parties. You buy units, put them in a party, pick a road, and march. You build mines, towers, and barracks in the zones you hold, and a wall around any of them. Every two minutes the fighting stops, and everyone picks an upgrade card. After round 3 one of them is your faction's super. Knock down the other side's keeps, or have the most keep left when the last round ends.
+You have a keep, some money that grows by itself, and three war parties. You buy units, put them in a party, pick a road, and march. You build mines, towers, and barracks in the zones you hold, and a wall around any of them. Every map has dungeons to send a party into for loot, and a trick of its own, such as geese, fog, or pigs. Every two minutes the fighting stops, and everyone picks an upgrade card. After round 3 one of them is your faction's super. Knock down the other side's keeps, or have the most keep left when the last round ends.
 
 ## Play
 
@@ -32,7 +32,7 @@ Browsers will not start sound until somebody presses a key or clicks, and a game
 4. **March.** Press the party's button once to pick a road, and again to send them off. They walk the road and fight whatever they meet.
 5. **Build.** Step to a building card, point at a glowing spot in a zone you own, and press RT (or click). A mine first is never a bad idea. The Wall card is the odd one: point anywhere in a zone you own, and RT puts a wall around all of it.
 
-In a first game, three short lessons pop up, one at a time, until you have recruited and marched once.
+In a first game, three short lessons pop up, one at a time, until you have recruited and marched once. A little later, the hint line points out the dungeons, once.
 
 You never have to remember the buttons. The line at the bottom of each window always says what your buttons do right now, and it changes as you go. Back (or Tab) on the title page shows the whole table, and the music and sound settings. The game remembers your settings, and the faction each gamepad picked last.
 
@@ -42,7 +42,7 @@ You never have to remember the buttons. The line at the bottom of each window al
 | --- | --- | --- |
 | Slide your window around the map | Left stick | W A S D |
 | Move your cursor | Right stick | Mouse |
-| Pick a card, build on a spot, wall a zone, or send your parties to the cursor | RT | Click, or Enter |
+| Pick a card, build on a spot, wall a zone, or send your parties to the cursor, even into a dungeon | RT | Click, or Enter |
 | Put it back. Never mind. | LT | Right click, or Backspace |
 | Step through your cards | LB and RB, or D-pad left and right | Q and E, or Left and Right |
 | Your three war parties. Press once to pick a road, and again to march. | B, Y, and X | 1, 2, and 3 |
@@ -59,6 +59,7 @@ A few more:
 
 - While you pick a road, LB and RB (Q and E) show you the other roads.
 - Press a party's button once, and RT sends only that party to the cursor.
+- Point at a dungeon's door with nothing in hand, and RT sends your parties in. If the door is shut, or somebody else is in there, they wait by it, and go in when they can.
 - In a fight, Back is the super, so it does not pause. Start does. On the keyboard, Tab still pauses and shows the controls.
 - RT on the action or the super's badge picks it up, and the next RT sets it off at the cursor. A super that works anywhere goes off at once.
 - Overgrowth and Gerald land at the cursor, and are never spent where they would find no enemy building. The hint line says where to point them, and the gold circle shows Overgrowth's reach.
@@ -104,14 +105,16 @@ The title page shows each faction's gift, action, super, and specials as you pic
 
 ## The maps
 
-| Map | Who | People | What is there |
-| --- | --- | --- | --- |
-| Buttercup Crossing | 2 against 2 | Up to 4 | Two roads cross in the middle, at Goose Corner, and a scenic route loops around each side. The geese were here first. |
-| The Long Way Round | 1 against 1 | Up to 2 | One road wiggles through the middle, past the only zone out there. Two that do not wiggle go around the outside. Somewhere out there is a very large skeleton of a fish. |
-| Three Cold Corners | Everyone for themselves | Up to 3 | Three keeps, joined by a ring road, with three roads that swirl into Snowball Junction. There is a giant snowman. |
-| Mount Kaboom | 3 against 3 | Up to 4 | Six keeps, and every road runs into one roundabout in the middle. Off to one side, a volcano will not stop grumbling. |
+| Map | Who | People | What is there | The land | Dungeons |
+| --- | --- | --- | --- | --- | --- |
+| Buttercup Crossing | 2 against 2 | Up to 4 | Two roads cross in the middle, at Goose Corner, and a scenic route loops around each side. The geese were here first. | **Geese** land on somebody out in the open, and peck everyone near. | The Rabbit Hole and the Cheese Cellar |
+| The Long Way Round | 1 against 1 | Up to 2 | One road wiggles through the middle, past the only zone out there. Two that do not wiggle go around the outside. Somewhere out there is a very large skeleton of a fish. | **Sandstorms** sit on a stretch of road. Units in one are slow and weak. | The Echo Echo Cave and the Lizard Burrow |
+| Three Cold Corners | Everyone for themselves | Up to 3 | Three keeps, joined by a ring road, with three roads that swirl into Snowball Junction. There is a giant snowman. | The snowman throws giant **snowballs**. Everyone they land on freezes stiff for a moment. | The Penguin Burrow, the Yeti Cave, and the Ice Cream Cellar |
+| Mount Kaboom | 3 against 3 | Up to 4 | Six keeps, and every road runs into one roundabout in the middle. Off to one side, a volcano will not stop grumbling. | The volcano throws **fireballs** at the roads and zones, with a moment's warning. | The Toasty Cave and the Marshmallow Cellar |
+| Siege the Castle | 1 against 1 | Up to 2 | One side is a castle, walled from the start, with a gate on each road in. The other is a camp at the top, with a field out on each flank. A long road loops round each side. Somewhere in between are a very old well and a royal picnic. | **Fog** rolls in now and then. While it lasts, nobody can see or shoot far. | The Royal Jam Cellar and the Dragon's Spare Room, on the roads out of the castle |
+| Piggy in the Middle | Everyone for themselves | Up to 3 | Three keeps in a row. A winding road joins each end to the middle, and long roads round the outside join the two ends. The middle keep has a field on each side, and starts with both. There is a pigsty, and the biggest puddle in the land. | A **stampede** of pigs runs the length of a road, and tramples everyone in its way. | The Piggy Bank and the Big Mud Cave, one beside each road to the middle |
 
-People can sit on either side, so two people can play each other as well as play together. Bots take every seat nobody sits in.
+People can sit on either side, so two people can play each other as well as play together. Bots take every seat nobody sits in. On Siege the Castle, the bottom seat is the castle, and the top seat is the camp that has come to knock it down.
 
 ## How a game goes
 
@@ -122,6 +125,9 @@ People can sit on either side, so two people can play each other as well as play
 - **Barracks.** A barracks sends out a free soldier every few seconds. It sends them down a road at an enemy, or into one of your parties to wait. Point at it and press RT to change which.
 - **Zones.** You can only build on a spot in a zone you own. The zone around your keep is always yours. Stand in any other zone with no enemies about, and in a few seconds it is yours. To take one from somebody, knock down what they built in it first.
 - **Walls.** A wall goes around a whole zone you own, with a gate wherever a road comes in, and the builders clear the trees and rocks in its way. Each wall costs more than the last. Your units walk through the gates. Enemies cannot get in until they knock a gate down, and when one gate falls, the whole wall falls over. Arrows, rocks, and hexes fly over the top, and a unit with a sword goes for a gate.
+- **Dungeons.** Every map has doors to dungeons. Point at one and press RT, and your parties walk there and go in, off the map, to fight a monster nobody ever sees. Win, and they come out with money, armor that makes each of them tougher for good, or a free card. Then the door shuts while the next monster moves in, a tougher one with better loot. Lose, and the monster stays as hurt as they left it, so a second party, or the other side, may finish it off. Only one player can be in a dungeon at a time, and a healer cannot do it alone. Whoever wins the most is The Spelunker at the end.
+- **The land.** Every map has a trick of its own (see the maps table), which comes every so often once the first minute or so is over. It treats every side alike, it never lands in a home zone, and it never harms a keep.
+- **The castle.** On Siege the Castle, the castle starts behind a finished wall, and the camp starts with both flank fields.
 - **Supers.** Once its card is taken, a super is ready a little later. Back (R on the keyboard) sets it off at the cursor. Then it needs a long rest.
 - **Keeps.** Every player has one, and it shoots back. Siege is slow, but buildings do not like it one bit.
 - **Sleeping on a friend's couch.** If your keep falls but a friend's still stands, you are not out. You sleep on their couch. Your parties leave from their keep now, and your money comes a bit slower. Whatever you built at home falls with your keep. A side with no keep standing is out.
@@ -141,6 +147,8 @@ Bots give the same orders a person's buttons give, and their units are no better
 
 Bots take their super's card too. Normal and hard wait for a moment worth it, a big fight or a crowd of buildings, and hard seldom misses one. Easy hardly ever remembers its super, and when it does, any moment will do. Easy bots never build walls, and a bot that marches on a walled keep brings more rams and catapults.
 
+Normal and hard bots send a full wave into a dungeon when home is quiet, the way there is clear, and their sums say it is plainly worth it. Hard also sets off for a shut door in time to get there as it opens, and waits at a door somebody else is in, for whoever comes out. Easy hardly ever thinks of a dungeon, and its sums are rough. On Siege the Castle, normal and hard put the castle's wall back up when it falls, and call their waves home when a gate is badly knocked about.
+
 On the couch, which means two or more people on one side, easy bots play a little sharper. A parent and a child together are more than one easy bot can stand otherwise. In a game of bots alone, normal and hard bots skip the towers at home and do not run to help a friend, which keeps the factions fair against each other. And easy bots are too polite to finish each other off, so a game with nobody playing is played at normal.
 
 ## The soundtrack
@@ -154,6 +162,8 @@ Every song is by The Catapults. It is really bad pop music, on purpose, and all 
 | Sand in My Armor | On The Long Way Round |
 | Thaw My Drawbridge | On Three Cold Corners |
 | The Floor Is Lava (So Dance) | On Mount Kaboom |
+| Siege the Day | On Siege the Castle |
+| Mud About You | On Piggy in the Middle |
 | Please Hold (Your Siege Is Important to Us) | While everyone picks a card |
 | Catapult My Heart (Victory Lap) | When you win |
 | Better Luck Next Siege | When you do not |
@@ -180,7 +190,7 @@ npm run balance -- styles      # one probe, at full size
 npm run balance -- factions --games 2   # a quick look, with fewer games
 ```
 
-`npm run smoke -- --only keys,pad` walks only some of it: `title`, `seats`, `keys`, `pad`, `four`, `three`, `cards`, `super`, `couch`, `newest` (a game as each of the three newest factions, picked on the title page), and `demos`.
+`npm run smoke -- --only keys,pad` walks only some of it: `title`, `seats`, `keys`, `pad`, `four`, `three`, `cards`, `super`, `couch`, `newest` (a game as each of the three newest factions, picked on the title page), `dungeon` (a party sent into a dungeon with the keyboard, and one with a gamepad, out again with loot), `land` (each map's terrain effect, on time), `castle` (Siege the Castle starts walled), `piggy` (Piggy in the Middle in three windows), and `demos` (bots alone on every map, to the end).
 
 The balance tool plays the game thousands of times with no screen, and says what looks lopsided. Its probes:
 
@@ -190,10 +200,10 @@ The balance tool plays the game thousands of times with no screen, and says what
 | `mirror` | The same faction in every seat, on each map, to see if a seat or a side is favored |
 | `teams` | The bigger maps, with random factions |
 | `ladder` | Hard against normal, normal against easy, and hard against easy |
-| `styles` | Scripted people against a bot at each level: a rusher, a turtle, a small child, a first-time parent, somebody who walls everything, a cheap trick or two, and more |
+| `styles` | Scripted people against a bot at each level: a rusher, a turtle, a small child, a first-time parent, somebody who walls everything, somebody who lives on dungeon loot, a cheap trick or two, and more |
 | `couch` | Scripted people side by side on the team maps, against bots |
-| `pacing` | How long games last, how they end, and when things happen |
-| `usage` | What gets bought, built, walled, and picked, which supers go off, and anything never used |
+| `pacing` | How long games last, how they end, and when things happen, and on each map how often parties go into its dungeons, what they bring out, and how many units the land sends home |
+| `usage` | What gets bought, built, walled, and picked, which supers go off, trips into the dungeons and their loot, and anything never used |
 | `units` | Staged fights, equal money's worth of one unit against another |
 | `siege` | How long it takes to knock down a tower and a keep |
 | `cards` | Whether each upgrade card is worth taking |
@@ -204,7 +214,7 @@ The balance tool plays the game thousands of times with no screen, and says what
 
 These work on the live game and on `npm start`. Add them to the address.
 
-- `?demo=meadow` starts a game of bots, with one window that drifts to the fight. The maps are `meadow`, `desert`, `snow`, and `volcano`.
+- `?demo=meadow` starts a game of bots, with one window that drifts to the fight. The maps are `meadow`, `desert`, `snow`, `volcano`, `castle`, and `piggy`.
 - `?play=volcano&humans=4` skips the title page. The keyboard is player one, and gamepads are the rest.
 - Add `&factions=men,orcs` to pick factions in seat order, `&difficulty=hard` for the bots, `&seed=7` for the game, and `&mute=1` for quiet.
 - Add `&t=90` to play 90 seconds ahead first, `&round=3` to start at the cards before round 3, `&speed=20` to run the world twenty times as fast, and `&rich=1` to give everybody plenty of money and every unlock, the super included.
@@ -217,10 +227,10 @@ The pages in `tools/` show one piece of the game at a time. Open them on `npm st
 | Page | What it shows |
 | --- | --- |
 | `gallery.html` | The art: every unit and building of a faction, standing, walking, and swinging. `?faction=kit` shows the wall pieces and the frog, and `&check=1` checks that every picture fits its box. |
-| `terrainview.html` | A map's ground, roads, and scenery |
-| `mapview.html` | A map as a plain diagram: roads, zones, each seat's routes, and where each zone's wall and gates would go |
-| `worldview.html` | A battle, as the renderer draws it, with no buttons on top. It can wall every zone (`&wall=1`), knock a wall down (`&breach=1`), set off supers (`&super=all`), hold the Wall card (`&armed=wall`), and show one of each of the three newest factions' special things (`&newest=1`). |
-| `hudview.html` | The buttons and panels on top, with a small game to try them in. `&armed=wall`, `&hover=super`, and `&ready=1` show the new bits. |
+| `terrainview.html` | A map's ground, roads, and scenery. `&marks=1` draws where each zone's wall would stand, and a stand-in at each dungeon door. |
+| `mapview.html` | A map as a plain diagram: roads, zones, each seat's routes, where each zone's wall and gates would go, a wall the map starts with, the dungeon doors, and the places its terrain effect may strike (`&land=0` hides them) |
+| `worldview.html` | A battle, as the renderer draws it, with no buttons on top. It can wall every zone (`&wall=1`), knock a wall down (`&breach=1`), set off supers (`&super=all`), hold the Wall card (`&armed=wall`), and show one of each of the three newest factions' special things (`&newest=1`). For the dungeons: every door open, busy, or shut (`&dungeon=open`, `busy`, `shut`, or `all`), which door to look at (`&door=1`), a hurt monster (`&hurt=1`) or a tougher one (`&level=3`), what comes out (`&loot=gold`, `armor`, `upgrade`, `fail`, and the rest, or `all`), and a row of units in dungeon armor (`&armored=1`). For the land: any map with any terrain effect (`&effect=fog`), and the effect now, followed by window 1 (`&hazard=1&hazardT=2`). |
+| `hudview.html` | The buttons and panels on top, with a small game to try them in. `&armed=wall`, `&hover=super`, and `&ready=1` show the new bits, and `&door=open`, `busy`, or `shut`, `&news=dungeon` or `land`, and `&fog=1` the newest. |
 | `lobbyview.html` | The title page, the pause card, and the ending. `&factions=nutria,mythical` sits the devices down as those factions. `&faction=orcs&super=1` shows the pause card's super line, and `&super=next` the line for one not yet taken after round 3. |
 | `jukebox.html` | Every song and sound. `?check=1` checks the whole mix, and `?check=sfx` only the sound effects. |
 
@@ -255,7 +265,9 @@ src/input.js             gamepads, and one keyboard with its mouse
 src/words.js             the words a player reads that are not rules: tips, toasts, the controls, the prizes
 src/sim/                 the rules, with no screen, so tests and the balance tool can run them
 src/sim/config.js        every number a player can feel, every faction, every card, and the bot levels
-src/sim/maps.js          the four maps
+src/sim/maps.js          the six maps
+src/sim/dungeons.js      the dungeons: who goes in, the fight nobody sees, and the loot
+src/sim/effects.js       the land: each map's terrain effect
 src/sim/bots.js          the computer players
 src/gfx/                 the pictures: the ground, the units, the buildings, the effects, and the little map
 src/gfx/art/             how each faction looks, drawn by code

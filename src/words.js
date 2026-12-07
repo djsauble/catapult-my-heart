@@ -8,9 +8,11 @@
 //   bark(kind, faction, n)  BARKS, FACTION_BARKS   what units shout, in speech bubbles
 //   toast(kind, info)       TOASTS     short news for one player
 //   floater(kind, n)        FLOATERS   words that float up over the map
+//   HAZARDS                 each map's terrain effect: its name on the map cards, and its first toast
 //   TITLE, TEASE, PREMISE   the name of the game, and why anyone is fighting
 //   TIPS, tip(n)            short lessons for the title page
 //   MODE_WORDS              '2v2' and friends, in words
+//   SEAT_ROLES              who each seat is on the maps where that matters ('The castle')
 //   CONTROLS                the rows of the controls table, in a child's words
 //   LOBBY                   the title page's own words
 //   PAUSE                   the pause card's words
@@ -19,9 +21,12 @@
 //   listOf(names)           'Blue, Red, and Gold'
 
 import { FACTIONS, PARTIES, RULES } from './sim/config.js';
+import { MAPS } from './sim/maps.js';
 import { TRACKS, TRACK_ORDER } from './audio/songs.js';
 
 const pickFrom = (list, n) => list[Math.floor((((n % 1) + 1) % 1) * list.length) % list.length];
+// A map's name, from the map itself, so the words follow a renamed map.
+const mapName = (id) => (MAPS[id] ? MAPS[id].name : 'one of the maps');
 
 // 'Blue', 'Blue and Red', 'Blue, Red, and Gold'. Oxford comma, always.
 export function listOf(names) {
@@ -232,12 +237,46 @@ export const TOASTS = {
   bandWaiting: () => 'No sound yet. Press a key or click once to let the band in.',
   // In the window of a seat whose gamepad went missing, now and then, until one claims it.
   padMissing: ({ device } = {}) => `${device || 'Your gamepad'} wandered off. Press a button on any gamepad to play here.`,
+  // Dungeons. party is who went in, by this window's names for them ('B', or 'B and Y' with many:
+  // true), name is the dungeon's ('the Rabbit Hole'), and card is a free card's name. Each fits the
+  // news column of two people side by side on a 720p screen, about fifty letters.
+  delveIn: ({ party, many, name } = {}) => `${whoWent(party, many)} went into ${name || 'a dungeon'}.`,
+  lootGold: ({ party, many, amount, faction } = {}) => `${whoWent(party, many)} found ${Number.isFinite(amount) ? amount : 'some'} ${moneyOf(faction)}.`,
+  lootArmor: ({ party, many, amount } = {}) => `${whoWent(party, many)} found ${amount === 1 ? 'a suit' : `${Number.isFinite(amount) ? amount : 'some'} suits`} of armor.`,
+  lootCard: ({ party, many, card } = {}) => `${whoWent(party, many)} found a card: ${card || 'a surprise'}.`,
+  // Everyone in there went home for a snack. The monster stays as hurt as they left it.
+  delveLost: ({ party, many } = {}) => `${whoWent(party, many)} lost, but the monster is tired now.`,
+  // Only healers were left in there, and they walked out: they cannot hurt a monster.
+  delveGaveUp: ({ party, many } = {}) => `${whoWent(party, many)} gave up. Healers need a fighter.`,
+  // A Phoenix beaten in there is straight back up, in there. unit is its name.
+  delveRise: ({ unit } = {}) => `Your ${unit || 'Phoenix'} got back up. Not done yet.`,
+  // A dungeon somebody won has restocked, one level tougher. For everyone.
+  delveOpen: ({ name } = {}) => `${name ? capital(name) : 'A dungeon'} is open again.`,
+  // The first time the map's terrain effect goes off in a game: what it is, and what to do.
+  hazard: ({ kind } = {}) => (HAZARDS[kind] ? HAZARDS[kind].first : 'The land is up to something. Watch your step.'),
 };
+
+// 'Party B', 'Parties B and Y', or 'Your party'.
+const whoWent = (party, many = false) => (party ? `${many ? 'Parties' : 'Party'} ${party}` : 'Your party');
+// 'the Rabbit Hole' at the start of a line.
+const capital = (s) => String(s).charAt(0).toUpperCase() + String(s).slice(1);
 
 // The line for a toast. kind is a key of TOASTS.
 export function toast(kind, info = {}) {
   return TOASTS[kind] ? TOASTS[kind](info) : '';
 }
+
+// The land joining in (src/sim/effects.js). Keys are map.effect. name: what the map cards call it.
+// first: the line every player gets the first time it goes off in a game, what it is and what to
+// do about it. About fifty letters at most, because it hangs in a narrow column.
+export const HAZARDS = {
+  fireballs: { name: 'Fireballs', first: 'The volcano is throwing fireballs. Step aside.' },
+  geese: { name: 'Geese', first: 'Geese. They peck. Walk away from the honking.' },
+  sandstorm: { name: 'Sandstorms', first: 'Sandstorm. Stay out of it, or be slow and weak.' },
+  snowballs: { name: 'Snowballs', first: 'Snowballs. Step aside, or freeze stiff.' },
+  fog: { name: 'Fog', first: 'Fog. Nobody can shoot far. Sneak up on them.' },
+  stampede: { name: 'Stampedes', first: 'Pig stampede. Get off the road.' },
+};
 
 // Words that float up over the map.
 export const FLOATERS = {
@@ -263,6 +302,15 @@ export const FLOATERS = {
   riddle: ['Hmm.', 'Wait, what?', 'Is it a towel?'],
   mom: ['Hi, Mom.', 'Mom.', 'Is that Mom?'],
   unmasked: ['Baa?', 'Surprise.', 'Not a sheep.'],
+  // Dungeons: a fight going on behind the door, the monster's opinion of a party that lost, and
+  // armor for the winners.
+  bonk: ['Bonk.', 'Clang.', 'Oof.', 'Thud.'],
+  raspberry: ['Pbbbt.', 'Pfft.', 'Thbbt.'],
+  shiny: ['Shiny.', 'Ooh, shiny.', 'Fancy.'],
+  // The land: geese, snowballs, and pigs.
+  honk: ['Honk.', 'Honk honk.', 'Hiss.'],
+  brr: ['Brr.', 'Chilly.', 'Nippy.'],
+  oink: ['Oink.', 'Snort.', 'Oink oink.'],
 };
 
 // One floating word. n is any number from 0 to 1.
@@ -289,6 +337,14 @@ export const MODE_WORDS = {
   '2v2': '2 against 2',
   '3v3': '3 against 3',
   '1v1v1': 'Everyone for themselves',
+};
+
+// Who each seat is, on the maps where the seats are not alike, by map id and then slot. The title
+// page shows it on each seat, after where its keep is ('Red, middle'). A slot with null is just its
+// place. On Piggy in the Middle, the one in the middle is the piggy, as in the game.
+export const SEAT_ROLES = {
+  castle: ['The castle', 'The besiegers'],
+  piggy: [null, 'The piggy', null],
 };
 
 // Short lessons for the title page. One shows at a time, and it changes each visit.
@@ -334,6 +390,18 @@ export const TIPS = [
   'A Howl sends enemies running away for a moment. They walk back once they calm down.',
   'Nobody notices a Wolf in Sheep\'s Clothing till it bites. After that, everybody does.',
   'Call Mom flies from your keep over the cursor and on past it. Point her where the enemy is thickest.',
+  // Dungeons: the doors on every map.
+  'Every map has dungeons. Point at a door and press [RT], or click it, to send your parties in for loot.',
+  'Dungeon loot is money, armor for everyone who went in, or a free card. Then the door shuts, and something bigger moves in.',
+  'A party that loses in a dungeon leaves the monster tired. Somebody else may finish it off. Make sure it is you.',
+  'Healers cannot beat a dungeon monster alone. Send a fighter in with them.',
+  // The land: one for each map's terrain effect.
+  `On ${mapName('volcano')}, the volcano throws fireballs. Step aside before they land.`,
+  `On ${mapName('meadow')}, the geese peck anyone who comes near. They were here first.`,
+  `On ${mapName('desert')}, sandstorms make everyone slow and weak. Go around them, or wait.`,
+  `On ${mapName('snow')}, the giant snowman throws snowballs. Anyone they hit freezes for a moment.`,
+  `On ${mapName('castle')}, fog rolls in now and then. Nobody can shoot far in it.`,
+  `On ${mapName('piggy')}, pigs stampede down the roads. Get off the road when they come.`,
 ];
 
 // A tip for a whole number n. The same n gives the same tip.
@@ -348,7 +416,7 @@ export function tip(n = 0) {
 export const CONTROLS = [
   { id: 'move', buttons: ['move'], pad: 'Left stick', kbm: 'W A S D', does: 'Slide your window around the map.' },
   { id: 'aim', buttons: ['aim'], pad: 'Right stick', kbm: 'Mouse', does: 'Move your cursor.' },
-  { id: 'rt', buttons: ['rt'], pad: 'RT', kbm: 'Click, or Enter', does: 'Pick a card, build on a spot, wall a zone, or send your parties to the cursor.' },
+  { id: 'rt', buttons: ['rt'], pad: 'RT', kbm: 'Click, or Enter', does: 'Pick a card, build on a spot, wall a zone, or send your parties to the cursor, even into a dungeon.' },
   { id: 'lt', buttons: ['lt'], pad: 'LT', kbm: 'Right click, or Backspace', does: 'Put it back. Never mind.' },
   { id: 'cards', buttons: ['lb', 'rb', 'left', 'right'], pad: 'LB and RB, or D-pad left and right', kbm: 'Q and E, or Left and Right', does: 'Step through your cards.' },
   { id: 'parties', buttons: ['b', 'y', 'x'], pad: 'B, Y, and X', kbm: '1, 2, and 3', does: 'Your three war parties. Press once to pick a road. Press again to march.' },
@@ -366,7 +434,10 @@ export const CONTROLS = [
 export const LOBBY = {
   // Step 1: where
   whereHint: 'Left and right to look. [A], [Space], or [Enter] to choose. Or click one.',
-  choose: 'Press [A] or [Enter] to choose',
+  // On the map card in focus, which is narrow: six of them share a row.
+  choose: '[A] or [Enter] to choose',
+  // On each map card, beside its terrain effect's name (HAZARDS): how many dungeons it has.
+  dungeons: (n) => (n === 1 ? 'A dungeon' : `${['No', 'One', 'Two', 'Three', 'Four'][n] || n} dungeons`),
   controlsLink: 'Controls and settings',
   controlsKeys: '[Back] or [Tab]',
   tipLabel: 'Tip.',
@@ -600,6 +671,8 @@ export const AWARDS = [
     score: (p) => (p.exiled ? 1 : 0), want: 'most', when: (v) => v > 0 },
   { id: 'calm', name: 'The Pacifist, Nearly', line: 'Sent the fewest enemies home. They seemed nice.',
     score: (p) => p.stats.kills, want: 'fewest' },
+  { id: 'delver', name: 'The Spelunker', line: 'Won the most dungeons. Smells faintly of cellar.',
+    score: (p) => p.stats.dungeons || 0, want: 'most', when: (v) => v > 0 },
 ];
 
 // For a person who won none of the prizes above. Everybody goes home with something.

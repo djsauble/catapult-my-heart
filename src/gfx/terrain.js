@@ -17,10 +17,19 @@
 //   terrain.dispose()                     // lets go of the tiles
 //   terrain.bounds                        // the painted area: the map plus MARGIN on every side
 //   terrain.dungeons                      // each door in map.dungeons: [{ id, x, y, path }], path being
-//                                         // the footpath painted to it from the nearest road, [[x, y], ...]
+//                                         // the footpath painted from the nearest road to the front of
+//                                         // the door, [[x, y], ...]
+//   terrain.landmarks                     // each landmark that stands up (not a pond or a puddle):
+//                                         // [{ name, id, x, y, throws }], x and y its foot, throws
+//                                         // where a fireball or a giant snowball leaves it ({ x, y }:
+//                                         // the volcano's crater, the snowman's mitten), or null
 //
 // A map's dungeon doors (map.dungeons: [{ id, name, x, y }]) get a worn patch and a footpath from
-// the nearest road, and the tall scenery is kept clear of them. The door itself is the renderer's.
+// the nearest road, and the tall scenery is kept clear of them. The door itself is the renderer's:
+// it stands with its foot at (x, y) and faces south, down the screen, so the footpath always comes
+// into the patch from the front, going round the side if the road is behind the door.
+// Tall scenery also keeps off the line where each zone's wall would stand, so a wall never goes
+// up through a tree.
 //
 // How the tiles stay seamless: every bit of scenery is placed for the whole map first, from the
 // seed, and kept in lists. A tile paints whatever in those lists touches it, in the same order, at
@@ -1191,6 +1200,7 @@ LANDMARKS.ship = {
 
 LANDMARKS.snowman = {
   w: 380, h: 450, r: 90,
+  throws: [-124, -306],   // the waving mitten, where the giant snowballs come from
   draw(c, T) {
     const snow = T.snow || '#fbfdff', coal = '#2f2b30', sh = T.snowShade || '#c9d9eb';
     // A heap of giant snowballs, for throwing at people later.
@@ -1272,6 +1282,7 @@ LANDMARKS.igloo = {
 LANDMARKS.volcano = {
   w: 660, h: 500, r: 160, top: 700,
   crater: [0, -388],
+  throws: [0, -388],      // the fireballs come out of the crater, as fireballs do
   draw(c, T) {
     const rock = '#6e5249', top = -388;
     const cone = (p) => {
@@ -1846,8 +1857,29 @@ const THUMB_DOT = {
 const THUMB_GROUNDS = new Set(['shade', 'gravel', 'blanket', 'sty', 'mud']);
 
 // A dungeon's door wants room: a worn patch round it, a path to it from the nearest road, and
-// nothing tall standing in front of it. The door itself is the renderer's.
-const DEN = { clear: 135, patch: [92, 62], path: 15, front: 170 };
+// nothing tall standing in front of it. The door itself is the renderer's. front: how far in front
+// of the door to look for anything tall enough to hide it. behind: how much farther a road behind
+// the door counts, as a share of how far it is.
+const DEN = { clear: 135, patch: [92, 62], path: 15, front: 300, behind: 0.6 };
+
+// A smooth line through the points [[x, y], ...], n steps between each two (Catmull-Rom).
+function smoothPath(pts, n) {
+  const out = [pts[0].slice()];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+    for (let k = 1; k <= n; k++) {
+      const t = k / n, t2 = t * t, t3 = t2 * t;
+      const at = (a, b, c, d) => 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (3 * b - a - 3 * c + d) * t3);
+      out.push([at(p0[0], p1[0], p2[0], p3[0]), at(p0[1], p1[1], p2[1], p3[1])]);
+    }
+  }
+  return out;
+}
+
+// World units each side of the line where a zone's wall would stand (zone.r + RULES.wall.pad) that
+// tall scenery keeps clear of, plus half its own size: room for a wall piece. The renderer takes
+// away anything it finds within 34 of the line once a wall goes up, so with this it finds nothing.
+const WALL_ROOM = 40;
 
 // The whole map at its own shape, as big as fits in w by h, for the title page. It makes a terrain
 // of its own and lets it go after, so it costs a terrain's making (13 to 30 ms): the title page
@@ -1910,32 +1942,64 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
     return Math.sqrt(best);
   };
   const dens = (Array.isArray(map.dungeons) ? map.dungeons : []).filter((d) => d && Number.isFinite(d.x) && Number.isFinite(d.y)).map((d, i) => {
+    // The nearest road, but one behind the door counts as farther (DEN.behind), so a road in front
+    // a little farther off wins, and the path does not have to go round.
     let best = Infinity, px = d.x, py = d.y;
     for (const pts of roadPaths) {
       for (let k = 1; k < pts.length; k++) {
         const a = pts[k - 1], b = pts[k], vx = b.x - a.x, vy = b.y - a.y, l2 = vx * vx + vy * vy;
         const t = l2 ? Math.max(0, Math.min(1, ((d.x - a.x) * vx + (d.y - a.y) * vy) / l2)) : 0;
-        const qx = a.x + vx * t, qy = a.y + vy * t, dd = sq(qx - d.x) + sq(qy - d.y);
-        if (dd < best) { best = dd; px = qx; py = qy; }
+        const qx = a.x + vx * t, qy = a.y + vy * t, dd = Math.hypot(qx - d.x, qy - d.y);
+        const cost = dd * (1 + DEN.behind * Math.max(0, (d.y - qy) / (dd || 1)));
+        if (cost < best) { best = cost; px = qx; py = qy; }
       }
     }
     const len = Math.hypot(d.x - px, d.y - py) || 1, ux = (d.x - px) / len, uy = (d.y - py) / len;
-    // From just inside the road's edge, with a gentle bend one way or the other.
+    const [rx, ry] = DEN.patch;
+    // From just inside the road's edge to the front of the door (it faces south), in the patch.
     const sx = px + ux * Math.min(len, HW - 8), sy = py + uy * Math.min(len, HW - 8);
-    const bend = (strHash(String(d.id ?? i)) % 2 ? 1 : -1) * Math.min(36, len * 0.14);
-    const cx = (sx + d.x) / 2 - uy * bend, cy = (sy + d.y) / 2 + ux * bend;
-    const path = [];
-    for (let k = 0; k <= 12; k++) {
-      const t = k / 12, s = 1 - t;
-      path.push([s * s * sx + 2 * s * t * cx + t * t * d.x, s * s * sy + 2 * s * t * cy + t * t * d.y]);
+    const ex = d.x, ey = d.y + ry * 0.35;
+    const hashed = strHash(String(d.id ?? i)) % 2 ? 1 : -1;
+    // Which side of the door the road is on, or a side of its own if it is square behind or in front.
+    const side = Math.abs(px - d.x) > 12 ? Math.sign(px - d.x) : hashed;
+    let ways;
+    if (uy < -0.35) {
+      // The road is in front: straight up to the door, with a gentle bend one way or the other.
+      const bend = hashed * Math.min(36, len * 0.14);
+      ways = [[[sx, sy], [(sx + ex) / 2 - uy * bend, (sy + ey) / 2 + ux * bend], [ex, ey]]];
+    } else if (uy < 0.35) {
+      // The road is to one side: across, and round into the front.
+      const across = Math.min(rx * 1.05, Math.abs(sx - d.x) * 0.7);
+      ways = [[[sx, sy], [d.x + side * across, d.y + ry * 0.75], [ex + side * 10, ey + 26], [ex, ey]]];
+    } else {
+      // The road is behind: round the side of the door and its patch, and in at the front. Which
+      // side is chosen once the scenery stands (pickDenPaths): the side with more open ground.
+      ways = [side, -side].map((s) => [[sx, sy], [d.x + s * (rx + 50), d.y - 8], [d.x + s * rx * 0.66, d.y + ry + 38], [ex, ey]]);
     }
-    const xs = path.map((p) => p[0]), ys = path.map((p) => p[1]), [rx, ry] = DEN.patch, m = DEN.path + 12;
-    return {
-      x0: Math.min(d.x - rx * 1.2, ...xs.map((v) => v - m)), x1: Math.max(d.x + rx * 1.2, ...xs.map((v) => v + m)),
-      y0: Math.min(d.y - ry * 1.2, ...ys.map((v) => v - m)), y1: Math.max(d.y + ry * 1.2, ...ys.map((v) => v + m)),
-      d, x: d.x, y: d.y, path, seed: strHash(String(d.id ?? i)) % 997,
-    };
+    const n = { d, x: d.x, y: d.y, paths: ways.map((w) => smoothPath(w, 8)), seed: strHash(String(d.id ?? i)) % 997 };
+    fitDen(n, n.paths[0]);
+    return n;
   });
+  // A door's footpath, and the box round it and its patch.
+  function fitDen(n, path) {
+    const [rx, ry] = DEN.patch, m = DEN.path + 12;
+    const xs = path.map((p) => p[0]), ys = path.map((p) => p[1]);
+    n.path = path;
+    n.x0 = Math.min(n.x - rx * 1.2, ...xs.map((v) => v - m));
+    n.x1 = Math.max(n.x + rx * 1.2, ...xs.map((v) => v + m));
+    n.y0 = Math.min(n.y - ry * 1.2, ...ys.map((v) => v - m));
+    n.y1 = Math.max(n.y + ry * 1.2, ...ys.map((v) => v + m));
+  }
+  // Where a path could go round either side of a door, it goes round the side with fewer trees and
+  // rocks in the way. Nothing here draws on rng.
+  function pickDenPaths() {
+    for (const n of dens) {
+      if (n.paths.length < 2) continue;
+      const crowd = (path) => props.reduce((k, p) => k + (!p.landmark && segDist(p.x, p.y, path) < DEN.path + p.r + 80 ? 1 : 0), 0);
+      const counts = n.paths.map(crowd);
+      fitDen(n, n.paths[counts[1] < counts[0] ? 1 : 0]);
+    }
+  }
   // Flat things keep off a door's patch and its path. pad widens both.
   const onDen = (x, y, pad = 0) => dens.some((n) => x > n.x0 - pad && x < n.x1 + pad && y > n.y0 - pad && y < n.y1 + pad
     && (sq((x - n.x) / (DEN.patch[0] * 1.12 + pad)) + sq((y - n.y) / (DEN.patch[1] * 1.15 + pad)) < 1 || segDist(x, y, n.path) < DEN.path + 6 + pad));
@@ -1943,7 +2007,7 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
   const blocksDen = (p) => dens.some((n) => {
     const dx = p.x - n.x, dy = p.y - n.y;
     if (dx * dx + dy * dy < sq(DEN.clear + p.r)) return true;
-    if (dy > 0 && dy < DEN.front && Math.abs(dx) < p.w * 0.4 + 70 && p.y - p.h * 0.8 < n.y) return true;
+    if (dy > 0 && dy < DEN.front && Math.abs(dx) < p.w * 0.4 + 70 && p.y - p.h * 0.9 < n.y + 40) return true;
     return p.x > n.x0 - 150 && p.x < n.x1 + 150 && p.y > n.y0 - 150 && p.y < n.y1 + 150 && segDist(p.x, p.y, n.path) < DEN.path + p.r + 10;
   });
 
@@ -2138,6 +2202,8 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
   const fringeKind = pickFor({ meadow: 'bush', desert: 'tumbleweed', snow: 'snowbush', volcano: 'firebush' });
   const rockKind = pickFor({ meadow: 'boulder', desert: 'redrock', snow: 'snowrock', volcano: 'basalt' });
   const firstWater = features.findIndex((g) => g.type === 'water');
+  // The landmarks that stand up, where each stands, and where any that throws things throws from.
+  const landmarks = [];
   // A picnic blanket or a pigsty's mud: flat things that the little flat things keep off.
   const mats = [];
   const onMat = (x, y) => mats.some((m) => (m.kind === 'blanket' ? Math.abs(x - m.x) < m.rx + 10 && Math.abs(y - m.y) < m.ry + 16 : sq((x - m.x) / (m.rx * 1.18)) + sq((y - m.y) / (m.ry * 1.18)) < 1));
@@ -2235,6 +2301,8 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
           mats.push(it);
         }
         landmarkProp(id, f.x, footY);
+        const throws = LANDMARKS[id].throws;
+        landmarks.push({ name: f.name, id, x: f.x, y: footY, throws: throws ? { x: f.x + throws[0], y: footY + throws[1] } : null });
         if (id === 'marshmallow') {
           // The fire it is toasting over.
           const px = f.x + 70, py = footY + 14;
@@ -2374,14 +2442,17 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       made++;
     }
   }
-  // Clear the ground round each dungeon door. This comes after everything is placed, so the
-  // rest of the scenery is just where it would be with no doors.
-  if (dens.length) {
-    const gone = new Set(props.filter((p) => !p.landmark && KINDS[p.kind] && blocksDen(p)));
-    if (gone.size) {
-      for (let i = props.length - 1; i >= 0; i--) if (gone.has(props[i])) props.splice(i, 1);
-      L.shadows = L.shadows.filter((s) => !gone.has(s.of));
-    }
+  // Clear the ground round each dungeon door, and along the line where each zone's wall would
+  // stand, with room for a wall piece, so nothing has to be taken away when a wall goes up. This
+  // comes after everything is placed, so the rest of the scenery is just where it would be with no
+  // doors and no walls.
+  pickDenPaths();
+  const rings = map.zones.map((z) => ({ x: z.x, y: z.y, r: z.r + RULES.wall.pad }));
+  const onWallLine = (p) => rings.some((g) => Math.abs(Math.hypot(p.x - g.x, p.y - g.y) - g.r) < WALL_ROOM + p.r * 0.5);
+  const gone = new Set(props.filter((p) => !p.landmark && KINDS[p.kind] && (onWallLine(p) || (dens.length && blocksDen(p)))));
+  if (gone.size) {
+    for (let i = props.length - 1; i >= 0; i--) if (gone.has(props[i])) props.splice(i, 1);
+    L.shadows = L.shadows.filter((s) => !gone.has(s.of));
   }
 
   // ---- flat things on the ground ----------------------------------------------------------------
@@ -3120,6 +3191,7 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
   const terrain = {
     map, nav, theme: T, bounds, props, tileSize: TILE,
     dungeons: dens.map((n) => ({ id: n.d.id, x: n.x, y: n.y, path: n.path })),
+    landmarks,
     get tilesMade() { return tiles.filter(Boolean).length; },
     tileCount: tiles.length,
 

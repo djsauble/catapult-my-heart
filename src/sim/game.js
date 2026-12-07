@@ -17,18 +17,35 @@
 //   specials.js   everything that makes the nine factions different: special unit traits, special
 //                 buildings, static abilities, actions, and supers. ACTIONS[id].check/run,
 //                 SUPERS[id].check/run, AREAS[kind].tick/end, and hooks.mods / building / unit /
-//                 act / outgoing / incoming / hit / land / death / razed. Each one says when it
-//                 runs. Its header says where each faction's things live.
+//                 act / outgoing / incoming / hit / land / death / razed, and for units in a
+//                 dungeon (dungeons.js) delveDmg / delveBite / delveBlow / delveHome. Each one says
+//                 when it runs. Its header says where each faction's things live.
+//   dungeons.js   doors on the map that war parties go into, off the map, for loot (see DUNGEONS).
+//   effects.js    the land joining in: each real map's terrain effect (see TERRAIN EFFECTS).
 //
 // One step (tick) does, in order: money, cooldowns, and the muster out of the gates; buildings
 // (going up, auras, barracks, shooting); units (status, thinking, moving, swinging); the crowd;
-// projectiles; areas; zones; then sweeps up the fallen and counts heads. In the intermission
-// and once the game is over, the world stands still.
+// projectiles; the terrain effect; areas; zones, and who goes in at the dungeon doors; the fights
+// in the dungeons; then sweeps up the fallen and counts heads. In the intermission and once the
+// game is over, the world stands still, dungeons, fog, and fireballs too.
 //
 // Every unit is on a path or holding a post (see units.js). Party units have `party` 0, 1, or 2.
 // Barracks troops have `source` (the barracks id). Summoned units have `life` > 0. A zone is taken
 // by the team that stands in it alone for RULES.captureTime, but wild units (u.wild, the Nutria
 // Swarm's) count for nothing there: they do not take it, hold it, or stand in anyone's way.
+//
+// A war party: p.parties[i] = { reserve (unit keys waiting at home), count (its units out, on the
+// map or in a dungeon), inside (how many of those are in a dungeon), route, order ({ x, y }, or
+// { x, y, dungeon } for an order into a dungeon), state ('home', 'marching', 'holding', or 'delving'
+// while any of its units are in a dungeon), lastRoute, muster, musterT, plan }.
+//
+// DUNGEONS (dungeons.js has the whole of it). A map may have doors: game.dungeons lists them. An
+// order within RULES.dungeon.radius of a door is an order into that dungeon, and the party's units
+// go in when they get to it. Units inside are records, not units: they are off the map, but count
+// for their player's room and their party (census), and the party is 'delving' while any are in.
+// They come out with loot, go home for a snack, or, if none left in there can harm the monster, give
+// up and walk out empty-handed. p.stats.dungeons counts the dungeons won, and
+// game.dungeonNear(x, y, max) finds a door.
 //
 // WALLS. A player may wall a zone they own ({ type: 'wall', zone }). The wall is a ring round the
 // zone, RULES.wall.pad past its edge, with a gate where each road crosses the ring (nav.js,
@@ -40,6 +57,15 @@
 // the ring, for the picture). Units walk through gates. Once every gate is up, nobody of another
 // team gets in from outside (units.js says how). Knock any gate down and the whole wall comes down:
 // the others fall with it (one bounty, for the first), and the rules emit 'breach'.
+//   A zone in the map data may have startWall: { hp }. Its owner's wall is up as the game is made,
+// finished and free, with its gates hp times as tough. Then it is a wall like any other.
+//
+// TERRAIN EFFECTS (effects.js has the whole of it). A map may have one: map.effect, a kind in
+// RULES.effects (fireballs, geese, sandstorm, snowballs, fog, or stampede). game.effect is
+// { kind, next (the game.time it comes next), times }, or null. It harms every team alike, with
+// credit to nobody, never in a home zone, and never a keep. game.fog is the seconds of fog left:
+// while it lasts every shooter sees and shoots only RULES.effects.fog.range as far (units keep
+// theirs, see refreshUnit in mods.js; buildings work theirs out for each shot, see stepShooter).
 //
 // SUPERS. Each faction has one (FACTIONS[id].super), unlocked by the card u_super, which is card 1
 // for everyone without it in every intermission from the one after round RULES.superRound on, till
@@ -67,6 +93,8 @@ import {
 } from './units.js';
 import { makeMods, refreshMods, refreshUnit } from './mods.js';
 import { ACTIONS, SUPERS, AREAS, hooks } from './specials.js';
+import { makeDungeons, dungeonNear, lookAtDoors, stepDungeons, leaveDungeons } from './dungeons.js';
+import { makeEffect, stepEffects } from './effects.js';
 
 // The helpers the special rules (and tools) need, all from one place.
 export {
@@ -111,6 +139,9 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     winner: null,
     outcome: null,
     players: [], units: [], buildings: [], projectiles: [], zones: [], spots: [], areas: [], walls: [],
+    dungeons: makeDungeons(map),
+    effect: null,             // the map's terrain effect: { kind, next, times }, or null (effects.js)
+    fog: 0,                   // seconds of fog left (the fog effect): shooters see a share as far
     events: [],
     // For the rules. Read if you like, but do not lean on these.
     nextId: 1,
@@ -167,7 +198,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       unlocked: { conscript: true, archer: true, barracks: true, tower: true, mine: true, wall: true },
       upgrades: {},
       parties: [0, 1, 2].map(() => ({
-        reserve: [], count: 0, route: null, order: null, state: 'home',
+        reserve: [], count: 0, inside: 0, route: null, order: null, state: 'home',
         lastRoute: null,  // the last route it marched, kept after an order (for the route picker)
         muster: 0,        // how many of the reserve are still due out of the gate for the current plan
         musterT: 0, plan: null,
@@ -176,7 +207,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       // The super is locked till its card is taken.
       super: { id: f.super.id, unlocked: false, cooldown: 0, max: f.super.cooldown, radius: f.super.radius, active: 0 },
       offers: null, picked: false,
-      stats: { trained: 0, lost: 0, kills: 0, built: 0, razed: 0, zones: 0, earned: 0, spent: 0, actions: 0, supers: 0 },
+      stats: { trained: 0, lost: 0, kills: 0, built: 0, razed: 0, zones: 0, earned: 0, spent: 0, actions: 0, supers: 0, dungeons: 0 },
       // For the rules.
       mods: null,
       // A wall counts its gates here. Its cost step counts the zones walled (see costOf).
@@ -200,6 +231,17 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     game.slotKeeps[p.slot] = keep;
   }
   for (const p of game.players) refreshMods(game, p);
+  game.effect = makeEffect(game);
+
+  // A zone may start walled (map data: startWall { hp }, the castle's): its owner's wall is up as
+  // the game is made, finished and free, its gates hp times as tough. A zone no road crosses gets
+  // none. From then on it is a wall like any other: it can fall, and be put up again at the price.
+  map.zones.forEach((z, zi) => {
+    const owner = game.zones[zi].owner;
+    if (!z.startWall || owner === null || !wallPlans[zi].gates.length) return;
+    const hp = finite(z.startWall.hp) && z.startWall.hp > 0 ? z.startWall.hp : 1;
+    raiseWall(game.players[owner], zi, { built: 1, hp });
+  });
 
   // --------------------------------------------------------------------------------------------
   // Buildings
@@ -375,7 +417,9 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     const p = game.players[b.owner];
     if (b.cooldown > 0) b.cooldown -= dt;
     const towerish = b.kind === 'tower' || b.kind === 'keep';
-    const range = s.range * (towerish ? p.mods.towerRange : 1) * (p.mods.rangeBy[b.kind] ?? 1);
+    // In fog (effects.js) it sees only a share as far. Its minimum range stays as it is.
+    const fog = game.fog > 0 ? RULES.effects.fog.range : 1;
+    const range = s.range * (towerish ? p.mods.towerRange : 1) * (p.mods.rangeBy[b.kind] ?? 1) * fog;
     const minRange = s.minRange || 0;
     // A keep shoots back at whoever is hurting it from beyond its reach (a catapult, say), when
     // nothing nearer is in reach. So one catapult cannot knock a keep down from afar; one behind a
@@ -678,10 +722,13 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     // removed, because this can happen while those lists are being stepped through.
     for (const s of game.projectiles) if (s.owner === p.id) s.done = true;
     for (const a of game.areas) if (a.owner === p.id) a.cancelled = true;
+    // And whoever was in a dungeon.
+    leaveDungeons(game, p.id);
     for (const party of p.parties) {
       party.reserve = [];
       party.muster = 0;
       party.count = 0;
+      party.inside = 0;
       party.state = 'home';
       party.plan = null;
     }
@@ -780,6 +827,8 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     if (id === 'b_bricks') for (const b of game.buildings) if (!b.dead && b.owner === p.id) b.hp = b.maxHp;
     return true;
   }
+  // A card for free: a dungeon's loot (dungeons.js).
+  game._upgrade = (p, id) => applyUpgrade(p, id);
 
   function pickFor(p, index) {
     const id = p.offers[index];
@@ -850,9 +899,15 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     stepUnits(game, dt);
     separate(game, dt);
     stepProjectiles(game, dt);
+    if (game.effect) stepEffects(game, dt);
     stepAreas(game, dt);
     game.zoneT -= dt;
-    if (game.zoneT <= 0) { game.zoneT += RULES.zoneTick; stepZones(); }
+    if (game.zoneT <= 0) {
+      game.zoneT += RULES.zoneTick;
+      stepZones();
+      if (game.dungeons.length) lookAtDoors(game);
+    }
+    if (game.dungeons.length) stepDungeons(game, dt);
     sweep();
 
     if (game.phase === 'fight' && game.roundTimeLeft <= 0) endRound();
@@ -908,9 +963,22 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       let pop = 0;
       for (const party of p.parties) {
         party.count = 0;
+        party.inside = 0;
         for (const key of party.reserve) pop += units[key].pop;
       }
       p.pop = pop;
+    }
+    // Units off in a dungeon still take room, and still belong to their party.
+    for (const d of game.dungeons) {
+      if (!d.inside.length) continue;
+      const p = players[d.owner];
+      const units = FACTIONS[p.faction].units;
+      for (const r of d.inside) {
+        const party = p.parties[r.party];
+        party.count++;
+        party.inside++;
+        p.pop += units[r.key].pop;
+      }
     }
     for (const b of game.buildings) {
       if (b.kind === 'barracks') b.troops = 0;
@@ -933,8 +1001,20 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       }
     }
     for (const p of players) {
-      for (const party of p.parties) if (party.count === 0 && party.muster <= 0) party.state = 'home';
+      for (const party of p.parties) {
+        // Delving while any are in a dungeon; once they are all out, back to what its plan says.
+        if (party.inside > 0) party.state = 'delving';
+        else if (party.state === 'delving') party.state = planState(party);
+        if (party.count === 0 && party.muster <= 0) party.state = 'home';
+      }
     }
+  }
+
+  // What a party with nobody in a dungeon is doing, by its plan.
+  function planState(party) {
+    if (party.inside > 0) return 'delving';
+    if (!party.plan) return 'home';
+    return party.plan.kind === 'route' ? 'marching' : 'holding';
   }
 
   game.step = function step(dt) {
@@ -1039,18 +1119,27 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     const cost = game.costOf(p.id, 'wall');
     p.gold = Math.max(0, p.gold - cost);
     p.stats.spent += cost;
+    for (const b of raiseWall(p, zi)) emit(game, 'build', { building: b.id, owner: p.id, kind: 'wall', x: b.x, y: b.y });
+    return OK;
+  }
+
+  // Puts a wall round a zone for a player: its gates, `built` that far (0 for just started), and hp
+  // times as tough as usual. Gives back the gates.
+  function raiseWall(p, zi, { built = 0, hp = 1 } = {}) {
     const plan = wallPlans[zi];
-    const w = { id: game.nextId++, zone: zi, owner: p.id, team: p.team, x: plan.x, y: plan.y, r: plan.r, gates: [], built: 0, dead: false };
+    const w = { id: game.nextId++, zone: zi, owner: p.id, team: p.team, x: plan.x, y: plan.y, r: plan.r, gates: [], built, dead: false };
     game.walls.push(w);
     game.zones[zi].wall = w.id;
+    const gates = [];
     for (const c of plan.gates) {
-      const b = makeBuilding(p, 'wall', c.x, c.y, { spot: null, zone: zi, built: 0 });
+      const b = makeBuilding(p, 'wall', c.x, c.y, { spot: null, zone: zi, built });
+      if (hp !== 1) { b.maxHp *= hp; b.hp *= hp; }
       b.wall = w.id;
       b.dir = { x: c.dx, y: c.dy };
       w.gates.push(b.id);
-      emit(game, 'build', { building: b.id, owner: p.id, kind: 'wall', x: b.x, y: b.y });
+      gates.push(b);
     }
-    return OK;
+    return gates;
   }
 
   function recruit(p, cmd) {
@@ -1087,12 +1176,13 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     if (!route) return no('bad');
     const party = p.parties[cmd.party];
     const members = partyUnits(p, cmd.party);
-    if (!party.reserve.length && !members.length) return no('empty');
+    // Units in a dungeon cannot be called out, but they take the new plan when they come out.
+    if (!party.reserve.length && !members.length && !party.inside) return no('empty');
     party.route = route.id;
     party.lastRoute = route.id;
     party.order = null;
-    party.state = 'marching';
     party.plan = { kind: 'route', route };
+    party.state = planState(party);
     sortReserve(p, party);
     // A muster already under way keeps its clock, so pressing again cannot hurry the gate.
     if (party.muster <= 0) party.musterT = 0;
@@ -1112,8 +1202,11 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     const all = cmd.party === null || cmd.party === undefined;
     if (!all && !isParty(cmd.party)) return no('bad');
     const list = all ? [0, 1, 2] : [cmd.party];
-    const x = Math.min(map.width - 30, Math.max(30, cmd.x));
-    const y = Math.min(map.height - 30, Math.max(30, cmd.y));
+    let x = Math.min(map.width - 30, Math.max(30, cmd.x));
+    let y = Math.min(map.height - 30, Math.max(30, cmd.y));
+    // Near a dungeon's door, it is an order into the dungeon: to the door itself.
+    const den = game.dungeons.length ? dungeonNear(game, x, y, RULES.dungeon.radius) : null;
+    if (den) { x = den.x; y = den.y; }
     // The ring of posts faces the way the party comes in from its gate, so mirrored seats get
     // mirrored rings and neither side's posts lean nearer the enemy.
     const home = homeKeep(p);
@@ -1125,12 +1218,12 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     for (const i of list) {
       const party = p.parties[i];
       const here = partyUnits(p, i);
-      if (!party.reserve.length && !here.length) continue;
+      if (!party.reserve.length && !here.length && !party.inside) continue;
       any = true;
-      party.order = { x, y };
+      party.order = den ? { x, y, dungeon: den.index } : { x, y };
       party.route = null;
-      party.state = 'holding';
       party.plan = plan;
+      party.state = planState(party);
       sortReserve(p, party);
       if (party.muster <= 0) party.musterT = 0; // as in march: no hurrying the gate
       party.muster = party.reserve.length;
@@ -1144,7 +1237,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       const post = postAt(game, plan, plan.next++, u.radius);
       holdAt(game, u, post.x, post.y);
     }
-    emit(game, 'order', { player: p.id, party: all ? null : cmd.party, x, y });
+    emit(game, 'order', { player: p.id, party: all ? null : cmd.party, x, y, dungeon: den ? den.index : null });
     return OK;
   }
 
@@ -1297,6 +1390,10 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
 
   // A wall standing or going up, by its id (a gate's b.wall, or a zone's z.wall), or null.
   game.wallById = (id) => wallById(id);
+
+  // The dungeon (in game.dungeons) whose door is nearest (x, y), within max, or null. For the
+  // controls and the bots: an order within RULES.dungeon.radius of a door goes in.
+  game.dungeonNear = (x, y, max = Infinity) => dungeonNear(game, x, y, max);
 
   game.spotNear = function spotNear(x, y, max = Infinity) {
     let best = -1, bestD = max;

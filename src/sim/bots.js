@@ -10,9 +10,11 @@
 //   bots.release(playerId);                               // stop driving it
 //   bots.brains                                           // Map of playerId -> brain
 //
-// A brain: { id, difficulty, style, plan, notes, k, ... }. plan is a short line of what it is up
-// to ("saving for a mine", "party Y marching on Cowpat Lane"). notes is its diary of big decisions,
-// [{ t, round, text }], for logs. k is how its level plays (see behaviour() below).
+// A brain: { id, difficulty, style, plan, notes, k, tasks, ... }. plan is a short line of what it is
+// up to ("saving for a mine", "party Y marching on Cowpat Lane"). notes is its diary of big
+// decisions, [{ t, round, text }], for logs. k is how its level plays (see behaviour() below). tasks
+// says what each party is doing: 'guard', 'fill', 'march', 'defend', 'help', 'zone', or 'delve' (off
+// into a dungeon: see delves).
 //
 // A brain's level is, first to last: what adopt() was told, what createBots() was told, then the
 // seat's own player.difficulty (which falls back to the game's). The rules pay a bot its income
@@ -39,6 +41,28 @@
 // weak, and one that falls takes the whole wall with it. A road through an enemy wall counts against
 // that road, and a wave sent at a walled keep brings more siege. A party held at a gate knocks on it
 // (the rules see to that) while the rest of the brain gets on with things.
+//
+// Dungeons: a full wave the march has left at home (too early for one yet, the last wave went
+// lately, or it waits for the other party for a big push) goes into a dungeon for its loot rather
+// than stand about, when the door is open, the way there and the door are quiet, home is not in
+// trouble and no enemy wave is on its way, and by the rules' own sums it beats the monster with units
+// to spare and loses less than the treasure is worth. A careful brain gathers its party a little
+// short of the door, so they all go in together, and waits there till nobody is about to jump them.
+// Out again, the party marches on if it is still a wave and the time for one has come, or goes home
+// to fill up again. Easy seldom thinks of it, does rough sums, may go with too few, and walks
+// straight in. Normal goes when it is plainly worth it. Hard sets off for a door about to open, so
+// as to get there as it does, and waits at a door an enemy is busy in, for whoever comes out.
+//
+// The land (each map's terrain effect) it does not dodge, but it is not fooled by it either: it
+// reckons with what its towers and shooters reach on a clear day, never with how far they see in
+// the fog, and a party the fireballs or the pigs send home for snacks on its way somewhere goes back
+// to filling up.
+//
+// The castle and the piggy: a home that started walled (the castle) is walled again when it falls,
+// and a gate of it knocked well down is trouble at the keep, so the waves on the road come home
+// (normal and hard). Party B goes to keep a zone of its own that enemies come to take (the camp's
+// flank fields), if it is a match for them. And hard, with enemies on both sides of home (the piggy's
+// middle seat), keeps its next wave home while the one it is not after has a wave on the way.
 //
 // The action goes where it does the most good (ACTION_SPOTS below, and actionSpot for the rest):
 // most on the crowd its own units are fighting, Call to Arms beside them, Frenzy anywhere once
@@ -67,13 +91,15 @@
 //      then helps a friend whose keep has a crowd at it
 //   3. picks a target: the weakest enemy keep, the one its friends are already hitting (easy would
 //      rather visit someone else)
-//   4. zones: sends party B to take a zone when that looks safe (never one walled against it)
+//   4. zones: sends party B to take a zone when that looks safe (never one walled against it), or to
+//      keep one of its own that enemies have come to take
 //   5. spends: the special buildings, mines, barracks, towers, a wall, then units for its parties.
 //      Each special building goes where it works (SPECIAL_AT and SPECIAL2_AT below)
 //   6. marches: a full party goes down a route, in waves you can see coming
-//   7. points its barracks: feeding a party while money is short, down a road when it is not
-//   8. uses its action, where it does the most good (see above)
-//   9. sets off its super, when that super's moment has come
+//   7. dungeons: a full wave the march left at home goes into a dungeon, and on its way when it is out
+//   8. points its barracks: feeding a party while money is short, down a road when it is not
+//   9. uses its action, where it does the most good (see above)
+//  10. sets off its super, when that super's moment has come
 // In the intermission it picks a card at once.
 //
 // No DOM, no clock, no Math.random. Each brain has its own rng, made from the game's seed and its
@@ -166,6 +192,22 @@ function behaviour(level, style, couch = false, people = true) {
     wallTowers: true,                                     // but only once the home towers it wants are up
     wallZones: false,                                     // walls a zone it holds and has built in too, with money to spare
     wallTries: 2,                                         // puts a wall back up this many times after it is knocked down
+    wallStart: false,                                     // a home that started walled (the castle) is walled again when it falls
+    gateHome: 0,                                          // a gate of its home's wall knocked down to this share of its
+                                                          // health is trouble at the keep; 0 never
+    holdZones: 0,                                         // party B goes to keep a zone of its own from enemies worth up
+                                                          // to 1 / this of it; 0 never
+    wary: 0,                                              // keeps its next wave home while an enemy on the far side of
+                                                          // home from its target has one on the way worth this share of it; 0 never
+    // Dungeons (RULES.dungeon), all off unless the level's plays say otherwise.
+    delve: 0,                                             // the chance a think looks at the dungeons at all; 0 never
+    delveFull: 1,                                         // how full a wave must be to go in, as a share of the wave it waits for
+    delveSpare: 0.5,                                      // the share of its party's health it wants left once the monster is beaten
+    delveGuess: 0,                                        // how far off its sums are: the monster looks 1 - this to 1 + this as tough
+    delveGather: true,                                    // gathers its party short of the door, to go in all together
+    delveTime: false,                                     // sets off for a shut door so as to get there as it opens
+    pounce: false,                                        // waits at a door an enemy is busy in, for whoever comes out
+    delveWait: 25,                                        // seconds a party at a door waits for it to open before it goes on
   };
   // What the level itself says it does (DIFFICULTY[level].plays) comes before the style's say;
   // in a game of bots alone, what it says for that (bots.plays) before that; and on the couch
@@ -256,6 +298,58 @@ const WALL_SIEGE = 0.1, WALL_ROAD = 0.8;
 const SWARM_REACH = 108, SWARM_GUARDS = 120, SWARM_SOFT = 1.3, HOWL_SIDE = 150, HOWL_GATE = 1.3, RAINBOW_DAZZLE = 0.25;
 // The share of The Big Chew's time its units knocking on a building now are expected to keep at it.
 const CHEW_AT = 0.6;
+// Dungeons. How far apart the points along the road to a door are, where a brain looks for trouble
+// on the way; how near one of them (or the door) enemies count as on the way; and the most of the
+// party's worth they may be. How near a door enemy towers must reach to make it no place to wait. How
+// much more a party waiting to pounce must be worth than those inside. And how long a party may be
+// about it, all told (in seconds), before it gives up and goes on.
+const DOOR_LOOK = 450, DOOR_NEAR = 420, DOOR_DANGER = 0.4, DOOR_TOWER = 60, POUNCE_MORE = 1.3, DELVE_MOST = 150;
+// The most enemies marching on its keep may be worth, as money, for a wave to set off for a dungeon.
+const COMING_MOST = 100;
+// Where a party gathers before it goes in, back along the road from the door; how near that its
+// units must stand to count as there; how long it waits there for its slowest before it goes in
+// without them; and how near the door enemies must be (as for any part of the party's worth) for it
+// to wait till they are dealt with (a quarter), and how long it waits for that before it gives up.
+const DOOR_GATHER = 240, GATHER_NEAR = 150, GATHER_WAIT = 20, DOOR_WARY = 560, WARY_SHARE = 0.25, WARY_WAIT = 40;
+
+// How a party would fare against a dungeon's monster, by the rules' own sums (dungeons.js): every
+// second the party takes its harm off the monster (units that do not fight add nothing, and a healer
+// mends the front instead), and the monster takes its blows off the front unit, melee before shooters
+// before siege, as they muster. list: [{ def, hp }], front first. mods: its player's. Gives the share
+// of the party's health left when the monster is beaten, or -1 if it would not be, and in `out.lost`
+// the money's worth of those that would go home for a snack.
+const delveRank = (def) => (def.tags.includes('siege') ? 2 : def.range > 0 || def.tags.includes('support') ? 1 : 0);
+const delveHarm = (def) => (def.traits.healer || def.tags.includes('support') || !(def.dmg > 0) ? 0 : def.dmg / def.cd);
+const SUMS = { lost: 0 };   // delveSums' out, for the brains
+function delveSums(list, mods, monsterHp, monsterDmg, out) {
+  let harm = 0, mend = 0, total = 0;
+  for (const r of list) {
+    harm += delveHarm(r.def) * mods.unitDmg;
+    if (r.def.traits.healer) mend += r.def.traits.healer.rate;
+    total += r.hp;
+  }
+  out.lost = 0;
+  // A blow that goes right through (Hard to Believe) is a blow not taken.
+  const blow = monsterDmg * (1 - (mods.believe || 0));
+  let hp = monsterHp;
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i];
+    if (!(harm > 0) || !(total > 0)) return -1;
+    const net = blow - mend;
+    const t = net > 0 ? r.hp / net : Infinity;
+    if (harm * t >= hp) {
+      // Beaten while this one is at the front.
+      let left = Math.max(0, r.hp - (net > 0 ? net * (hp / harm) : 0));
+      for (let j = i + 1; j < list.length; j++) left += list[j].hp;
+      return left / total;
+    }
+    hp -= harm * t;
+    harm -= delveHarm(r.def) * mods.unitDmg;
+    if (r.def.traits.healer) mend -= r.def.traits.healer.rate;
+    out.lost += r.def.cost || 0;
+  }
+  return -1;
+}
 
 // How far from (x, y) the way (ux, uy) runs before it leaves a W by H map (Call Mom's flight is cut
 // short there: see specials.js).
@@ -368,6 +462,8 @@ export function createBots(game, opts = {}) {
   const isLevel = (d) => typeof d === 'string' && Object.hasOwn(DIFFICULTY, d);
   const override = isLevel(opts.difficulty) ? opts.difficulty : null;
   const zoneWay = new Map();   // `${slot}:${zone}` -> road distance from that gate to the zone
+  const doorWay = new Map();   // `${slot}:${door}` -> { length, along, gather }: the road from that gate to a
+                               // dungeon's door, points along it to look for trouble on, and where to gather
 
   function adopt(playerId, o = {}) {
     const p = game.players[playerId];
@@ -385,7 +481,7 @@ export function createBots(game, opts = {}) {
       plan: 'getting its boots on',
       notes: [],                               // [{ t, round, text }]: what it decided, for logs
       t: 0.2 + rng() * k.think,                // seconds until it thinks again (staggered)
-      tasks: ['guard', 'fill', 'fill'],        // what each party is doing
+      tasks: ['guard', 'fill', 'fill'],        // what each party is doing (see the top of this file)
       orders: [null, null, null],              // the last order each party got: { x, y, t }
       dutyAt: [0, 0, 0],                       // when each party was last called home to defend
       fill: Y,                                 // the attack party being filled
@@ -395,6 +491,11 @@ export function createBots(game, opts = {}) {
       homeThreats: 0,                          // the times real trouble came to its home zone (for walls)
       zone: -1, zoneRetry: 0, zoneSafe: null,
       walls: new Map(),                        // zone index -> { n: walls put up round it, down: when it saw the last gone }
+      delves: [null, null, null],              // a party sent into a dungeon: { door (its index), at (when sent), eta
+                                               // (when it should get there), stage ('gather', short of the door, or
+                                               // 'door'), went (some went in), pounce (sent to wait for an enemy
+                                               // inside), waited (when it got there, or -1) }, or null
+      delveRetry: 0,                           // no new trip into a dungeon before this time
       seen: { total: 0, ranged: 0, mounted: 0, siege: 0, melee: 0, pikes: 0 },
       waves: 0, lastWave: -99, readySince: -1, superSince: -1,
       refused: {},
@@ -458,6 +559,41 @@ export function createBots(game, opts = {}) {
     return d;
   }
 
+  // The road from a seat's gate to a dungeon's door: its length, a point every DOOR_LOOK along it
+  // (the door itself last), where trouble on the way would be, and the point DOOR_GATHER short of the
+  // door where a party gathers.
+  function doorRoad(slot, d) {
+    const key = `${slot}:${d.index}`;
+    let w = doorWay.get(key);
+    if (w === undefined) {
+      const gate = game.nav.nodes.get(game.map.slots[slot].node);
+      const way = game.nav.path(gate, d);
+      const along = [];
+      let run = 0;
+      for (let i = 1; i < way.points.length; i++) {
+        const a = way.points[i - 1], c = way.points[i];
+        run += Math.hypot(c.x - a.x, c.y - a.y);
+        if (run >= DOOR_LOOK) { along.push({ x: c.x, y: c.y }); run = 0; }
+      }
+      along.push({ x: d.x, y: d.y });
+      // DOOR_GATHER back along the road from the door, where a party gathers to go in together.
+      let gather = way.points[0], back = 0;
+      for (let i = way.points.length - 1; i > 0; i--) {
+        const a = way.points[i], c = way.points[i - 1];
+        const seg = Math.hypot(c.x - a.x, c.y - a.y);
+        if (back + seg >= DOOR_GATHER) {
+          const t = (DOOR_GATHER - back) / (seg || 1);
+          gather = { x: a.x + (c.x - a.x) * t, y: a.y + (c.y - a.y) * t };
+          break;
+        }
+        back += seg;
+      }
+      w = { length: way.length, along, gather: { x: gather.x, y: gather.y } };
+      doorWay.set(key, w);
+    }
+    return w;
+  }
+
   // ----------------------------------------------------------------------------------------------
   // 1. Looking round
   // ----------------------------------------------------------------------------------------------
@@ -471,6 +607,7 @@ export function createBots(game, opts = {}) {
       parties: [0, 1, 2].map(() => ({ units: [], value: 0, x: 0, y: 0, near: 0, nearValue: 0, engaged: 0, sieging: 0 })),
       buildings: [], foeBuildings: [], engaged: [], foes: [],
       threat: { value: 0, n: 0, x: 0, y: 0, siege: 0, asset: null, keep: false, far: false },
+      gateKnocked: false,     // a gate of its home's wall knocked on (defend says, for a brain with gateHome)
       comp: { total: 0, ranged: 0, mounted: 0, siege: 0, melee: 0, pikes: 0 },
       front: { x: 0, y: -1 },
       spots: null,
@@ -626,6 +763,7 @@ export function createBots(game, opts = {}) {
     zones(b, S);
     spend(b, S);
     army(b, S);
+    dungeons(b, S);
     barracks(b, S);
     action(b, S);
     superAbility(b, S);
@@ -688,18 +826,24 @@ export function createBots(game, opts = {}) {
       if (Math.hypot(bd.x - T.x, bd.y - T.y) < (bd.kind === 'keep' ? 300 : 260)) mine += bd.kind === 'keep' ? 160 : 90;
     }
     const keepHurt = S.keep ? 1 - S.keep.hp / S.keep.maxHp : 0;
-    const small = !T.keep && T.value < 45 && T.asset.hp > T.asset.maxHp * 0.6;
+    // A gate of its home's wall knocked down to gateHome of its health is as bad as siege at the
+    // keep, for a brain with gateHome: when a gate falls, the whole wall comes down with it.
+    const gate = b.k.gateHome > 0 && T.asset.kind === 'wall' && T.asset.zone !== null && game.zones[T.asset.zone].home === S.p.id
+      && T.asset.hp < T.asset.maxHp * b.k.gateHome;
+    S.gateKnocked = gate;
+    const sieged = (T.keep && T.siege > 0) || gate;
+    const small = !T.keep && !gate && T.value < 45 && T.asset.hp > T.asset.maxHp * 0.6;
     // Parties on duty go back to their own work once the keep, the towers, and everyone else can
     // manage without them, even if a few visitors are still about.
-    // Duty also runs out after a while, unless it is the keep itself that is in trouble: a brain
-    // that only ever defends never wins, and the game never ends.
+    // Duty also runs out after a while, unless it is the keep itself (or its gate) that is in
+    // trouble: a brain that only ever defends never wins, and the game never ends.
     const release = small || T.value * b.k.margin <= mine - onDuty;
     for (let i = 0; i < 3; i++) {
       if (b.tasks[i] !== 'defend') continue;
-      if (release || (now - b.dutyAt[i] > 45 && !(T.keep && T.siege > 0))) b.tasks[i] = i === B ? 'guard' : 'fill';
+      if (release || (now - b.dutyAt[i] > 45 && !sieged)) b.tasks[i] = i === B ? 'guard' : 'fill';
     }
     let need = T.value * b.k.margin - mine;
-    if (T.keep && T.siege > 0) need = Math.max(need, T.value * 0.6);
+    if (sieged) need = Math.max(need, T.value * 0.6);
     // One lost wanderer poking a mine is not worth calling anybody home for.
     if (small) need = 0;
     if (need <= 0) { b.why = 'watching the keep shoot at visitors'; return; }
@@ -716,13 +860,14 @@ export function createBots(game, opts = {}) {
       const sp = S.parties[i];
       const reserve = reserveValue(S.p, party);
       let value;
-      if (party.state === 'marching') {
-        // A party out on a march only turns back when the keep is in real danger, and it is not far.
-        if (!(b.k.recall && T.keep && keepHurt > 0.35 && sp.units.length && dist(sp, S.home) < 1800)) continue;
+      if (party.state === 'marching' || b.tasks[i] === 'delve') {
+        // A party out on a march, or off to a dungeon, only turns back when the keep is in real
+        // danger (or its gate is knocked on), and it is not far. Those in a dungeon cannot hear it.
+        if (!(((b.k.recall && T.keep && keepHurt > 0.35) || gate) && sp.units.length && dist(sp, S.home) < 1800)) continue;
         value = sp.value + reserve;
       } else if (T.far && i !== B) {
         continue;   // the parties at home stay home for trouble far away; party B and new recruits go
-      } else if (i !== B && b.tasks[i] !== 'defend' && party.reserve.length + sp.near >= waveSize(b) && !(T.keep && (T.siege > 0 || keepHurt > 0.15))) {
+      } else if (i !== B && b.tasks[i] !== 'defend' && party.reserve.length + sp.near >= waveSize(b) && !(T.keep && (T.siege > 0 || keepHurt > 0.15)) && !gate) {
         skipped.push(i);
         continue;   // a full wave is about to march; it stays on task unless the keep itself is hurting
       } else if (i === B && b.tasks[B] === 'zone') {
@@ -796,7 +941,7 @@ export function createBots(game, opts = {}) {
       if (need <= 0) break;
       const party = S.p.parties[i], sp = S.parties[i];
       let value;
-      if (b.tasks[i] === 'zone' || b.tasks[i] === 'defend') continue;
+      if (b.tasks[i] === 'zone' || b.tasks[i] === 'defend' || b.tasks[i] === 'delve') continue;
       if (party.state === 'marching') {
         // A wave on the road turns round only if it is near.
         if (!sp.units.length || dist(sp, k) > b.k.helpReach) continue;
@@ -959,10 +1104,30 @@ export function createBots(game, opts = {}) {
       if (party.reserve.length >= 2) giveOrder(b, S, B, z, 200);
       return;
     }
-    if (b.tasks[B] !== 'guard' || b.busy || S.time < b.k.zoneFrom || S.time < b.zoneRetry) return;
+    if (b.tasks[B] !== 'guard' || b.busy) return;
     const size = sp.units.length + party.reserve.length;
-    if (size < Math.max(2, b.k.hold)) return;
     const strength = sp.value + reserveValue(p, party);
+    // A zone of its own with enemies come to take it: party B goes to keep it, if it is a match for
+    // them (holdZones). The camp on the castle map lost a flank field to the castle's party B in
+    // the first three minutes of every game watched, and never went to keep it.
+    if (b.k.holdZones && size >= 2) {
+      let keep = null, keepD = 0;
+      for (const z of game.zones) {
+        if (z.owner !== p.id || z.home !== null || walledAgainst(S, z)) continue;
+        let danger = 0;
+        for (const u of S.foes) if (Math.hypot(u.x - z.x, u.y - z.y) < z.r + 60) danger += worth(u);
+        if (danger > 0 && danger * b.k.holdZones <= strength && danger > keepD) { keepD = danger; keep = z; }
+      }
+      if (keep && giveOrder(b, S, B, keep, 100)) {
+        b.tasks[B] = 'zone';
+        b.zone = keep.index;
+        note(b, `party B goes to keep ${keep.name}`);
+        b.why = `party B keeping ${keep.name}`;
+        return;
+      }
+    }
+    if (S.time < b.k.zoneFrom || S.time < b.zoneRetry) return;
+    if (size < Math.max(2, b.k.hold)) return;
     let best = null, bestS = Infinity;
     for (const z of game.zones) {
       if (z.home !== null) continue;
@@ -1083,7 +1248,9 @@ export function createBots(game, opts = {}) {
     }
     // Then the party being filled for the next wave, then the one after it.
     const target = waveSize(b);
+    // (Not one off to a dungeon: a recruit would only wait at home for it.)
     for (const i of [b.fill, b.fill === Y ? X : Y]) {
+      if (b.tasks[i] === 'delve') continue;
       const fp = p.parties[i];
       const have = fp.reserve.length + S.parties[i].near;
       if (have < target && fp.reserve.length < RULES.reserveMax) {
@@ -1107,7 +1274,7 @@ export function createBots(game, opts = {}) {
       // Or a bigger next wave, for a brain that thinks that far ahead.
       if (b.k.skill < 0.5) return;
       for (const i of [b.fill, b.fill === Y ? X : Y, B]) {
-        if (p.parties[i].reserve.length >= RULES.reserveMax) continue;
+        if (p.parties[i].reserve.length >= RULES.reserveMax || b.tasks[i] === 'delve') continue;
         const w = unitWant(b, S, i, i === B ? 'hold' : 'attack');
         if (w && w.cost <= p.gold) yield w;
       }
@@ -1147,14 +1314,17 @@ export function createBots(game, opts = {}) {
   }
 
   // A wall round home once trouble has come there often enough (wallAfter) and the towers it wants
-  // at home are up (or there is no spot left for them), or from wallRound on anyway. Then, for a
-  // brain with wallZones, a wall round a quiet zone it holds and has built in, with money to spare.
+  // at home are up (or there is no spot left for them), or from wallRound on anyway. A home that
+  // started walled (the castle's) is walled again as soon as it can be, for a brain with wallStart:
+  // it was built to be. Then, for a brain with wallZones, a wall round a quiet zone it holds and has
+  // built in, with money to spare.
   function* wallWants(b, S, homeTowers) {
     const p = S.p, k = b.k;
     if (b.busy || p.exiled) return;
     const home = game.zones.findIndex((z) => z.home === p.id);
-    const due = (k.wallAfter > 0 && b.homeThreats >= k.wallAfter) || game.round >= k.wallRound;
-    if (home >= 0 && due && (!k.wallTowers || homeTowersOwned(S) >= homeTowers || bestSpot(b, S, 'tower', home) < 0)) {
+    const castle = k.wallStart && home >= 0 && !!game.map.zones[home].startWall;   // (map data, zone for zone)
+    const due = (k.wallAfter > 0 && b.homeThreats >= k.wallAfter) || game.round >= k.wallRound || castle;
+    if (home >= 0 && due && (castle || !k.wallTowers || homeTowersOwned(S) >= homeTowers || bestSpot(b, S, 'tower', home) < 0)) {
       const w = wallWant(b, S, home, true);
       if (w) yield w;
     }
@@ -1419,15 +1589,24 @@ export function createBots(game, opts = {}) {
       // A full wave that is not needed at home goes on its way, unless the keep itself is in danger.
       const T = S.threat;
       const keepHurt = S.keep ? 1 - S.keep.hp / S.keep.maxHp : 0;
-      if (!b.k.busyMarch || (T.keep && (T.siege > 0 || keepHurt > 0.15))) return;
+      if (!b.k.busyMarch || (T.keep && (T.siege > 0 || keepHurt > 0.15)) || S.gateKnocked) return;
     }
     if (S.time < b.k.firstWave && !greedy(b, S)) { if (!b.why && !b.saving) b.why = 'getting ready'; return; }
-    // A party that came home to defend stays until it is let go. The other one may fill and go instead.
-    const onDuty = (j) => b.tasks[j] === 'defend' || b.tasks[j] === 'help';
+    // A party that came home to defend stays until it is let go, and one off to a dungeon until it is
+    // out again. The other one may fill and go instead.
+    const onDuty = (j) => b.tasks[j] === 'defend' || b.tasks[j] === 'help' || b.tasks[j] === 'delve';
     if (onDuty(b.fill) && !onDuty(b.fill === Y ? X : Y)) b.fill = b.fill === Y ? X : Y;
     if (onDuty(b.fill)) return;
     const since = S.time - b.lastWave;
     if (since < b.k.waveGap) return;
+    // An enemy on the far side of home from the one it is going after has a wave on its way here:
+    // the wave stays home to meet it, rather than walk off to one neighbor while the other walks in
+    // (the piggy's middle seat). An enemy on the same side as its target is met on the way.
+    const coming = b.k.wary > 0 ? comingAt(S, b.target) : null;
+    if (coming && coming.value >= b.k.wary * Math.max(60, S.parties[b.fill].value + reserveValue(p, p.parties[b.fill]))) {
+      b.why = `keeping its wave home: ${game.players[coming.id].name} is on the way`;
+      return;
+    }
 
     const target = waveSize(b);
     let i = b.fill, other = i === Y ? X : Y;
@@ -1479,6 +1658,37 @@ export function createBots(game, opts = {}) {
     if (!route) return;
     if (!marchParty(b, S, i, route)) return;
     waveSent(b, S, [i], route, have);
+  }
+
+  // The money's worth of enemy units marching on this brain's keep.
+  function incoming(S) {
+    if (!S.keep) return 0;
+    let v = 0;
+    for (const u of S.foes) if (u.goal === S.keep && u.job === 'march') v += worth(u);
+    return v;
+  }
+
+  // The biggest wave on its way to this brain's keep from an enemy whose keep is on the far side of
+  // home from the keep of `target` (more than a right angle round): { id, value (the money's worth
+  // of it) }, or null.
+  function comingAt(S, target) {
+    if (!S.keep || target === null) return null;
+    const tk = game.buildingById(game.players[target].keep);
+    if (!tk) return null;
+    let byId = null;
+    for (const u of S.foes) {
+      if (u.goal !== S.keep || u.job !== 'march' || u.owner === target) continue;
+      if (!byId) byId = new Map();
+      byId.set(u.owner, (byId.get(u.owner) || 0) + worth(u));
+    }
+    if (!byId) return null;
+    let best = null;
+    for (const [id, value] of byId) {
+      const k = game.players[id].keep !== null ? game.buildingById(game.players[id].keep) : null;
+      if (!k || (k.x - S.home.x) * (tk.x - S.home.x) + (k.y - S.home.y) * (tk.y - S.home.y) >= 0) continue;
+      if (!best || value > best.value) best = { id, value };
+    }
+    return best;
   }
 
   // An enemy digging mines with nobody to guard them is worth a visit before the usual time: a
@@ -1535,7 +1745,7 @@ export function createBots(game, opts = {}) {
     // The other attack party fills next.
     const last = sent.includes(Y) && sent.includes(X) ? b.fill : sent[0];
     b.fill = last === Y ? X : Y;
-    for (const j of [Y, X]) if (!sent.includes(j) && b.tasks[j] !== 'defend' && b.tasks[j] !== 'help') b.tasks[j] = 'fill';
+    for (const j of [Y, X]) if (!sent.includes(j) && b.tasks[j] !== 'defend' && b.tasks[j] !== 'help' && b.tasks[j] !== 'delve') b.tasks[j] = 'fill';
   }
 
   function chooseRoute(b, S) {
@@ -1579,6 +1789,242 @@ export function createBots(game, opts = {}) {
     let n = 0;
     for (const w of game.walls) if (w.team !== S.team && nearRoute(r, w, w.r)) n++;
     return n;
+  }
+
+  // ----------------------------------------------------------------------------------------------
+  // 6b. Dungeons
+  // ----------------------------------------------------------------------------------------------
+
+  // A full wave the march has left at home (it is too early yet, the last wave went lately, or it
+  // waits for the other party for a big push) goes into a dungeon for its loot rather than stand
+  // about: when the door is open (or, for a brain that times it, about to open), the way there and
+  // the door are quiet, home is not in trouble, and by the rules' own sums it beats the monster with
+  // units to spare and loses less than the treasure is worth. A brain that pounces also sends one to
+  // wait at a door an enemy is busy in, for whoever comes out. One party at a time. A careful brain
+  // gathers its party a little short of the door first, so they all go in together: one by one, as
+  // they got there, they were beaten one by one, and the slow siege went in last and alone. When it
+  // comes out it goes on (sendOn).
+  function dungeons(b, S) {
+    if (!game.dungeons.length) return;
+    for (const i of [Y, X]) {
+      if (b.tasks[i] !== 'delve') b.delves[i] = null;
+      else delving(b, S, i);
+    }
+    const k = b.k;
+    if (!(k.delve > 0) || b.busy || S.threat.value > 0 || S.time < b.delveRetry || S.p.exiled) return;
+    if (b.tasks[Y] === 'delve' || b.tasks[X] === 'delve') return;
+    // Nor with an enemy wave on its way here: a wave down a dungeon cannot come home to meet it. (On
+    // the castle map, hard castles that went in anyway won two games in five, not three in five.)
+    if (incoming(S) > COMING_MOST) return;
+    // The party: an attack party all at home, with a full wave (or near enough, for a brain that
+    // counts loosely).
+    const target = waveSize(b);
+    let i = -1;
+    for (const j of [b.fill, b.fill === Y ? X : Y]) {
+      if (b.tasks[j] !== 'fill') continue;
+      const sp = S.parties[j], party = S.p.parties[j];
+      if (sp.units.length > sp.near || party.muster > 0) continue;
+      if (party.reserve.length + sp.near >= Math.max(3, Math.ceil(target * k.delveFull))) { i = j; break; }
+    }
+    if (i < 0) return;
+    if (k.delve < 1 && b.rng() > k.delve) return;   // did not think of it this time
+    const D = RULES.dungeon, p = S.p;
+    const party = partyOf(S, i);
+    if (!party.list.length) return;
+    let best = null, bestS = Infinity;
+    for (const d of game.dungeons) {
+      const road = doorRoad(S.home.slot, d);
+      const walk = road.length / party.speed;
+      let level = d.level, hp, pounce = false;
+      // Somebody else's party is on its way in already: it would only get there second.
+      if (d.state !== 'busy' && sentBy(S, d)) continue;
+      if (d.state === 'open') hp = Math.min(d.maxHp, d.hp + d.maxHp * D.heal * walk);
+      else if (d.state === 'shut') {
+        // Timed: it sets off so as to get there about as the door opens, one level tougher.
+        if (!k.delveTime || d.shutLeft > walk + 5) continue;
+        level = Math.min(D.maxLevel, d.level + 1);
+        hp = D.hp + D.hpStep * (level - 1);
+      } else {
+        // Busy: never its own (one trip at a time), and somebody else's only to pounce, with more
+        // than they took in. Whoever is in there may wear the monster down; it counts on nothing.
+        if (!k.pounce || d.owner === null || game.players[d.owner].team === S.team) continue;
+        if (insideWorth(d) * POUNCE_MORE > party.value) continue;
+        pounce = true;
+        hp = d.maxHp;
+      }
+      if (dangerOnWay(S, road) > party.value * DOOR_DANGER || towerAt(S, d)) continue;
+      // An easy brain's sums are rough: the monster looks tougher or softer than it is.
+      const guess = k.delveGuess > 0 ? 1 + k.delveGuess * (2 * b.rng() - 1) : 1;
+      const left = delveSums(party.list, p.mods, hp * guess, D.dmg + D.dmgStep * (level - 1), SUMS);
+      if (left < k.delveSpare || SUMS.lost > D.gold + D.goldStep * (level - 1)) continue;
+      if (road.length < bestS) { bestS = road.length; best = { d, road, walk, level, pounce, left }; }
+    }
+    if (!best) return;
+    const gather = k.delveGather ? best.road.gather : null;
+    if (!giveOrder(b, S, i, gather || best.d, 60)) return;
+    b.tasks[i] = 'delve';
+    b.delves[i] = { door: best.d.index, at: S.time, eta: S.time + best.walk, stage: gather ? 'gather' : 'door', went: false, pounce: best.pounce, waited: -1 };
+    if (b.fill === i) b.fill = i === Y ? X : Y;
+    const name = PARTIES[i].name;
+    note(b, best.pounce ? `party ${name} goes to wait at ${best.d.name} for whoever comes out`
+      : `party ${name} goes into ${best.d.name} (level ${best.level}) with ${party.list.length}, to come out with ${Math.round(best.left * 100)}% of its health`);
+    b.why = `party ${name} off to ${best.d.name}`;
+  }
+
+  // A party sent into a dungeon, each think: on the way, gathering by the door, at the door, in
+  // there, or out again.
+  function delving(b, S, i) {
+    const v = b.delves[i];
+    const d = v ? game.dungeons[v.door] : null;
+    if (!d) { b.tasks[i] = 'fill'; b.delves[i] = null; return; }
+    const p = S.p, party = p.parties[i], sp = S.parties[i], name = PARTIES[i].name;
+    if (party.inside > 0) {
+      v.went = true;
+      if (!b.why) b.why = `party ${name} in ${d.name}`;
+      return;
+    }
+    // Everyone has gone home for snacks, in there or on the way (the land can do that too).
+    if (!sp.units.length && !party.reserve.length) {
+      note(b, `party ${name} went home from ${d.name} for snacks`);
+      b.tasks[i] = 'fill';
+      b.delves[i] = null;
+      b.delveRetry = S.time + 30;
+      return;
+    }
+    // Out again with the loot: the rules took its order off the door.
+    if (v.stage === 'door' && (!party.order || party.order.dungeon !== d.index)) {
+      if (v.went) note(b, `party ${name} comes out of ${d.name} with ${sp.units.length}`);
+      sendOn(b, S, i);
+      return;
+    }
+    // Those in there went home, and the rest are still outside: they try again only if the sums
+    // still say so (below).
+    v.went = false;
+    const gather = v.stage === 'gather' ? doorRoad(S.home.slot, d).gather : null;
+    const at = gather || d;
+    const there = sp.units.length > 0 && Math.hypot(sp.x - at.x, sp.y - at.y) < (gather ? GATHER_NEAR : DOOR_NEAR);
+    if (there && v.waited < 0) v.waited = S.time;
+    const waited = v.waited < 0 ? 0 : S.time - v.waited;
+    let doorFoes = 0;
+    for (const u of S.foes) if (Math.abs(u.x - d.x) < DOOR_NEAR && Math.abs(u.y - d.y) < DOOR_NEAR && Math.hypot(u.x - d.x, u.y - d.y) < DOOR_NEAR) doorFoes += worth(u);
+    let why = null;
+    if (doorFoes > (sp.value + reserveValue(p, party)) * 1.5) why = 'too many of them at the door';
+    else if (doorFoes > 0 && sp.engaged > 0) { /* a fight at the door: it sees that through first */ }
+    else if (S.time - v.at > DELVE_MOST) why = 'it took too long';
+    else if (d.state === 'shut') { if (d.shutLeft > Math.max(0, v.eta - S.time) + b.k.delveWait) why = 'it is shut'; }
+    else if (d.state === 'busy' && d.owner !== p.id) { if (!v.pounce && waited > b.k.delveWait) why = 'somebody else got in first'; }
+    else if (d.state === 'open') {
+      // Hurt on the way, or fewer now: the sums again, with what it has.
+      const mine = partyOf(S, i);
+      const D = RULES.dungeon;
+      if (delveSums(mine.list, p.mods, d.hp, D.dmg + D.dmgStep * (d.level - 1), SUMS) < b.k.delveSpare * 0.5) why = 'too few left for it';
+    }
+    if (why) {
+      note(b, `party ${name} gives up on ${d.name}: ${why}`);
+      b.delveRetry = S.time + 30;
+      sendOn(b, S, i);
+      return;
+    }
+    if (gather) {
+      // Everyone here (or the slowest has had long enough), and nobody about to jump them as they go
+      // in (those still outside would be on their own): in they go.
+      let here = 0, about = 0;
+      for (const u of sp.units) if (Math.hypot(u.x - gather.x, u.y - gather.y) < GATHER_NEAR) here++;
+      for (const u of S.foes) if (Math.abs(u.x - d.x) < DOOR_WARY && Math.abs(u.y - d.y) < DOOR_WARY && Math.hypot(u.x - d.x, u.y - d.y) < DOOR_WARY) about += worth(u);
+      const all = here === sp.units.length && !party.reserve.length && party.muster <= 0;
+      if ((all || waited > GATHER_WAIT) && !sp.engaged && about <= sp.value * WARY_SHARE && giveOrder(b, S, i, d, 60)) {
+        v.stage = 'door';
+        v.waited = -1;
+      } else if (about > sp.value * WARY_SHARE && waited > WARY_WAIT) {
+        note(b, `party ${name} gives up on ${d.name}: too many of them about`);
+        b.delveRetry = S.time + 30;
+        sendOn(b, S, i);
+        return;
+      }
+    }
+    if (!b.why) b.why = there ? `party ${name} at the door of ${d.name}` : `party ${name} off to ${d.name}`;
+  }
+
+  // A party back out of a dungeon, or giving up on one, goes on: down a road, if it is still a wave
+  // worth sending and the time for one has come (not while it gathers a big wave: then it is wanted
+  // at home with the rest), or home to fill up again.
+  function sendOn(b, S, i) {
+    const p = S.p, party = p.parties[i], sp = S.parties[i];
+    b.delves[i] = null;
+    b.tasks[i] = 'fill';
+    const have = sp.units.length + party.reserve.length;
+    if (!have) return;
+    const pushing = b.k.push && game.round >= b.k.pushRound;
+    if (!b.busy && b.target !== null && !pushing && have >= Math.ceil(waveSize(b) * 0.6)
+        && (S.time >= b.k.firstWave || greedy(b, S))) {
+      const route = chooseRoute(b, S);
+      if (route && marchParty(b, S, i, route)) { waveSent(b, S, [i], route, have); return; }
+    }
+    const gate = gateOf(S.home);
+    giveOrder(b, S, i, { x: gate.x + S.front.x * 60, y: gate.y + S.front.y * 60 }, 150);
+  }
+
+  // A party as the dungeon sums want it: { list (front first), value (money), speed (its slowest) }.
+  function partyOf(S, i) {
+    const p = S.p, f = FACTIONS[p.faction];
+    const list = [];
+    let value = 0, speed = Infinity;
+    for (const u of S.parties[i].units) {
+      list.push({ def: u.def, hp: u.hp });
+      value += worth(u);
+      speed = Math.min(speed, u.def.speed);
+    }
+    for (const key of p.parties[i].reserve) {
+      const def = f.units[key];
+      list.push({ def, hp: def.hp * p.mods.unitHp });
+      value += def.cost;
+      speed = Math.min(speed, def.speed);
+    }
+    list.sort((a, c) => delveRank(a.def) - delveRank(c.def));
+    return { list, value, speed: Math.max(1, (speed === Infinity ? 60 : speed) * p.mods.unitSpeed) };
+  }
+
+  // True when an enemy party is sent into dungeon d, or to gather by its door, with anyone out on
+  // the map (a brain reads the state freely).
+  function sentBy(S, d) {
+    for (const q of game.players) {
+      if (!q.alive || q.team === S.team) continue;
+      for (const party of q.parties) {
+        const o = party.order;
+        if (o && party.count > party.inside && (o.dungeon === d.index || Math.hypot(o.x - d.x, o.y - d.y) < DOOR_GATHER + 60)) return true;
+      }
+    }
+    return false;
+  }
+
+  // What those inside a dungeon are worth, as money (a brain reads the state freely).
+  function insideWorth(d) {
+    const units = FACTIONS[game.players[d.owner].faction].units;
+    let v = 0;
+    for (const r of d.inside) v += (units[r.key].cost || 20) * (r.maxHp > 0 ? r.hp / r.maxHp : 1);
+    return v;
+  }
+
+  // The worth of enemies on the road to a door, or at it.
+  function dangerOnWay(S, road) {
+    let v = 0;
+    for (const u of S.foes) {
+      for (const a of road.along) {
+        const dx = u.x - a.x, dy = u.y - a.y;
+        if (dx * dx + dy * dy < DOOR_NEAR * DOOR_NEAR) { v += worth(u); break; }
+      }
+    }
+    return v;
+  }
+
+  // True when an enemy tower (or keep, or special that shoots) reaches a dungeon's door.
+  function towerAt(S, d) {
+    for (const bd of S.foeBuildings) {
+      if (!bd.def.shoots || bd.built < 1) continue;
+      const reach = (bd.kind === 'keep' ? RULES.keep.range : bd.def.shoots.range || 0) + DOOR_TOWER;
+      if (Math.hypot(bd.x - d.x, bd.y - d.y) - bd.radius < reach) return true;
+    }
+    return false;
   }
 
   // ----------------------------------------------------------------------------------------------

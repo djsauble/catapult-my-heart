@@ -19,27 +19,44 @@
 //
 // What drawWorld draws, in order, clipped to view.rect:
 //   the ground and its glow; zone rings, capture arcs, and the footing of each wall; scorch marks,
-//   cracks, and molehills; build spots (a For Sale sign, or a glow and a ghost when a building card
-//   is armed); with the Wall card in hand, the rings this player could wall and where their gates
-//   would go; route lines, and the roads this player's parties are marching; the strip Mom scorched
-//   and the fire behind her, and her shadow; areas (vines for Overgrowth, a Nutria Swarm's holes,
-//   and the ground under a Rainbow among them); ground shadows and owner rings, a Nutria Hutch's
-//   burrows, and the hearts round a Capybara; props, buildings, units, and the pieces of every wall,
-//   sorted by y (units standing behind a building or a wall piece are drawn again over it,
-//   see-through; a frog is drawn in a unit's place; a building in vines has vines on); projectiles;
-//   puffs and sparks; the bolts and sparkles of supers; then what is in the air over everything: the
-//   arc of a Rainbow and the sparkles on those it mends, and Mom. Then, in screen pixels so they
-//   stay readable at any zoom: a moonlit or lightning wash (and Full Moon's night, with the moon in
-//   the window's top corner), zone names, party pennants, health bars (a building going up gets a
-//   progress bar), status marks (and a lunch box over every unit of a player whose Packed Lunch is
-//   out, a glint on every unit of one whose Full Moon is up, a net over a unit a Wrangler caught,
-//   mud on the feet of one slowed by a Mud Wallow, a "?" over a Sphinx asking its riddle and over
-//   whoever stopped to think, and a frightened unit's sweat and its dust), order flags, floating
-//   words and speech bubbles, a sign on the edge for each party out of sight, alerts, the gates'
-//   health bars again (on top: they are the only sign of how hurt a wall is), the action's and the
-//   super's rings at this player's cursor while each is ready (only the one in hand, with one in
-//   hand; Call Mom shows her way instead), and other humans' cursors. Signs that must be seen keep
-//   clear of the HUD (see safeArea).
+//   cracks, molehills, and splats of snow; build spots (a For Sale sign, or a glow and a ghost when a
+//   building card is armed); with the Wall card in hand, the rings this player could wall and where
+//   their gates would go; route lines, and the roads this player's parties are marching; the strip
+//   Mom scorched and the fire behind her, and her shadow; areas (vines for Overgrowth, a Nutria
+//   Swarm's holes, the ground under a Rainbow, and the land's: where a fireball or a snowball will
+//   land, the geese's circle, a sandstorm's shadow, and pigs snorting in their dust, with the way
+//   they will run, and the dust behind them once they do); ground shadows and owner rings, a Nutria
+//   Hutch's burrows, and the hearts round a Capybara; props, buildings, units, dungeon doors, geese
+//   and pigs, and the pieces of every wall, sorted by y (units standing behind a building, a door,
+//   or a wall piece are drawn again over it, see-through; a frog is drawn in a unit's place; a
+//   building in vines has vines on); projectiles, and the volcano's fireballs and the snowman's
+//   snowballs in their arcs; puffs and sparks; a sandstorm, over everybody in it; the bolts and
+//   sparkles of supers; then what is in the air over everything: the arc of a Rainbow and the
+//   sparkles on those it mends, and Mom. Then, in screen pixels so they stay readable at any zoom: a
+//   moonlit or lightning wash (and Full Moon's night, with the moon in the window's top corner), fog,
+//   zone names, party pennants, health bars (a building going up gets a progress bar, and a unit in
+//   dungeon armor a little shield), each door's monster bar or restock clock and its sign, status
+//   marks (and a lunch box over every unit of a player whose Packed Lunch is out, a glint on every
+//   unit of one whose Full Moon is up, a net over a unit a Wrangler caught, ice round one a snowball
+//   froze, a glint across one in dungeon armor, mud on the feet of one slowed by a Mud Wallow, a "?"
+//   over a Sphinx asking its riddle and over whoever stopped to think, and a frightened unit's sweat
+//   and its dust), order flags, floating words and speech bubbles, a sign on the edge for each party
+//   out of sight (a party all down a dungeon is at its door), alerts, the gates' health bars again
+//   (on top: they are the only sign of how hurt a wall is), the action's and the super's rings at
+//   this player's cursor while each is ready (only the one in hand, with one in hand; Call Mom shows
+//   her way instead), and other humans' cursors. Signs that must be seen keep clear of the HUD (see
+//   safeArea).
+//
+// DUNGEONS (game.dungeons). Each door is a mound with a stone doorway, sorted in with everybody, by
+// its state: open (a warm glow down the tunnel, a pair of eyes, a welcome mat), busy (shut and
+// rattling, a BUSY tag, the flag of whoever is in there, and the monster's health over it), or shut
+// (boarded up, BACK SOON, a bar filling as it restocks, and z's). With this player's cursor near
+// enough that an order there goes in, a lime ring says so. fx.js does the poofs, the loot, and
+// what flies out of the keyhole.
+//
+// THE LAND (map.effect). Its areas are drawn as above; its geese and pigs are kept a moment after
+// their area ends (to fly off, and to run off the end of the road). Fog (game.fog) is a veil over
+// each window, the minimap, and the overview, coming and going over a second.
 //
 // A Wolf in Sheep's Clothing that nobody has noticed yet (u.hidden) is drawn by its art, a sheep,
 // in every window. Only in its own side's windows does it have its owner's ring and a little mark
@@ -64,14 +81,14 @@ import {
   drawUnit, drawBuilding, animPhase, unitTop, buildingTop, unitBox, buildingBox, warmUp, drawWallPiece, wallPieceBox, drawFrog,
 } from './sprites.js';
 import { createTerrain, THEMES } from './terrain.js';
-import { createFx, sprite, blit, PICS, goblinPicture, BREACH_WAVE } from './fx.js';
-import { createMinimap } from './minimap.js';
+import { createFx, sprite, blit, PICS, goblinPicture, BREACH_WAVE, DOOR, DUST, throwPoint } from './fx.js';
+import { createMinimap, fogLevel, FOG } from './minimap.js';
 import { fullMoon } from './art/werewolves.js';
 import { momDragon } from './art/mythical.js';
 import { PLAYER_COLORS, PARTIES, RULES, FACTIONS } from '../sim/config.js';
 import {
   OUTLINE, TAU, artFrame, paint, star, rrect, ellipse, circle, limb, line, flag, shade, alpha, glow,
-  rpoly, soft, sparkle, blobPath, clamp, hash, easeIn, easeOut,
+  rpoly, soft, sparkle, blobPath, clamp, hash, easeIn, easeOut, beam, dot, rrectPath,
 } from './draw.js';
 
 const SERIF = 'Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif';
@@ -83,8 +100,9 @@ const now = () => (typeof performance !== 'undefined' && performance.now ? perfo
 const NEUTRAL = { main: '#a39b90', dark: '#6f685f', light: '#d8d2c8' };
 const colorAt = (i) => (Number.isInteger(i) && i >= 0 ? PLAYER_COLORS[i % PLAYER_COLORS.length] : NEUTRAL);
 // How strongly a zone is shaded in its owner's color, by theme. Pale snow takes a color easily;
-// dark volcano rock needs more of it to show.
-const ZONE_FILL = { meadow: 0.17, desert: 0.17, snow: 0.16, volcano: 0.24 };
+// dark volcano rock needs more of it to show, and so, a little, do the grey-green moor and the
+// brown-green farm.
+const ZONE_FILL = { meadow: 0.17, desert: 0.17, snow: 0.16, volcano: 0.24, castle: 0.19, piggy: 0.19 };
 // The bar over a building that is going up: sawdust and fresh planks, not health.
 const BUILD_TINT = { main: '#e0b25a', light: '#fff1c9' };
 const LIME = '#32cd32';      // the HUD's lime, for yes
@@ -109,13 +127,30 @@ const isFrog = (u) => !!(u.status && u.status.frog > 0);
 const MOON_Y = '#f6d76b';
 const NIGHT = '#4a5aa6';
 const NIGHT_SKY = '#1d2552';
-// How deep that night is, by theme: the volcano's rock is dark already.
-const NIGHT_DEPTH = { meadow: 0.62, desert: 0.64, snow: 0.66, volcano: 0.42 };
+// How deep that night is, by theme: the volcano's rock is dark already, and the moor nearly so.
+const NIGHT_DEPTH = { meadow: 0.62, desert: 0.64, snow: 0.66, volcano: 0.42, castle: 0.56, piggy: 0.6 };
 const FADE = 1;
 const MOM_SIZE = 360, MOM_ALT = 230, MOM_FRAMES = 8;
 const TRAIL_FADE = 2.5;
 const NET_SHOW = 2;
 const RAINBOW = ['#ff6b6b', '#ffa94d', '#ffe066', '#6fd08c', '#5cb4ff', '#a98cff'];
+// Dungeons: the monster's health bar (it is purple, as far as anyone can tell from the eyes), the
+// bar of a shut door filling as it restocks, and the wood of the sign with its name. A door's mound
+// by theme: its earth, the earth in shade, and the stone round its doorway. Its cap is the theme's
+// own ground.
+const MONSTER = { main: '#8a63c9', light: '#d7c2ff' };
+const RESTOCK = { main: '#7fc3e8', light: '#e3f5ff' };
+const SIGN_WOOD = '#ecd3a0';
+const GRASSY = new Set(['meadow', 'castle', 'piggy']);
+const MOUND = {
+  meadow: ['#8a6a4a', '#6b4f36', '#b9b3aa'], desert: ['#c99a5e', '#a77a44', '#d8c39a'], snow: ['#9a8574', '#7a6656', '#a9b4c2'],
+  volcano: ['#4d3e3a', '#3a2e2a', '#8a7d78'], castle: ['#7d6a52', '#5f503e', '#a4a8a6'], piggy: ['#7a5a3e', '#5e4330', '#b9a98f'],
+};
+// The land: geese in a flock, pigs in a herd, sand in a storm, and the color of the warning rings,
+// which are nobody's.
+const GEESE = 7, PIGS = 12;
+const SAND = '#d9bd85', SAND_LIGHT = '#f1dfb8';
+const HAZARD_RING = '#efe9df';
 
 // The part of a window the HUD does not cover, in CSS px: { x0, y0, x1, y1 }. Signs that must be
 // seen (trouble, and where your parties went) are kept inside it. The HUD may say what it leaves
@@ -423,6 +458,29 @@ const MARKS = {
     g.lineWidth = 4.5; g.strokeStyle = OUTLINE; g.strokeText('?', 0, 2);
     g.fillStyle = '#fff3b0'; g.fillText('?', 0, 2);
   }),
+  // Frozen stiff by a giant snowball: a block of ice round the unit, with frost on it. Its foot is
+  // the anchor; it is drawn 44 tall and scaled to the unit, like the net.
+  ice: () => sprite('m|ice', 48, 56, 24, 50, (g) => {
+    const block = (c) => rrectPath(c, -20, -46, 40, 49, 7);
+    g.beginPath(); block(g);
+    g.fillStyle = 'rgba(196,232,255,0.42)'; g.fill();
+    g.save(); g.beginPath(); block(g); g.clip();
+    g.fillStyle = 'rgba(255,255,255,0.5)';
+    g.beginPath(); g.moveTo(-20, -30); g.lineTo(-6, -46); g.lineTo(2, -46); g.lineTo(-20, -20); g.closePath(); g.fill();
+    g.beginPath(); g.moveTo(8, 3); g.lineTo(20, -10); g.lineTo(20, -4); g.lineTo(14, 3); g.closePath(); g.fill();
+    g.restore();
+    g.beginPath(); block(g);
+    g.lineJoin = 'round';
+    g.lineWidth = 3.2; g.strokeStyle = 'rgba(43,36,32,0.6)'; g.stroke();
+    g.lineWidth = 1.8; g.strokeStyle = '#8fd0f4'; g.stroke();
+    line(g, [[-13, -40], [-13, -30]], '#ffffff', 1.6, { raw: true });
+    for (const [x, y, r] of [[12, -38, 1.6], [-10, -8, 1.3], [6, -22, 1.1]]) sparkle(g, x, y, r * 2.2, '#ffffff');
+  }),
+  // Dungeon armor: a little steel shield, worn next to the health bar.
+  shield: () => sprite('m|shield', 16, 18, 8, 9, (g) => {
+    paint(g, (c) => { c.moveTo(-5.5, -6.5); c.lineTo(5.5, -6.5); c.lineTo(5.5, -1); c.quadraticCurveTo(5, 4.5, 0, 7.5); c.quadraticCurveTo(-5, 4.5, -5.5, -1); c.closePath(); }, '#c9d3dd', { lw: 1.5, shade: '#9aa6b3', light: '#f2f6fa', sd: 1.4 });
+    line(g, [[0, -5], [0, 5.5]], '#8d99a6', 1.2);
+  }),
 };
 const MARK_ORDER = ['stun', 'fear', 'burn', 'slow', 'weak', 'haste', 'cheer', 'mend'];
 
@@ -676,6 +734,262 @@ function vineWrap(w, h) {
   });
 }
 
+// ---- dungeons ----------------------------------------------------------------------------------
+// A door, in world units, its foot (the middle of the doorstep) at the anchor, facing south (see
+// DOOR in fx.js for where its parts are). The mound is one picture for each theme; what stands in
+// its doorway is drawn over it, by the dungeon's state.
+
+const doorHole = (c, inset = 0) => {
+  const H = DOOR.half - inset, S = DOOR.spring;
+  c.moveTo(-H, 2); c.lineTo(-H, S); c.arc(0, S, H, Math.PI, 0); c.lineTo(H, 2); c.closePath();
+};
+
+// A mound of earth with a stone doorway in it, a lantern by the door, and a mailbox, because the
+// monster gets letters. Its cap is the theme's ground: grass, sand, snow, ash, moor, or farm.
+function doorMound(T) {
+  const id = T && T.id && MOUND[T.id] ? T.id : 'meadow';
+  const [earth, earthDark, stone] = MOUND[id];
+  const top = T && T.ground ? T.ground : '#86bf5d', topLight = T && T.light ? T.light : shade(top, 0.15);
+  const w = DOOR.w + 24, h = DOOR.h + 50;
+  return sprite(`door|${id}`, w, h, w / 2, DOOR.h + 20, (g) => {
+    const H = DOOR.half, S = DOOR.spring;
+    g.fillStyle = 'rgba(25,18,14,0.28)';
+    g.beginPath(); g.ellipse(4, 6, 98, 15, 0, 0, TAU); g.fill();
+    const hill = (c) => {
+      c.moveTo(-94, 6); c.bezierCurveTo(-93, -42, -58, -98, 0, -100); c.bezierCurveTo(58, -98, 93, -42, 94, 6);
+      c.quadraticCurveTo(0, 15, -94, 6); c.closePath();
+    };
+    paint(g, hill, earth, { lw: 2.4, shade: earthDark, sd: 7, light: false });
+    // Its cap, with a lumpy hem, and a few tufts.
+    g.save(); g.beginPath(); hill(g); g.clip();
+    g.fillStyle = shade(top, -0.12);
+    g.beginPath(); g.ellipse(2, -92, 108, 58, 0, 0, TAU); g.fill();
+    g.fillStyle = top;
+    g.beginPath(); g.ellipse(0, -96, 106, 56, 0, 0, TAU);
+    for (let i = 0; i <= 10; i++) {
+      const a = Math.PI * (0.04 + i * 0.092);
+      g.moveTo(Math.cos(a) * 104 + 10, -96 + Math.sin(a) * 56);
+      g.arc(Math.cos(a) * 104, -96 + Math.sin(a) * 56, 10, 0, TAU);
+    }
+    g.fill();
+    g.fillStyle = topLight;
+    g.beginPath(); g.ellipse(-22, -86, 46, 9, -0.12, 0, TAU); g.fill();
+    g.restore();
+    paint(g, hill, null, { lw: 2.4 });
+    // Tufts of grass, on a grassy cap.
+    if (GRASSY.has(id)) for (const [x, y] of [[-60, -58], [-30, -84], [44, -70], [66, -40], [12, -92]]) {
+      line(g, [[x - 3.5, y], [x - 1.5, y - 5]], shade(top, -0.3), 1.2);
+      line(g, [[x, y], [x, y - 6.5]], shade(top, -0.3), 1.2);
+      line(g, [[x + 3.5, y], [x + 1.5, y - 5]], shade(top, -0.3), 1.2);
+    }
+    for (const [x, y, r] of [[-70, -8, 3.4], [-56, -2, 2.4], [62, -6, 2.8], [-80, -22, 2.2]]) circle(g, x, y, r, shade(earth, 0.25), { lw: 1.2, light: false, shade: false });
+    // The stones round the doorway, the dark of it, a keystone, and a doorstep.
+    const frame = (c) => { c.moveTo(-H - 11, 3); c.lineTo(-H - 11, S); c.arc(0, S, H + 11, Math.PI, 0); c.lineTo(H + 11, 3); c.closePath(); };
+    paint(g, frame, stone, { lw: 2.2, sd: 3 });
+    g.lineCap = 'round';
+    g.strokeStyle = shade(stone, -0.35); g.lineWidth = 1.2;
+    g.beginPath();
+    for (let i = 1; i < 7; i++) {
+      const a = Math.PI + (i / 7) * Math.PI;
+      g.moveTo(Math.cos(a) * H, S + Math.sin(a) * H); g.lineTo(Math.cos(a) * (H + 11), S + Math.sin(a) * (H + 11));
+    }
+    for (const s of [-1, 1]) for (const y of [-11, -26]) { g.moveTo(s * H, y); g.lineTo(s * (H + 11), y); }
+    g.stroke();
+    paint(g, doorHole, '#1e1713', { lw: 2, shade: false, light: false });
+    rpoly(g, [[-7, S - H - 14], [7, S - H - 14], [5, S - H + 1], [-5, S - H + 1]], 1, shade(stone, 0.1), { lw: 1.8 });
+    rrect(g, -H - 9, -1, (H + 9) * 2, 7, 2, shade(stone, -0.08), { lw: 1.8 });
+    // A lantern on a hook, left of the door.
+    limb(g, [[-H - 11, -58], [-H - 22, -58], [-H - 22, -53]], 1.6, '#4a4040', { lw: 1 });
+    rrect(g, -H - 27, -53, 10, 13, 2.2, '#3d3734', { lw: 1.4, light: false });
+    rrect(g, -H - 25, -51, 6, 8.5, 1.2, '#ffd36a', { outline: false, light: false, shade: false });
+    // A mailbox on a post, right of the door, flag up.
+    limb(g, [[68, 9], [68, -18]], 3, '#8a5a34');
+    paint(g, (c) => { c.moveTo(56, -16); c.lineTo(56, -28); c.quadraticCurveTo(56, -36, 66, -36); c.lineTo(72, -36); c.quadraticCurveTo(82, -36, 82, -28); c.lineTo(82, -16); c.closePath(); }, '#4a7fc0', { lw: 1.8, sd: 2 });
+    ellipse(g, 56, -24, 2.6, 6, shade('#4a7fc0', -0.25), { lw: 1.4, light: false, shade: false });
+    limb(g, [[80, -24], [80, -40]], 1.6, '#7a7070', { lw: 1 });
+    rrect(g, 80, -41, 7, 5, 1, '#e0453a', { lw: 1.2, light: false, shade: false });
+  });
+}
+
+// What stands in the doorway: the door, shut (planks, iron bands, a ring to knock with, and a
+// keyhole), or swung open toward us on its hinges.
+const doorLeaf = (open) => sprite(`doorleaf|${open ? 1 : 0}`, 90, 90, 50, 80, (g) => {
+  const H = DOOR.half, S = DOOR.spring, WOOD = '#9a6a3e', BAND = '#4a4446';
+  if (open) {
+    const leaf = (c) => { c.moveTo(-H, 3); c.lineTo(-H, S - 16); c.quadraticCurveTo(-H - 8, S - 22, -H - 19, S - 15); c.lineTo(-H - 20, 9); c.closePath(); };
+    paint(g, leaf, WOOD, { lw: 2, shade: shade(WOOD, -0.25), sd: 4, light: false });
+    for (const y of [-10, -44]) line(g, [[-H, y], [-H - 20, y + 4]], BAND, 2.6);
+    return;
+  }
+  paint(g, (c) => doorHole(c, 1.5), WOOD, { lw: 2, sd: 3 });
+  g.save(); g.beginPath(); doorHole(g, 1.5); g.clip();
+  g.strokeStyle = shade(WOOD, -0.3); g.lineWidth = 1.2;
+  g.beginPath(); for (const x of [-12, 0, 12]) { g.moveTo(x, 2); g.lineTo(x, DOOR.top); } g.stroke();
+  for (const y of [-14, -48]) {
+    g.fillStyle = BAND; g.fillRect(-H, y - 2.6, H * 2, 5.2);
+    g.fillStyle = '#8d8790'; for (const x of [-18, -6, 6, 18]) { g.beginPath(); g.arc(x, y, 1, 0, TAU); g.fill(); }
+  }
+  g.restore();
+  paint(g, (c) => doorHole(c, 1.5), null, { lw: 2 });
+  // A ring to knock with, and the keyhole everything comes out of.
+  g.lineWidth = 3.2; g.strokeStyle = OUTLINE; g.beginPath(); g.arc(-10, -28, 4.6, 0, TAU); g.stroke();
+  g.lineWidth = 1.6; g.strokeStyle = '#c9971c'; g.stroke();
+  const [kx, ky] = DOOR.key;
+  circle(g, kx, ky - 1.6, 2.4, '#16110e', { outline: false, light: false, shade: false });
+  rpoly(g, [[kx - 1.6, ky - 1], [kx + 1.6, ky - 1], [kx + 2.4, ky + 4], [kx - 2.4, ky + 4]], 0.4, '#16110e', { outline: false, light: false, shade: false });
+});
+
+// Warm light down the tunnel behind an open door: somebody is home.
+const doorGlow = () => sprite('doorglow', 60, 76, 30, 72, (g) => {
+  g.save(); g.beginPath(); doorHole(g); g.clip();
+  const gr = g.createRadialGradient(0, -6, 2, 0, -12, 44);
+  gr.addColorStop(0, 'rgba(255,222,140,0.95)');
+  gr.addColorStop(0.45, 'rgba(255,150,60,0.55)');
+  gr.addColorStop(1, 'rgba(120,60,30,0)');
+  g.fillStyle = gr;
+  g.fillRect(-DOOR.half, DOOR.top - 2, DOOR.half * 2, -DOOR.top + 6);
+  g.restore();
+});
+
+// A welcome mat, flat in front of an open door. The monster is very polite. Its top middle is the anchor.
+const welcomeMat = () => sprite('mat', 64, 24, 32, 6, (g) => {
+  for (const s of [-1, 1]) for (let i = 0; i < 5; i++) line(g, [[s * 24, -2 + i * 2.6], [s * 27.5, -2 + i * 2.6]], '#d9b98a', 1.1);
+  rrect(g, -24, -4, 48, 14, 2, '#b8432f', { lw: 1.6, light: false, sd: 1.5 });
+  rrect(g, -21, -2, 42, 10, 1.5, '#cf5a40', { outline: false, light: false, shade: false });
+  g.fillStyle = '#f6e7c6';
+  g.font = `bold 6px ${SERIF}`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('WELCOME', 0, 3.2, 40);
+});
+
+// A shut door, boarded up while the dungeon restocks, with a sign on a nail.
+const boards = () => sprite('boards', 100, 90, 50, 80, (g) => {
+  const H = DOOR.half;
+  beam(g, -H - 9, -56, H + 9, -12, 7, '#b07a45', { grain: true });
+  beam(g, -H - 9, -14, H + 9, -52, 7, '#a8703d', { grain: true });
+  for (const [x, y] of [[-H - 5, -54], [H + 5, -14], [-H - 5, -16], [H + 5, -50]]) dot(g, x, y, 1.2, '#3a3330');
+  line(g, [[-12, -48], [0, -60], [12, -48]], OUTLINE, 1);
+  dot(g, 0, -60, 1.4, '#3a3330');
+  rrect(g, -20, -49, 40, 15, 2, '#f6e7c6', { lw: 1.6 });
+  g.fillStyle = '#7a3b2a';
+  g.font = `bold 6.4px ${SERIF}`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('BACK SOON', 0, -41.2, 36);
+});
+
+// A tag on a busy door's nail, like a hotel's. Its string's top is the anchor.
+const busyTag = () => sprite('busytag', 30, 26, 15, 4, (g) => {
+  dot(g, 0, 0, 1.2, '#3a3330');
+  line(g, [[-5, 6], [0, 0], [5, 6]], OUTLINE, 1);
+  rrect(g, -10, 5, 20, 11, 2, '#ffe08a', { lw: 1.4 });
+  g.fillStyle = '#7a3b2a';
+  g.font = `bold 6px ${SERIF}`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('BUSY', 0, 11, 18);
+});
+
+// ---- the land ------------------------------------------------------------------------------------
+
+// A goose, side on, facing right, its feet at the anchor. Frames: 0 and 1 strut, 2 pecks, 3 and 4
+// fly (wings up, wings down). Geese are white, loud, and sure of themselves.
+const goosePic = (f) => sprite(`goose|${f}`, 64, 64, 30, 52, (g) => {
+  const W = '#fbfbf6', SH = '#dcd9cf', ORANGE = '#f29a2e';
+  const fly = f >= 3, peck = f === 2;
+  if (fly) limb(g, [[-6, -14], [-14, -12]], 2, ORANGE, { lw: 1.1 });
+  else {
+    const s = f === 1 ? 1 : -1;
+    for (const [hx, d] of [[-3, s], [4, -s]]) {
+      limb(g, [[hx, -10], [hx + d * 3, -1]], 2, ORANGE, { lw: 1.2 });
+      ellipse(g, hx + d * 3 + 2, 0, 4, 1.8, ORANGE, { lw: 1.1, light: false, shade: false });
+    }
+  }
+  rpoly(g, [[-15, -19], [-25, -23], [-17, -12]], 1, W, { lw: 1.4, shade: false, light: false });
+  soft(g, [[-19, -17], [-12, -24], [4, -25], [13, -19], [11, -11], [-2, -8], [-15, -10]], W, { lw: 1.8, shade: SH, light: false });
+  if (peck) {
+    limb(g, [[9, -20], [16, -13], [19, -6]], 6.5, W, { smooth: true, lw: 1.6 });
+    circle(g, 20, -5, 4.6, W, { lw: 1.4, shade: false, light: false });
+    rpoly(g, [[22, -7], [29, -1], [22, -2]], 0.6, ORANGE, { lw: 1.2, light: false });
+    dot(g, 20.5, -7, 0.9, OUTLINE);
+  } else {
+    limb(g, [[9, -20], [12, -30], [12, -38]], 6, W, { smooth: true, lw: 1.6 });
+    circle(g, 14, -40, 4.8, W, { lw: 1.4, shade: false, light: false });
+    rpoly(g, [[17, -42], [25, -39.5], [17, -37]], 0.6, ORANGE, { lw: 1.2, light: false });
+    dot(g, 15, -41.5, 0.9, OUTLINE);
+  }
+  if (fly) {
+    const pts = f === 3 ? [[-9, -20], [-6, -44], [6, -52], [6, -36], [3, -21]] : [[-9, -18], [-4, -4], [8, 3], [7, -12], [3, -20]];
+    soft(g, pts, '#f3f1ea', { lw: 1.6, shade: SH, light: false });
+  } else soft(g, [[-12, -18], [-2, -22], [7, -18], [-2, -13]], '#f0eee6', { lw: 1.3, shade: false, light: false });
+});
+
+// A pig at a gallop, side on, facing right, its feet at the anchor. Four frames: the legs go round,
+// and the ears flap. One of them has been in the mud. They all have.
+const pigPic = (f) => sprite(`pig|${f}`, 66, 54, 30, 46, (g) => {
+  const PINK = '#f6a7b9', DARK = '#df869c', SNOUT = '#f08aa4', HOOF = '#6b4f4a';
+  const sw = [[-0.55, 0.5, 0.45, -0.5], [-0.15, 0.2, 0.1, -0.15], [0.5, -0.55, -0.5, 0.45], [0.15, -0.2, -0.15, 0.1]][f & 3];
+  for (const [hx, a, far] of [[-9, sw[1], 1], [11, sw[3], 1], [-13, sw[0], 0], [7, sw[2], 0]]) {
+    const fx = hx + Math.sin(a) * 9, fy = -1 - (1 - Math.cos(a)) * 3;
+    limb(g, [[hx, -11], [fx, fy]], 3.8, far ? DARK : PINK, { lw: 1.3 });
+    ellipse(g, fx, fy + 0.6, 2.2, 1.4, HOOF, { lw: 0.9, light: false, shade: false });
+  }
+  line(g, [[-18, -19], [-22, -23], [-25, -20], [-22, -17], [-23, -22]], DARK, 1.6, { smooth: true });
+  ellipse(g, 0, -17, 18.5, 10.5, PINK, { lw: 1.8, shade: DARK });
+  ellipse(g, -7, -12, 4.5, 2.6, '#9a7654', { outline: false, light: false, shade: false });
+  circle(g, 16, -21, 7.6, PINK, { lw: 1.6, shade: DARK });
+  ellipse(g, 23.5, -19.5, 3, 3.8, SNOUT, { lw: 1.3, light: false });
+  for (const y of [-21, -18]) dot(g, 24.4, y, 0.7, '#8a4a5a');
+  dot(g, 18.4, -24, 1.1, OUTLINE);
+  const ear = [-0.7, -0.25, 0.35, -0.1][f & 3];
+  g.save(); g.translate(12.5, -27); g.rotate(ear);
+  rpoly(g, [[-3.4, 1], [3, 1], [-0.5, -8]], 0.8, DARK, { lw: 1.2, light: false });
+  g.restore();
+});
+
+// A tumbleweed: a ball of dry twigs, going wherever the wind says.
+const tumbleweed = () => sprite('tumbleweed', 40, 40, 20, 20, (g) => {
+  g.lineCap = 'round';
+  for (const [w, c] of [[3.2, 'rgba(43,36,32,0.7)'], [1.6, '#b08a52']]) {
+    g.lineWidth = w; g.strokeStyle = c;
+    g.beginPath();
+    for (let i = 0; i < 9; i++) {
+      const a = hash(i * 3.7) * TAU, d = 4 + hash(i * 5.1) * 6, r = 6 + hash(i * 7.3) * 6;
+      const cx = Math.cos(a) * d, cy = Math.sin(a) * d, a0 = hash(i * 9.9) * TAU;
+      g.moveTo(cx + Math.cos(a0) * r, cy + Math.sin(a0) * r);
+      g.arc(cx, cy, r, a0, a0 + 3.6);
+    }
+    g.stroke();
+  }
+});
+
+// The volcano's fireball, flying right, its flames trailing behind it.
+const fireballPic = () => sprite('fireball', 124, 64, 88, 32, (g) => {
+  const tail = (c, w, len) => { c.moveTo(2, -w); c.quadraticCurveTo(-len * 0.45, -w * 0.8, -len, 0); c.quadraticCurveTo(-len * 0.45, w * 0.8, 2, w); c.closePath(); };
+  for (const [w, len, col] of [[17, 84, 'rgba(255,138,42,0.45)'], [12, 62, 'rgba(255,190,70,0.75)'], [6, 40, 'rgba(255,242,176,0.95)']]) {
+    g.beginPath(); tail(g, w, len); g.fillStyle = col; g.fill();
+  }
+  glow(g, 0, 0, 30, '#ff8a2a', 0.7);
+  for (const s of [-1, 1]) paint(g, (c) => { c.moveTo(-3, s * 12); c.quadraticCurveTo(-18, s * 15, -28, s * 6); c.quadraticCurveTo(-15, s * 8, -4, s * 4); c.closePath(); }, '#ffa13a', { lw: 1.6, light: false, shade: false });
+  paint(g, (c) => blobPath(c, 0, 0, 15, 14, 8, 0.14, 4), '#ff7a2a', { lw: 2.2, shade: '#d9481c', light: '#ffd27a' });
+  circle(g, -2, -2, 6.5, '#ffe08a', { outline: false, light: false, shade: false });
+});
+
+// The giant snowman's giant snowball, with a twig in it. From his arm, probably.
+const bigSnowball = () => sprite('bigsnowball', 64, 64, 32, 32, (g) => {
+  limb(g, [[8, -18], [14, -29], [19, -31]], 1.8, '#7a5236', { lw: 1 });
+  circle(g, 0, 0, 24, '#fbfdff', { lw: 2.4, shade: '#c9d9eb', light: false, sd: 6 });
+  for (const [x, y, r] of [[-8, -7, 3], [7, 8, 2.4], [11, -9, 2], [-11, 9, 1.8]]) circle(g, x, y, r, '#e3ecf6', { outline: false, light: false, shade: false });
+});
+
+// A soft round haze, thickest in the middle: sand in a storm, or a bank of fog.
+const haze = (color) => sprite(`haze|${color}`, 128, 128, 64, 64, (g) => {
+  const gr = g.createRadialGradient(0, 0, 0, 0, 0, 64);
+  gr.addColorStop(0, alpha(color, 0.92));
+  gr.addColorStop(0.55, alpha(color, 0.72));
+  gr.addColorStop(1, alpha(color, 0));
+  g.fillStyle = gr;
+  g.beginPath(); g.arc(0, 0, 64, 0, TAU); g.fill();
+}, 2);
+
 // -------------------------------------------------------------------------------------------------
 // Lines along roads
 // -------------------------------------------------------------------------------------------------
@@ -733,8 +1047,12 @@ export function createRenderer(canvas) {
   const told = new Set();
   const problems = [];
   // night: how dark Full Moon has made the world (0 to 1). flights: Mom's flights being drawn (the
-  // strip she scorched stays a while after her).
-  const stats = { units: 0, buildings: 0, props: 0, pieces: 0, projectiles: 0, particles: 0, windows: 0, ms: 0, worldMs: 0, night: 0, flights: 0 };
+  // strip she scorched stays a while after her). doors: dungeon doors drawn this frame, in every
+  // window. critters: geese and pigs drawn. fog: how thick the fog is (0 to 1).
+  const stats = {
+    units: 0, buildings: 0, props: 0, pieces: 0, projectiles: 0, particles: 0, windows: 0, ms: 0, worldMs: 0, night: 0, flights: 0,
+    doors: 0, critters: 0, fog: 0,
+  };
 
   // Reused every frame, so the hot loops make no garbage.
   const pool = [];
@@ -777,6 +1095,14 @@ export function createRenderer(canvas) {
   const walledOnce = new Set();       // zone indexes that have had a wall this game
   const cleared = new Set();          // the props taken away for a wall
   const WALL_CLEAR = 34;              // world units each side of the ring, plus half a prop's radius
+  // The land, looked at once a frame (begin): sandstorms (drawn over everybody), and the geese and
+  // pigs, kept a little after their area has gone so the geese can fly off and the pigs run on.
+  // Where the volcano and the snowman throw from, worked out once a game (see throwPoint).
+  const storms = [];                  // sandstorm areas
+  const wild = [];                    // { id, kind: 'geese' | 'stampede', a (the area), gone, seen }
+  const critters = [];                // reused, for the sorted list: { kind, x, y, z, frame, face, alpha }
+  let throwers = { fire: null, snow: null };
+  let fog = 0;                        // how thick the fog is this frame, 0 to 1
 
   function complain(what, err) {
     if (told.has(what)) return;
@@ -921,9 +1247,14 @@ export function createRenderer(canvas) {
     wasBuilt.clear();
     layouts.clear(); wrapSeen.clear(); walledOnce.clear(); cleared.clear();
     trails.length = 0; air.length = 0; riddlers.length = 0; wallows.length = 0; moonOn.length = 0; night = 0;
+    storms.length = 0; wild.length = 0; fog = 0;
     fx = createFx({ seed, theme: game && game.map ? game.map.theme : 'meadow' });
     plans = game && typeof game.wallPlan === 'function' && Array.isArray(game.zones) ? game.zones.map((z, i) => game.wallPlan(i)) : [];
     if (!game) return;
+    throwers = {
+      fire: throwPoint(game.map, RULES.effects.fireballs.landmark),
+      snow: throwPoint(game.map, RULES.effects.snowballs.landmark),
+    };
     terrain = createTerrain(game.map, game.nav, { seed });
     minimap = createMinimap(terrain);
     if (warm) {
@@ -944,12 +1275,14 @@ export function createRenderer(canvas) {
     seenViews = frameViews.length ? frameViews.slice() : seenViews;
     frameViews.length = 0;
     stats.units = 0; stats.buildings = 0; stats.props = 0; stats.pieces = 0; stats.projectiles = 0; stats.windows = 0; stats.worldMs = 0;
+    stats.doors = 0; stats.critters = 0;
     fenced('effects', () => fx.step(Number.isFinite(dt) ? dt : 0, game));
     colors = game ? game.players.map((p) => (Number.isInteger(p.color) ? p.color : p.id)) : [];
     lunchOn.length = 0;
     if (game) for (const p of game.players) lunchOn.push(!!(p.super && p.super.id === 'lunch' && p.super.active > 0));
     fenced('newest', () => lookAround(game));
-    stats.night = night; stats.flights = trails.length;
+    fenced('land', () => lookAtLand(game));
+    stats.night = night; stats.flights = trails.length; stats.fog = fog;
     if (wrapSeen.size) for (const id of wrapSeen.keys()) { const b = game && game.buildingById ? game.buildingById(id) : null; if (!b || !(b.wrapT > 0)) wrapSeen.delete(id); }
     if (game && game.spots) for (const s of game.spots) if (s.building !== null && s.building !== undefined) wasBuilt.add(s.index);
     if (game && game.walls && game.walls.length) {
@@ -1037,6 +1370,32 @@ export function createRenderer(canvas) {
     return h;
   }
 
+  // Once a frame: the land's sandstorms, its geese and pigs (and those just gone), and the fog.
+  function lookAtLand(g) {
+    storms.length = 0;
+    fog = fogLevel(g);
+    for (const w of wild) w.seen = false;
+    if (g) {
+      for (const a of g.areas) {
+        if (!a || a.cancelled || !Number.isFinite(a.x) || !Number.isFinite(a.y) || !(a.r > 0)) continue;
+        if (a.kind === 'sandstorm') storms.push(a);
+        else if (a.kind === 'geese' || (a.kind === 'stampede' && validPoints(a.points) && Array.isArray(a.cum) && a.cum.length === a.points.length)) {
+          let w = null;
+          for (const o of wild) if (o.id === a.id) { w = o; break; }
+          if (!w) { w = { id: a.id, kind: a.kind, a, gone: -1, seen: true }; wild.push(w); }
+          w.a = a; w.seen = true; w.gone = -1;
+        }
+      }
+    }
+    // Gone: the geese fly off and the pigs run on for a moment, and then they are forgotten.
+    for (let i = wild.length - 1; i >= 0; i--) {
+      const w = wild[i];
+      if (w.seen) continue;
+      if (w.gone < 0 || w.gone > time) w.gone = time;
+      if (time - w.gone > 1.4) wild.splice(i, 1);
+    }
+  }
+
   // ---- one window ---------------------------------------------------------------------------------
 
   function drawWorld(view, g, views) {
@@ -1106,6 +1465,10 @@ export function createRenderer(canvas) {
     fenced('projectiles', () => drawProjectiles(S));
     ctx.setTransform(A, 0, 0, A, E, F);
     fenced('effects', () => fx.draw(ctx, wr, time));
+    if (storms.length) {
+      ctx.setTransform(A, 0, 0, A, E, F);
+      fenced('weather', () => drawWeather(S));
+    }
     if (fx.supers.length) {
       ctx.setTransform(A, 0, 0, A, E, F);
       fenced('supers', () => drawSupers(S));
@@ -1121,10 +1484,12 @@ export function createRenderer(canvas) {
     ctx.globalAlpha = 1;
     artFrame(ctx);
     if (fx.supers.length || night > 0) fenced('washes', () => drawWashes(S));
+    if (fog > 0) fenced('fog', () => drawFog(S));
     ctx.globalAlpha = 1;
     fenced('zone names', () => drawZoneNames(S));
     if (me !== null) fenced('pennants', () => drawPennants(S));
     fenced('bars', () => drawBars(S));
+    if (g.dungeons && g.dungeons.length) fenced('doors', () => drawDoorSigns(S));
     fenced('marks', () => drawMarks(S));
     // Order flags stand on the ground, so speech bubbles go over them, not the other way round.
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1612,13 +1977,63 @@ export function createRenderer(canvas) {
     for (const a of g.areas) {
       if (!a || a.cancelled || !Number.isFinite(a.x) || !Number.isFinite(a.r)) continue;
       if (a.kind === 'dragon') continue;   // Mom is drawn from her flight: drawScorch and drawAir
-      if (outside(wr, a.x, a.y, a.r + 160)) continue;
+      // A stampede is a long thing, and its area's middle is only the herd's head: it culls its own.
+      if (a.kind !== 'stampede' && outside(wr, a.x, a.y, a.r + 160)) continue;
       const c = colorAt(colorIndexOf(a.owner));
       const dur = a.duration > 0 ? a.duration : 1;
       const left = Number.isFinite(a.timeLeft) ? a.timeLeft : 0;
       const prog = clamp(1 - left / dur, 0, 1);
       const fade = clamp(Math.min(left / 0.4, (dur - left) / 0.15 + 0.2), 0, 1);
       switch (a.kind) {
+        // The land's, all in nobody's colors. Where a fireball or a snowball will land: a shadow
+        // that grows as it comes down, and a dashed ring that hurries as it gets close.
+        case 'fireball': case 'snowball': {
+          const fire = a.kind === 'fireball';
+          const rr = a.r * (0.25 + 0.75 * prog);
+          ctx.globalAlpha = (fire ? 0.12 : 0.1) + (fire ? 0.38 : 0.28) * prog;
+          ctx.fillStyle = fire ? '#1a120f' : '#2c4058';
+          ctx.beginPath(); ctx.arc(a.x, a.y, rr, 0, TAU); ctx.fill();
+          ctx.setLineDash([18, 12]); ctx.lineDashOffset = time * (40 + 120 * prog);
+          ctx.beginPath(); ctx.arc(a.x, a.y, a.r, 0, TAU);
+          ctx.globalAlpha = 0.45; ctx.lineWidth = 8; ctx.strokeStyle = OUTLINE; ctx.stroke();
+          ctx.globalAlpha = 0.75 + 0.25 * Math.sin(time * (6 + 16 * prog));
+          ctx.lineWidth = 4.5; ctx.strokeStyle = fire ? HAZARD_RING : '#d4efff'; ctx.stroke();
+          ctx.setLineDash([]);
+          break;
+        }
+        // Where the geese are pecking: a ring of white dots, and feathers left about.
+        case 'geese': {
+          const age = dur - left;
+          ctx.globalAlpha = 0.6 * fade * clamp(age / 0.6, 0, 1);
+          ctx.setLineDash([3, 13]); ctx.lineDashOffset = -time * 10;
+          ctx.lineWidth = 5; ctx.strokeStyle = '#ffffff';
+          ctx.beginPath(); ctx.arc(a.x, a.y, a.r, 0, TAU); ctx.stroke();
+          ctx.setLineDash([]);
+          const fe = PICS.feather();
+          if (fe) {
+            ctx.globalAlpha = 0.9 * fade;
+            const shown = Math.min(10, Math.floor(age * 2));
+            for (let i = 0; i < shown; i++) {
+              const ang = hash(a.id * 5 + i * 2.3) * TAU, rad = Math.sqrt(hash(a.id * 9 + i * 4.1)) * a.r * 0.9;
+              blit(ctx, fe, a.x + Math.cos(ang) * rad, a.y + Math.sin(ang) * rad, 1.1);
+            }
+          }
+          break;
+        }
+        // A sandstorm's ground: a tan shadow and a dashed ring. The storm itself blows over everybody
+        // (drawWeather).
+        case 'sandstorm': {
+          const f = clamp(Math.min((dur - left) / 0.8, left / 0.8), 0, 1);
+          ctx.globalAlpha = 0.16 * f;
+          ctx.fillStyle = '#a5824d';
+          ctx.beginPath(); ctx.arc(a.x, a.y, a.r, 0, TAU); ctx.fill();
+          ctx.setLineDash([26, 16]); ctx.lineDashOffset = -time * 40;
+          ctx.globalAlpha = 0.35 * f; ctx.lineWidth = 9; ctx.strokeStyle = OUTLINE; ctx.stroke();
+          ctx.globalAlpha = 0.8 * f; ctx.lineWidth = 5; ctx.strokeStyle = SAND_LIGHT; ctx.stroke();
+          ctx.setLineDash([]);
+          break;
+        }
+        case 'stampede': stampedeGround(S, a); break;
         case 'storm': {
           ctx.globalAlpha = 0.16 * fade;
           ctx.fillStyle = '#2b2a3a';
@@ -1825,6 +2240,101 @@ export function createRenderer(canvas) {
     ctx.globalAlpha = 1;
   }
 
+  // A stampede on the ground. Before the pigs set off: a cloud of dust where they start, and the way
+  // they will run, dashed, with an arrow. Once they are off: the cloud settles, and dust is kicked
+  // up behind the herd. The pigs themselves are sorted in with everybody (herd).
+  function stampedeGround(S, a) {
+    const { wr } = S;
+    const pts = a.points, cum = a.cum;
+    if (!validPoints(pts) || !Array.isArray(cum) || cum.length !== pts.length) return;
+    const since = (a.duration > 0 ? a.duration : 0) - (Number.isFinite(a.timeLeft) ? a.timeLeft : 0);
+    const warn = a.warn > 0 ? a.warn : 0;
+    const puffPic = PICS.puff(dustOf());
+    const p0 = along(pts, cum, 0), sx = p0.x, sy = p0.y;
+    const cloud = since < warn ? 1 : clamp(1 - (since - warn) / 1.5, 0, 1);
+    if (cloud > 0 && puffPic && !outside(wr, sx, sy, 160)) {
+      for (let i = 0; i < 7; i++) {
+        const ang = time * 1.3 + i * 0.9, rad = 24 + 24 * hash(a.id + i);
+        ctx.globalAlpha = 0.65 * cloud;
+        blit(ctx, puffPic, sx + Math.cos(ang) * rad, sy + Math.sin(ang) * rad * 0.5 - 14, 2 + 0.4 * Math.sin(time * 3 + i));
+      }
+    }
+    if (since < warn) {
+      const reach = Math.min(cum[cum.length - 1], 440);
+      ctx.beginPath();
+      for (let d = 0; d <= reach; d += 20) { const p = along(pts, cum, d); if (d) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); }
+      const end = along(pts, cum, reach), ex = end.x, ey = end.y, ang = Math.atan2(end.dy, end.dx);
+      ctx.setLineDash([16, 12]); ctx.lineDashOffset = -time * 60;
+      ctx.lineCap = 'round';
+      ctx.globalAlpha = 0.45; ctx.lineWidth = 9; ctx.strokeStyle = OUTLINE; ctx.stroke();
+      ctx.globalAlpha = 0.6 + 0.35 * Math.sin(time * 9); ctx.lineWidth = 5; ctx.strokeStyle = HAZARD_RING; ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 0.9;
+      if (!outside(wr, ex, ey, 40)) arrowHead(ex, ey, ang, 1.4, HAZARD_RING);
+    } else if (puffPic && Number.isFinite(a.d)) {
+      for (let k = 0; k < 6; k++) {
+        const d = a.d - 240 - k * 34;
+        if (d < 0) break;
+        const p = along(pts, cum, d);
+        if (outside(wr, p.x, p.y, 80)) continue;
+        ctx.globalAlpha = 0.5 * (1 - k / 6);
+        blit(ctx, puffPic, p.x + Math.sin(time * 5 + k) * 10, p.y - 10 - k * 2, 1.8 + k * 0.25);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // The dust this map kicks up.
+  const dustOf = () => (game && game.map && DUST[game.map.theme]) || DUST.meadow;
+
+  // In world units, over everybody: a sandstorm. A tan haze over its circle, clouds of sand rolling
+  // through, streaks blowing across, and tumbleweeds. Those inside are hazy, but can be made out.
+  function drawWeather(S) {
+    const { wr, A, E, F } = S;
+    const sand = haze(SAND), cloud = haze(SAND_LIGHT), tw = tumbleweed(), sh = softShadow();
+    for (const a of storms) {
+      if (outside(wr, a.x, a.y, a.r + 80)) continue;
+      const dur = a.duration > 0 ? a.duration : 1, left = Number.isFinite(a.timeLeft) ? a.timeLeft : 0;
+      const f = clamp(Math.min((dur - left) / 0.8, left / 0.8), 0, 1);
+      if (!(f > 0)) continue;
+      const wind = hash(a.id * 2.3) < 0.5 ? -1 : 1, tilt = (hash(a.id * 4.1) - 0.5) * 0.5;
+      const wx = Math.cos(tilt) * wind, wy = Math.sin(tilt);
+      if (sand) { ctx.globalAlpha = 0.6 * f; blit(ctx, sand, a.x, a.y, (a.r * 1.2) / 64); }
+      if (cloud) for (let i = 0; i < 9; i++) {
+        const ph = (time * 0.12 + hash(a.id + i * 3)) % 1;
+        const al = (ph * 2 - 1) * a.r * 0.85, ac = (hash(a.id * 5 + i) * 2 - 1) * a.r * 0.6;
+        ctx.globalAlpha = 0.5 * f * Math.sin(ph * Math.PI);
+        blit(ctx, cloud, a.x + wx * al - wy * ac, a.y + wy * al + wx * ac * 0.75 - 20, (70 + 50 * hash(i * 1.7)) / 64);
+      }
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let i = 0; i < 26; i++) {
+        const ph = (time * (0.9 + hash(i * 3.3) * 0.5) + hash(a.id * 7 + i)) % 1;
+        const ac = hash(a.id * 11 + i * 2.7) * 2 - 1;
+        const half = Math.sqrt(Math.max(0, 1 - ac * ac)) * a.r * 0.92;
+        const al = (ph * 2 - 1) * half, len = 26 + 22 * hash(i * 5.1);
+        const x = a.x + wx * al - wy * ac * a.r * 0.92, y = a.y - 18 + wy * al + wx * ac * a.r * 0.7;
+        ctx.moveTo(x, y); ctx.lineTo(x - wx * len, y - wy * len);
+      }
+      ctx.globalAlpha = 0.45 * f; ctx.lineWidth = 3.4; ctx.strokeStyle = SAND_LIGHT; ctx.stroke();
+      ctx.globalAlpha = 0.7 * f; ctx.lineWidth = 1.4; ctx.strokeStyle = '#fffaf0'; ctx.stroke();
+      if (tw) for (let i = 0; i < 3; i++) {
+        const ph = (time * 0.2 + hash(a.id * 3 + i * 7)) % 1;
+        const ac = (hash(a.id + i * 13) * 2 - 1) * a.r * 0.55, al = (ph * 2 - 1) * a.r * 0.9;
+        const x = a.x + wx * al - wy * ac, y = a.y + wy * al + wx * ac * 0.75;
+        const hop = Math.abs(Math.sin(ph * Math.PI * 6)) * 16, rot = time * 5 * wind + i;
+        const show = f * clamp(Math.sin(ph * Math.PI) * 3, 0, 1);
+        if (sh) { ctx.globalAlpha = 0.4 * show; blit(ctx, sh, x, y, 0.4); }
+        ctx.globalAlpha = show;
+        const co = Math.cos(rot) * A * 1.3, si = Math.sin(rot) * A * 1.3;
+        ctx.setTransform(co, si, -si, co, E + A * x, F + A * (y - 12 - hop));
+        ctx.drawImage(tw.img, -tw.ax, -tw.ay, tw.w, tw.h);
+        ctx.setTransform(A, 0, 0, A, E, F);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
   // ---- props, buildings, and units -------------------------------------------------------------------
 
   function gather(S) {
@@ -1855,6 +2365,8 @@ export function createRenderer(canvas) {
       }
     }
     S.cursorUnit = best;
+    if (g.dungeons && g.dungeons.length) n = gatherDoors(S, n);
+    if (wild.length) n = gatherCritters(S, n);
     const props = terrain.props;
     if (tallest < 0) for (const p of props) tallest = Math.max(tallest, p.h || 0);
     for (let i = 0; i < props.length; i++) {
@@ -1998,6 +2510,10 @@ export function createRenderer(canvas) {
           if (ghostQ[gq].i === i) ghost(ghostQ[gq].u);
           gq++;
         }
+      } else if (e.t === 4) {
+        drawDoor(S, o, i);
+      } else if (e.t === 5) {
+        drawCritter(S, o);
       } else {
         drawOneUnit(o, 1);
       }
@@ -2081,6 +2597,208 @@ export function createRenderer(canvas) {
     drawWallPiece(ctx, look.faction, look.ci, 0, 0, pOpts);
     ctx.setTransform(A, 0, 0, A, E, F);
     pOpts.alpha = 1;
+  }
+
+  // ---- dungeon doors, sorted in with everybody (t 4) ---------------------------------------------------
+
+  function gatherDoors(S, n) {
+    const { g, wr } = S;
+    const x0 = wr.x - DOOR.w / 2, x1 = wr.x + wr.w + DOOR.w / 2, y0 = wr.y - 40, y1 = wr.y + wr.h + DOOR.h + 60;
+    for (const d of g.dungeons) {
+      if (!d || !Number.isFinite(d.x) || !Number.isFinite(d.y) || d.x < x0 || d.x > x1 || d.y < y0 || d.y > y1) continue;
+      const e = entry(n++); e.y = d.y; e.t = 4; e.o = d; list.push(e);
+      stats.doors++;
+    }
+    return n;
+  }
+
+  // A door by its dungeon's state. Open: a warm glow down the tunnel, somebody's eyes, and a welcome
+  // mat. Busy: shut, rattling now and then, a BUSY tag on it, and the flag of whoever is in there on
+  // the mound (the keyhole's stars, puffs, and socks are fx.js's). Shut: boarded up until it
+  // restocks. With an order here going into it, a ring round the door under the cursor says so.
+  function drawDoor(S, d, i) {
+    const { me, view } = S;
+    const x = d.x, y = d.y;
+    const cur = me !== null && view.cursor && Number.isFinite(view.cursor.x) ? view.cursor : null;
+    if (cur && Math.hypot(cur.x - x, cur.y - y) <= RULES.dungeon.radius) {
+      ctx.setLineDash([12, 9]); ctx.lineDashOffset = -time * 24;
+      ctx.beginPath(); ctx.ellipse(x, y + 4, RULES.dungeon.radius + 30, (RULES.dungeon.radius + 30) * 0.5, 0, 0, TAU);
+      ctx.globalAlpha = 0.5; ctx.lineWidth = 7; ctx.strokeStyle = OUTLINE; ctx.stroke();
+      ctx.globalAlpha = 0.95; ctx.lineWidth = 4; ctx.strokeStyle = LIME; ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    }
+    blit(ctx, doorMound(terrain.theme || THEMES.meadow), x, y);
+    if (d.state === 'open') {
+      ctx.globalAlpha = 0.78 + 0.18 * Math.sin(time * 7 + d.index) * Math.sin(time * 3.1 + d.index);
+      blit(ctx, doorGlow(), x, y);
+      ctx.globalAlpha = 1;
+      peepers(x, y, d.index);
+      blit(ctx, doorLeaf(true), x, y);
+      blit(ctx, welcomeMat(), x, y + 6);
+    } else if (d.state === 'busy') {
+      const burst = Math.max(0, Math.sin(time * 2.3 + d.index * 1.9));
+      const jx = Math.sin(time * 43) * 2 * burst * burst;
+      blit(ctx, doorLeaf(false), x + jx, y);
+      blit(ctx, busyTag(), x + 12 + jx, y - 62);
+      blit(ctx, smallFlag(colorIndexOf(d.owner)), x + DOOR.flag[0], y + DOOR.flag[1], 1.5);
+    } else {
+      blit(ctx, doorLeaf(false), x, y);
+      blit(ctx, boards(), x, y);
+    }
+    ghostsAtDoor(d, i);
+  }
+
+  // Two eyes in the dark of an open doorway, looking about and blinking now and then. That is all
+  // anyone has ever seen of a monster.
+  function peepers(x, y, i) {
+    if ((time * 0.37 + i * 0.29) % 1 > 0.95) return;
+    const look = Math.sin(time * 0.8 + i * 2.1) * 2.6;
+    for (const s of [-1, 1]) {
+      const ex = x + s * 6 + look * 0.5, ey = y - 38;
+      ctx.fillStyle = '#fffbe8';
+      ctx.beginPath(); ctx.ellipse(ex, ey, 3.4, 4.4, 0, 0, TAU); ctx.fill();
+      ctx.fillStyle = OUTLINE;
+      ctx.beginPath(); ctx.arc(ex + look * 0.45, ey + 0.8, 1.7, 0, TAU); ctx.fill();
+    }
+  }
+
+  // Units standing behind a door's mound are drawn again over it, see-through.
+  function ghostsAtDoor(d, i) {
+    const top = d.y - DOOR.h + 12, hw = DOOR.w * 0.42;
+    for (let j = i - 1; j >= 0; j--) {
+      const e = list[j];
+      if (e.y <= top) break;
+      if (e.t !== 2 || Math.abs(e.o.x - d.x) > hw) continue;
+      ghost(e.o);
+    }
+    unitOpts.alpha = 1;
+    ctx.globalAlpha = 1;
+  }
+
+  // ---- the land's geese and pigs, sorted in with everybody (t 5) ----------------------------------------
+
+  let nCrit = 0;
+  function gatherCritters(S, n) {
+    const { wr } = S;
+    nCrit = 0;
+    const x0 = wr.x - 50, x1 = wr.x + wr.w + 50, y0 = wr.y - 20, y1 = wr.y + wr.h + 60;
+    for (const w of wild) {
+      const a = w.a;
+      if (w.kind === 'geese') { if (!outside(wr, a.x, a.y, a.r + 420)) flock(w); }
+      else herd(w, wr);
+    }
+    for (let i = 0; i < nCrit; i++) {
+      const c = critters[i];
+      if (c.x < x0 || c.x > x1 || c.y < y0 || c.y - c.z > y1 || c.y - c.z < y0 - 60 || !(c.alpha > 0)) continue;
+      const e = entry(n++); e.y = c.y; e.t = 5; e.o = c; list.push(e);
+      stats.critters++;
+    }
+    return n;
+  }
+
+  function critter(kind, x, y, z, frame, face, a) {
+    let c = critters[nCrit];
+    if (!c) { c = { kind: '', x: 0, y: 0, z: 0, frame: 0, face: 1, alpha: 1 }; critters[nCrit] = c; }
+    nCrit++;
+    c.kind = kind; c.x = x; c.y = y; c.z = z; c.frame = frame; c.face = face; c.alpha = a;
+  }
+
+  // A flock of geese on their circle: in they come from one side, one after another, strut and peck
+  // for as long as they stay, and off they go the way they came.
+  function flock(w) {
+    const a = w.a, r = a.r;
+    const dur = a.duration > 0 ? a.duration : 1;
+    const age = w.gone < 0 ? dur - (Number.isFinite(a.timeLeft) ? a.timeLeft : 0) : dur;
+    const off = w.gone < 0 ? 0 : time - w.gone;
+    const dir = hash(a.id * 1.3) < 0.5 ? -1 : 1;
+    for (let j = 0; j < GEESE; j++) {
+      const ang = ((j + hash(a.id * 7 + j * 3.1) * 0.7) / GEESE) * TAU + a.id, rad = r * (0.22 + 0.5 * hash(a.id * 3 + j * 5.7));
+      const ph = j * 1.7 + a.id * 0.31;
+      let x = a.x + Math.cos(ang) * rad + Math.sin(time * 0.6 + ph) * 14, z = 0, face = Math.cos(time * 0.6 + ph) >= 0 ? 1 : -1, al = 1, frame;
+      const y = a.y + Math.sin(ang) * rad * 0.8 + Math.cos(time * 0.45 + ph) * 6;
+      const land = clamp((age - j * 0.09) / 0.8, 0, 1);
+      if (off > 0) {
+        const s = Math.max(0, off - j * 0.07);
+        z = easeIn(clamp(s, 0, 1)) * 220 + s * 30; x += dir * s * 170; face = dir; al = clamp(1 - s / 1.2, 0, 1);
+        frame = 3 + (Math.floor(time * 10 + j) & 1);
+      } else if (land < 1) {
+        const k = 1 - easeOut(land);
+        z = k * 170; x -= dir * k * 170; face = dir;
+        frame = 3 + (Math.floor(time * 10 + j) & 1);
+      } else frame = Math.sin(time * 2.3 + ph * 1.9) > 0.55 ? 2 : Math.floor(time * 5 + j) & 1;
+      critter('goose', x, y, z, frame, face, al);
+    }
+  }
+
+  // A herd of pigs. Before they set off, a few wait in the dust at their end of the road, pawing.
+  // Then a dozen gallop along it behind the head (the area's d), a little to either side, and when
+  // the area is done they run on off the end of it for a moment.
+  function herd(w, wr) {
+    const a = w.a, pts = a.points, cum = a.cum;
+    const len = a.length > 0 ? a.length : cum[cum.length - 1];
+    const off = w.gone < 0 ? 0 : time - w.gone;
+    const width = a.r > 0 ? a.r : 55;
+    if (w.gone < 0 && !a.running) {
+      const p = along(pts, cum, 0), sx = p.x, sy = p.y, dx = p.dx, dy = p.dy;
+      if (outside(wr, sx, sy, 200)) return;
+      for (let j = 0; j < 3; j++) {
+        const back = 18 + j * 20, side = (j - 1) * width * 0.6;
+        critter('pig', sx - dx * back - dy * side, sy - dy * back + dx * side, Math.abs(Math.sin(time * 6 + j)) * 2,
+          Math.floor(time * 3 + j) & 1 ? 1 : 3, dx < 0 ? -1 : 1, 1);
+      }
+      return;
+    }
+    const head = w.gone < 0 ? (Number.isFinite(a.d) ? a.d : 0) : len + off * (a.speed > 0 ? a.speed : 260);
+    const al = off > 0 ? clamp(1 - off / 0.9, 0, 1) : 1;
+    if (!(al > 0)) return;
+    for (let j = 0; j < PIGS; j++) {
+      const d = head - (16 + j * 19 + hash(a.id + j * 3) * 10);
+      if (d < 0) continue;   // still coming out of the dust
+      const p = along(pts, cum, Math.min(d, len));
+      let x = p.x, y = p.y;
+      if (d > len) { x += p.dx * (d - len); y += p.dy * (d - len); }
+      const side = (hash(a.id * 5 + j * 11) - 0.5) * 1.6 * width;
+      x -= p.dy * side; y += p.dx * side;
+      if (outside(wr, x, y, 80)) continue;
+      const face = p.dx < -0.05 ? -1 : p.dx > 0.05 ? 1 : j & 1 ? 1 : -1;
+      critter('pig', x, y, Math.abs(Math.sin(time * 13 + j * 1.9)) * 7, Math.floor(time * 12 + j * 1.3) & 3, face, al);
+    }
+  }
+
+  // The point d along a line of points (cum: the distances to each), and which way it goes there, in
+  // a reused object.
+  const AL = { x: 0, y: 0, dx: 1, dy: 0 };
+  function along(points, cum, d) {
+    const n = points.length;
+    let lo = 0, hi = 1;
+    if (d >= cum[n - 1]) { lo = n - 2; hi = n - 1; d = cum[n - 1]; }
+    else if (d > 0) {
+      hi = n - 1;
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (cum[mid] <= d) lo = mid; else hi = mid; }
+    } else d = 0;
+    const a = points[lo], b = points[hi], seg = cum[hi] - cum[lo] || 1, t = clamp((d - cum[lo]) / seg, 0, 1);
+    AL.x = a.x + (b.x - a.x) * t; AL.y = a.y + (b.y - a.y) * t;
+    AL.dx = (b.x - a.x) / seg; AL.dy = (b.y - a.y) / seg;
+    return AL;
+  }
+
+  function drawCritter(S, c) {
+    const { A, E, F } = S;
+    const sh = softShadow();
+    if (sh) {
+      ctx.globalAlpha = c.alpha * clamp(0.55 - c.z / 400, 0.12, 0.55);
+      blit(ctx, sh, c.x, c.y + 1, c.kind === 'goose' ? 0.5 : 0.7);
+    }
+    const s = c.kind === 'goose' ? goosePic(c.frame) : pigPic(c.frame);
+    if (s) {
+      const k = A * 1.3;
+      ctx.globalAlpha = c.alpha;
+      ctx.setTransform(k * c.face, 0, 0, k, E + A * c.x, F + A * (c.y - c.z));
+      ctx.drawImage(s.img, -s.ax, -s.ay, s.w, s.h);
+      ctx.setTransform(A, 0, 0, A, E, F);
+    }
+    ctx.globalAlpha = 1;
   }
 
   // A building in vines (Overgrowth): vines climb it from the ground, and their leaves rustle.
@@ -2189,16 +2907,62 @@ export function createRenderer(canvas) {
       // Back to the world, so the next shot's shadow lands under it and not under this one.
       ctx.setTransform(A, 0, 0, A, E, F);
     }
-    // Meteors on their way down, from up and to the right.
+    // Meteors on their way down, from up and to the right. And the land's: the volcano's fireballs
+    // and the snowman's snowballs, in a high arc from where they were thrown.
     const m = meteorRock();
     for (const a of g.areas) {
-      if (!a || a.cancelled || a.kind !== 'meteor' || !m) continue;
+      if (!a || a.cancelled) continue;
+      if (a.kind === 'fireball' || a.kind === 'snowball') { if (Number.isFinite(a.x) && Number.isFinite(a.y)) thrownBall(S, a, shadow); continue; }
+      if (a.kind !== 'meteor' || !m) continue;
       const dur = a.duration > 0 ? a.duration : 1;
       const prog = clamp(1 - a.timeLeft / dur, 0, 1);
       const mx = a.x + 300 * (1 - prog), my = a.y - 800 * (1 - prog) - 10;
       if (outside(wr, mx, my, 120) && outside(wr, a.x, a.y, a.r)) continue;
       blit(ctx, m, mx, my, 0.7 + 0.7 * prog);
     }
+    ctx.globalAlpha = 1;
+  }
+
+  // Where a fireball or a snowball was thrown from: the volcano's crater or the snowman's hand
+  // (throwPoint), when the area's from is that landmark; otherwise high over its from. { x, y (the
+  // ground under it), z }, in a reused object.
+  const fromSpot = { x: 0, y: 0, z: 0 };
+  function throwFrom(a) {
+    const L = a.kind === 'fireball' ? throwers.fire : throwers.snow;
+    const f = a.from && Number.isFinite(a.from.x) && Number.isFinite(a.from.y) ? a.from : null;
+    if (L && (!f || Math.hypot(L.x - f.x, L.y - f.y) < 500)) { fromSpot.x = L.x; fromSpot.y = L.y; fromSpot.z = L.z; }
+    else if (f) { fromSpot.x = f.x; fromSpot.y = f.y; fromSpot.z = 260; }
+    else { fromSpot.x = a.x; fromSpot.y = a.y; fromSpot.z = 700; }
+    return fromSpot;
+  }
+
+  // A fireball or a giant snowball in the air: from where it was thrown, up in a high arc, and down
+  // on its area, with its shadow running along the ground under it. A fireball points the way it
+  // flies, flames behind; a snowball rolls over and over.
+  function thrownBall(S, a, shadow) {
+    const { wr, A, E, F } = S;
+    const fire = a.kind === 'fireball';
+    const from = throwFrom(a);
+    const dur = a.duration > 0 ? a.duration : 1;
+    const t = clamp(1 - (Number.isFinite(a.timeLeft) ? a.timeLeft : 0) / dur, 0, 1);
+    const apex = 220 + Math.hypot(a.x - from.x, a.y - from.y) * 0.2;
+    const gx = from.x + (a.x - from.x) * t, gy = from.y + (a.y - from.y) * t;
+    const z = from.z * (1 - t) + apex * 4 * t * (1 - t), y = gy - z;
+    if (outside(wr, gx, y, 120) && outside(wr, gx, gy, 80)) return;
+    if (shadow && !outside(wr, gx, gy, 60)) {
+      ctx.globalAlpha = clamp(0.5 - z / 1200, 0.12, 0.5);
+      blit(ctx, shadow, gx, gy, fire ? 0.9 : 0.8);
+    }
+    const s = fire ? fireballPic() : bigSnowball();
+    ctx.globalAlpha = 1;
+    if (!s) return;
+    const vx = a.x - from.x, vy = a.y - from.y + from.z - apex * 4 * (1 - 2 * t);
+    const rot = fire ? Math.atan2(vy, vx) : time * 5 * (vx < 0 ? -1 : 1);
+    const k = A * (fire ? 1.5 : 2.2);
+    const co = Math.cos(rot) * k, si = Math.sin(rot) * k;
+    ctx.setTransform(co, si, -si, co, E + A * gx, F + A * y);
+    ctx.drawImage(s.img, -s.ax, -s.ay, s.w, s.h);
+    ctx.setTransform(A, 0, 0, A, E, F);
   }
 
   // ---- supers ----------------------------------------------------------------------------------------
@@ -2452,6 +3216,109 @@ export function createRenderer(canvas) {
     ctx.globalAlpha = 1;
   }
 
+  // In screen px, over the whole window: fog, while game.fog lasts, coming and going over a second
+  // (fogLevel). A soft grey-white veil, and banks of it drifting slowly across the world, thin
+  // enough that everyone can still be made out. Zone names, bars, marks, and cursors go on top.
+  function drawFog(S) {
+    const { rect, ox, oy, zoom } = S;
+    ctx.globalAlpha = 0.3 * fog;
+    ctx.fillStyle = FOG;
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    const bank = haze(FOG);
+    if (bank) {
+      const cell = 560, drift = time * 14;
+      const wx0 = (rect.x - ox) / zoom, wy0 = (rect.y - oy) / zoom, wx1 = wx0 + rect.w / zoom, wy1 = wy0 + rect.h / zoom;
+      const i0 = Math.floor((wx0 - drift) / cell) - 1, i1 = Math.floor((wx1 - drift) / cell) + 1;
+      const j0 = Math.floor(wy0 / cell) - 1, j1 = Math.floor(wy1 / cell) + 1;
+      for (let i = i0; i <= i1; i++) {
+        for (let j = j0; j <= j1; j++) {
+          const h1 = hash(i * 31.7 + j * 17.3), h2 = hash(i * 7.1 + j * 13.9);
+          const x = (i + 0.5 + (h1 - 0.5) * 0.6) * cell + drift, y = (j + 0.5 + (h2 - 0.5) * 0.6) * cell;
+          ctx.globalAlpha = 0.4 * fog * (0.65 + 0.35 * Math.sin(time * 0.3 + h1 * 9));
+          blit(ctx, bank, ox + x * zoom, oy + y * zoom, (cell * (1.1 + 0.5 * h2) * zoom) / 128);
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ---- dungeon doors' signs and bars (CSS px) -------------------------------------------------------
+
+  // Over each door in sight: the monster's health while somebody is in there (or while it is still
+  // hurt from the last go), with its eyes beside it; or, while it is shut, a bar that fills as it
+  // restocks, with a "back soon" clock and some z's. Under it, the sign with its name, and a star
+  // for each level of monster.
+  function drawDoorSigns(S) {
+    const { g, wr, zoom, ox, oy, k, ts } = S;
+    for (const d of g.dungeons) {
+      if (!d || !Number.isFinite(d.x) || !Number.isFinite(d.y) || outside(wr, d.x, d.y - DOOR.h / 2, DOOR.w)) continue;
+      const sx = ox + d.x * zoom;
+      const by = oy + (d.y - DOOR.h - 8) * zoom - 8 * k;
+      const w = Math.round(64 * k), h = Math.max(4, Math.round(7 * k));
+      if (d.state === 'busy' || (d.state === 'open' && d.hp < d.maxHp - 0.5)) {
+        ctx.globalAlpha = d.state === 'busy' ? 1 : 0.75;
+        bar(sx - w / 2, by, w, h, d.hp / (d.maxHp || 1), MONSTER);
+        monsterEyes(sx - w / 2 - 10 * k, by + h / 2, k);
+        ctx.globalAlpha = 1;
+      } else if (d.state === 'shut') {
+        const f = 1 - clamp(d.shutLeft / (RULES.dungeon.restock || 1), 0, 1);
+        bar(sx - w / 2, by, w, h, f, RESTOCK);
+        clockFace(sx - w / 2 - 10 * k, by + h / 2, 7 * k, f);
+        snooze(sx + w / 2 + 3 * k, by + h / 2, k, ts, d.index);
+      }
+      if (zoom >= 0.6 && d.name) doorSign(S, d, sx, oy + (d.y + 26) * zoom + 4 * k);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // A hand-painted sign with a dungeon's name, and a star under it for each level of its monster.
+  function doorSign(S, d, sx, top) {
+    const { ts } = S;
+    const size = Math.round(Math.max(12, 14 * ts));
+    ctx.font = `italic bold ${size}px ${SERIF}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const pw = ctx.measureText(d.name).width + 18 * ts, ph = size + 9 * ts;
+    ctx.beginPath(); rrectPath(ctx, sx - pw / 2, top, pw, ph, 4 * ts);
+    ctx.globalAlpha = 0.95;
+    ctx.fillStyle = SIGN_WOOD; ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 2.2; ctx.strokeStyle = OUTLINE; ctx.stroke();
+    for (const s of [-1, 1]) {
+      ctx.beginPath(); ctx.arc(sx + s * (pw / 2 - 5 * ts), top + ph / 2, 1.3 * ts, 0, TAU);
+      ctx.fillStyle = '#7a5236'; ctx.fill();
+    }
+    ctx.fillStyle = '#6b3f26';
+    ctx.fillText(d.name, sx, top + ph / 2 + 1);
+    const st = PICS.star('#ffd84a'), n = clamp(Math.round(d.level) || 1, 1, 9);
+    if (st) for (let i = 0; i < n; i++) blit(ctx, st, sx + (i - (n - 1) / 2) * 15 * ts, top + ph + 8 * ts, ts);
+  }
+
+  // The monster's eyes, by its health bar: all anybody ever sees of it.
+  function monsterEyes(x, y, k) {
+    for (const s of [-1, 1]) {
+      const ex = x + s * 3.4 * k;
+      ctx.beginPath(); ctx.ellipse(ex, y, 3 * k, 3.8 * k, 0, 0, TAU);
+      ctx.fillStyle = '#fffbe8'; ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = OUTLINE; ctx.stroke();
+      ctx.beginPath(); ctx.arc(ex + 0.7 * k, y + 0.9 * k, 1.5 * k, 0, TAU);
+      ctx.fillStyle = OUTLINE; ctx.fill();
+    }
+  }
+
+  // A little clock, its hand going round once while a dungeon restocks.
+  function clockFace(x, y, r, f) {
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+    ctx.fillStyle = OFF_WHITE; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = OUTLINE; ctx.stroke();
+    const a = -Math.PI / 2 + f * TAU;
+    ctx.beginPath();
+    ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * r * 0.72, y + Math.sin(a) * r * 0.72);
+    ctx.moveTo(x, y); ctx.lineTo(x + r * 0.42, y);
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 1.6; ctx.stroke();
+  }
+
   // ---- signs over heads (CSS px) --------------------------------------------------------------------
 
   function drawPennants(S) {
@@ -2555,6 +3422,8 @@ export function createRenderer(canvas) {
       const w = Math.max(12, Math.round((16 + (u.radius || 12)) * Math.min(k, zoom * 1.05))), h = Math.max(3, Math.round(4 * Math.min(1, zoom + 0.2)));
       const sx = ox + u.x * zoom, sy = oy + (u.y + top) * zoom - 7 * k - (me !== null && u.owner === me && Number.isInteger(u.party) ? 20 * k : 0);
       bar(sx - w / 2, sy, w, h, u.hp / (u.maxHp || 1), c);
+      // Dungeon armor: a little shield by the bar.
+      if (u.armored) blit(ctx, MARKS.shield(), sx - w / 2 - 6 * k, sy + h / 2, k * 0.85);
     }
   }
 
@@ -2598,18 +3467,23 @@ export function createRenderer(canvas) {
 
   function drawMarks(S) {
     const { me, zoom, ox, oy, k } = S;
-    const nets = fx.nets, clockNow = fx.clock;
+    const nets = fx.nets, frozen = fx.frozen, clockNow = fx.clock, frost = RULES.effects.snowballs.stun + 0.15;
     for (const u of visUnits) {
       const st = u.status;
       // A Wolf in Sheep's Clothing nobody has noticed is a plain sheep to the other side: no marks.
       if (!st || sheepHere(u)) continue;
       const sx = ox + u.x * zoom, footY = oy + u.y * zoom;
-      // A Wrangler's net goes over the unit it caught; other roots grab its feet.
+      // A Wrangler's net goes over the unit it caught; other roots grab its feet. A giant snowball's
+      // ice goes round the unit it froze, while it is stuck.
       const netted = st.root > 0 && nets.size > 0 && clockNow - (nets.get(u.id) ?? -99) < NET_SHOW;
+      const iced = st.stun > 0 && frozen.size > 0 && clockNow - (frozen.get(u.id) ?? -99) < frost;
       ctx.globalAlpha = 1;
       if (st.root > 0 && !netted) blit(ctx, MARKS.roots(), sx, footY + 2 * zoom, zoom * (u.radius / 12) * 0.95);
       if (st.slow > 0 && wallows.length && inMire(u)) blit(ctx, MARKS.mud(), sx, footY + 2 * zoom, zoom * (u.radius / 12) * 0.9);
       if (netted) blit(ctx, MARKS.net(), sx, footY + 3 * zoom, zoom * clamp(-headOf(u) * 0.95, 26, 110) / 44);
+      if (iced) blit(ctx, MARKS.ice(), sx, footY + 4 * zoom, zoom * clamp(-headOf(u) * 1.02, 28, 118) / 44);
+      // Dungeon armor: a glint runs across it now and then.
+      if (u.armored) armorGlint(u, sx, oy, zoom, k);
       // Frightened: a puff of dust at its heels and lines behind it, the way it is running.
       if (st.fear > 0) dashLines(u, sx, footY, zoom, k);
       // Full Moon: a moon-yellow glint now and then on every unit of the player whose moon is up.
@@ -2643,7 +3517,9 @@ export function createRenderer(canvas) {
         const x = sx + (i - (n - 1) / 2) * 17 * k;
         i++;
         if (m === 'stun') {
-          // Stopped to think, by a Sphinx: a "?" bobs over it. Otherwise, stars go round.
+          // Frozen stiff: the ice says so. Stopped to think, by a Sphinx: a "?" bobs over it.
+          // Otherwise, stars go round.
+          if (iced) continue;
           if (riddlers.length && thinking(u)) {
             blit(ctx, MARKS.think(), x, y - 4 * k - Math.abs(Math.sin(time * 4 + u.id)) * 4 * k, k * (1.35 + 0.08 * Math.sin(time * 9 + u.id)));
             continue;
@@ -2676,6 +3552,22 @@ export function createRenderer(canvas) {
       const top = topOf(b.faction, b.kind, true);
       blit(ctx, MARKS.riddle(), ox + b.x * zoom, oy + (b.y + top) * zoom - 34 * k - age * 10 * k, k * 1.25 * pop);
     }
+    ctx.globalAlpha = 1;
+  }
+
+  // A unit in dungeon armor (u.armored): every couple of seconds a glint runs across it.
+  function armorGlint(u, sx, oy, zoom, k) {
+    const ph = (time * 0.45 + hash(u.id * 1.7)) % 1;
+    if (ph > 0.2) return;
+    const f = ph / 0.2, r = (u.radius || 12) * zoom, top = headOf(u), a = Math.sin(f * Math.PI);
+    const x = sx - r + 2 * r * f, y = oy + (u.y + top * 0.5) * zoom - (f - 0.5) * 8 * k;
+    // A streak of shine across it, and a twinkle at its head.
+    ctx.lineCap = 'round';
+    ctx.globalAlpha = 0.75 * a;
+    ctx.lineWidth = 3 * k; ctx.strokeStyle = '#ffffff';
+    ctx.beginPath(); ctx.moveTo(x - 7 * k, y + 9 * k); ctx.lineTo(x + 5 * k, y - 6 * k); ctx.stroke();
+    ctx.globalAlpha = a;
+    blit(ctx, PICS.sparkle('#ffffff'), x + 5 * k, y - 6 * k, k * (1.1 + 0.9 * a));
     ctx.globalAlpha = 1;
   }
 
@@ -2785,6 +3677,16 @@ export function createRenderer(canvas) {
       q.n++; q.x += u.x; q.y += u.y;
       if (!q.seen) {
         if (inBox(box, ox + u.x * zoom, oy + (u.y - 20) * zoom)) q.seen = true;
+      }
+    }
+    // A party all down a dungeon is where its door is.
+    if (g.dungeons) for (const d of g.dungeons) {
+      if (!d || d.owner !== me || d.state !== 'busy' || !Array.isArray(d.inside)) continue;
+      for (const r of d.inside) {
+        const q = partyAt[r.party];
+        if (!q || q.n) continue;
+        q.n = 1; q.x = d.x; q.y = d.y;
+        q.seen = inBox(box, ox + d.x * zoom, oy + (d.y - 20) * zoom);
       }
     }
     const placed = [];
@@ -2922,7 +3824,11 @@ export function createRenderer(canvas) {
     desert: 'As seen by a passing vulture. A friendly one.',
     snow: 'As seen by a passing snowflake.',
     volcano: 'As seen by a very brave bird.',
+    castle: 'As seen by the royal pigeon, on its day off.',
+    piggy: 'As seen by a flying pig. It happens.',
   };
+  // In fog, nobody sees much of anything.
+  const OVERVIEW_FOG = 'As seen by nobody. It is very foggy.';
 
   function drawOverview(rect, g, views) {
     if (!ctx || !rect || !(rect.w > 4 && rect.h > 4)) return;
@@ -2943,7 +3849,7 @@ export function createRenderer(canvas) {
     const theme = g && g.map ? g.map.theme : 'meadow';
     ctx.font = `italic ${Math.round(Math.max(12, ts * 0.7))}px ${SERIF}`;
     ctx.fillStyle = '#cfcac2';
-    ctx.fillText(OVERVIEW_CAPTIONS[theme] || OVERVIEW_CAPTIONS.meadow, rect.x + pad + tw + ts * 0.6, rect.y + pad + ts * 0.85);
+    ctx.fillText(fog > 0.5 ? OVERVIEW_FOG : OVERVIEW_CAPTIONS[theme] || OVERVIEW_CAPTIONS.meadow, rect.x + pad + tw + ts * 0.6, rect.y + pad + ts * 0.85);
     const top = Math.round(pad * 1.6 + ts);
     const inner = { x: rect.x + pad, y: rect.y + top, w: rect.w - pad * 2, h: rect.h - top - pad };
     if (minimap && g && inner.w > 10 && inner.h > 10) fenced('overview', () => minimap.draw(ctx, inner, g, null, { views: views || seenViews, time, big: true }));

@@ -1,5 +1,5 @@
-// Tests for the rules: money, building, war parties, fighting, zones, walls, rounds, keeps, the end,
-// and a long soak of random play. Run with: node --test test/sim.test.mjs
+// Tests for the rules: money, building, war parties, fighting, zones, walls, dungeons, terrain
+// effects, rounds, keeps, the end, and a long soak of random play. Run with: node --test test/sim.test.mjs
 //
 // The special rules (static abilities, actions, special traits) are tested elsewhere. These tests
 // pick factions whose statics do not touch what is being measured, so they keep passing once the
@@ -9,16 +9,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createGame, spawnUnit, damage, raze, kill, heal, holdAt, addArea, unitsNear, enemiesNear, buildingsNear, addStatus, refreshUnit,
-  wallInWay,
+  wallInWay, launch, setTarget,
 } from '../src/sim/game.js';
 import {
   RULES, FACTIONS, FACTION_ORDER, UNIT_KEYS, UPGRADES, UPGRADE_ORDER, DIFFICULTY, PLAYER_COLORS, PARTIES, PROJECTILES, BUILD_KINDS,
   BUILDING_KINDS, WALL_MATERIALS,
 } from '../src/sim/config.js';
 import { validateMap } from '../src/sim/nav.js';
+import { placesFor } from '../src/sim/effects.js';
 import { createBots } from '../src/sim/bots.js';
 import { makeRng } from '../src/sim/rng.js';
-import { TINY } from './helpers/tinymap.mjs';
+import { TINY, TINY_DEN, LONG } from './helpers/tinymap.mjs';
+import { dungeonsHold, insidePop } from './helpers/dungeons.mjs';
+import { effectsHold, intoHomes, HAZARD_AREAS, HAZARD_HITS } from './helpers/effects.mjs';
 
 // ------------------------------------------------------------------------------------------------
 // Helpers
@@ -98,6 +101,7 @@ function snapshot(g) {
     buildings: g.buildings.map((b) => [b.id, b.kind, b.owner, b.hp, b.built]),
     zones: g.zones.map((z) => [z.owner, z.capture.by, z.capture.progress]),
     projectiles: g.projectiles.map((p) => [p.x, p.y, p.z]),
+    dungeons: g.dungeons.map((d) => [d.state, d.level, d.hp, d.owner, d.inside, d.shutLeft, d.cleared]),
   });
 }
 
@@ -117,7 +121,14 @@ function randomCommand(g, p, r) {
     const routes = g.routesFor(p.id);
     return routes.length ? { type: 'march', party: r.int(3), route: r.pick(routes).id } : null;
   }
-  if (roll < 0.82) return { type: 'order', party: r.chance(0.3) ? null : r.int(3), x: r() * g.map.width, y: r() * g.map.height };
+  if (roll < 0.82) {
+    // On a map with dungeons, often an order into one, somewhere within reach of its door.
+    if (g.dungeons.length && r.chance(0.4)) {
+      const d = r.pick(g.dungeons), a = r() * Math.PI * 2, far = r() * RULES.dungeon.radius;
+      return { type: 'order', party: r.chance(0.2) ? null : r.int(3), x: d.x + Math.cos(a) * far, y: d.y + Math.sin(a) * far };
+    }
+    return { type: 'order', party: r.chance(0.3) ? null : r.int(3), x: r() * g.map.width, y: r() * g.map.height };
+  }
   if (roll < 0.9) {
     const mine = g.buildings.filter((b) => b.owner === p.id && b.kind === 'barracks');
     if (!mine.length) return null;
@@ -189,11 +200,14 @@ function invariants(g) {
       for (const key of party.reserve) pop += units[key].pop;
     }
     for (const u of g.units) if (u.owner === p.id && u.party !== null) pop += u.def.pop;
+    pop += insidePop(g, p); // units in a dungeon take room too
     assert.equal(p.pop, pop, `player ${p.id} pop ${p.pop}, but it counts ${pop} ${at}`);
     assert.ok(p.pop <= p.popCap, `player ${p.id} pop ${p.pop} over ${p.popCap} ${at}`);
   }
   for (const z of g.zones) assert.ok(z.capture.progress >= 0 && z.capture.progress <= 1);
   wallsHold(g, at);
+  dungeonsHold(g, at);
+  effectsHold(g, at);
 }
 
 // The walls are all in order, and nobody stepped into an enemy wall this step from outside.
@@ -404,10 +418,11 @@ test('a new game is laid out from the map', () => {
     assert.equal(p.home, p.keep);
     assert.deepEqual(Object.keys(p.unlocked).sort(), ['archer', 'barracks', 'conscript', 'mine', 'tower', 'wall']);
     assert.equal(p.parties.length, 3);
-    for (const party of p.parties) assert.deepEqual([party.reserve, party.count, party.route, party.order, party.state], [[], 0, null, null, 'home']);
+    for (const party of p.parties) assert.deepEqual([party.reserve, party.count, party.inside, party.route, party.order, party.state], [[], 0, 0, null, null, 'home']);
     assert.equal(p.offers, null);
-    assert.deepEqual(Object.values(p.stats), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert.deepEqual(Object.values(p.stats), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert.equal(p.stats.supers, 0);
+    assert.equal(p.stats.dungeons, 0);
     const fs = FACTIONS[p.faction].super;
     assert.deepEqual(p.super, { id: fs.id, unlocked: false, cooldown: 0, max: fs.cooldown, radius: fs.radius, active: 0 });
     assert.deepEqual([p.owned.special2, p.done.special2], [0, 0]);
@@ -426,6 +441,7 @@ test('a new game is laid out from the map', () => {
   assert.deepEqual(g.zones[2].spots, [8, 9, 10]);
   assert.deepEqual(g.walls, []);
   assert.ok(g.zones.every((z) => z.wall === null));
+  assert.deepEqual(g.dungeons, [], 'TINY has no dungeons');
   assert.deepEqual(ofType(g.takeEvents(), 'round_start'), [{ type: 'round_start', round: 1 }]);
   assert.throws(() => createGame({ map: TINY, players: [{ faction: 'men' }] }));
   assert.throws(() => createGame({ map: TINY, players: [{ faction: 'men' }, { faction: 'pirates' }] }));
@@ -1888,6 +1904,1341 @@ test('400 units fighting cost well under 1.5 ms a step with four walls standing'
   assert.ok(mean < 1.5, `mean step ${mean.toFixed(3)} ms`);
   wallsHold(g);
   console.log(`# 400 units, ${fighting} fighting, four walls: ${mean.toFixed(3)} ms a step on average`);
+});
+
+test('a zone that starts walled has its wall up as the game is made: finished, free, tougher, and from then on like any other', async (t) => {
+  let maps;
+  try { maps = await import('../src/sim/maps.js'); } catch { t.skip('src/sim/maps.js is not there yet'); return; }
+  // The meadow, with start walls round seat 0's yard (twice as tough), its forward zone (owned), and
+  // the middle (nobody's, so no wall).
+  const map = structuredClone(maps.MAPS.meadow);
+  const zi = (id) => map.zones.findIndex((z) => z.id === id);
+  map.zones[zi('home0')].startWall = { hp: 2 };
+  map.zones[zi('fore0')].startWall = { hp: 1 };
+  map.zones[zi('middle')].startWall = { hp: 3 };
+  const g = createGame({ map, seed: 1, players: map.slots.map(() => ({ faction: 'men', kind: 'human' })) });
+  const p = g.players[0];
+  assert.deepEqual(g.walls.map((w) => [w.zone, w.owner, w.built]).sort(), [[zi('home0'), 0, 1], [zi('fore0'), 0, 1]].sort());
+  for (const w of g.walls) {
+    const hp = w.zone === zi('home0') ? 2 : 1;
+    assert.equal(g.zones[w.zone].wall, w.id);
+    assert.equal(gatesOf(g, w).length, g.wallPlan(w.zone).gates.length, 'a gate on every road in');
+    for (const b of gatesOf(g, w)) {
+      assert.deepEqual([b.kind, b.owner, b.built, b.zone, b.wall], ['wall', 0, 1, w.zone, w.id]);
+      assert.ok(near(b.maxHp, 1100 * hp) && near(b.hp, b.maxHp), `${b.hp} of ${b.maxHp}`);
+    }
+  }
+  assert.equal(g.zones[zi('middle')].wall, null, 'nobody owns the middle, so nobody walls it');
+  // Free, and not something anyone built: no money spent, nothing counted, and nothing said.
+  assert.deepEqual([p.gold, p.stats.spent, p.stats.built], [RULES.startGold, 0, 0]);
+  assert.equal(p.done.wall, p.owned.wall);
+  assert.deepEqual(g.takeEvents().map((e) => e.type), ['round_start']);
+  assert.deepEqual(g.canWall(0, zi('home0')), { ok: false, reason: 'walled' });
+  assert.equal(g.costOf(0, 'wall'), 140 + 2 * RULES.costStep.wall, 'they count, as walls do, toward the price of the next');
+  // Stronger bricks make its gates stronger still.
+  g.applyUpgrade(0, 'b_bricks');
+  const home = g.walls.find((w) => w.zone === zi('home0'));
+  for (const b of gatesOf(g, home)) assert.ok(near(b.maxHp, 1100 * 2 * 1.25) && near(b.hp, b.maxHp));
+  // It keeps an enemy out like any wall.
+  const foe = spawnUnit(g, 2, 'conscript', home.x, home.y - home.r - 60, { post: { x: home.x, y: home.y } });
+  run(g, 3);
+  assert.ok(Math.hypot(foe.x - home.x, foe.y - home.y) >= home.r, 'held at the wall');
+  invariants(g);
+  // It falls like any wall, and goes up again at the price, as tough as any other.
+  const events = [];
+  damage(g, gatesOf(g, home)[0], 1e7, smash(2, 1));
+  for (const e of g.takeEvents()) events.push(e);
+  assert.equal(ofType(events, 'breach').length, 1);
+  assert.equal(g.zones[zi('home0')].wall, null);
+  g.grant(0, 1000);
+  const before = p.gold, price = g.costOf(0, 'wall');
+  assert.equal(price, 140 + RULES.costStep.wall, 'one other wall still stands');
+  assert.ok(g.command(0, { type: 'wall', zone: zi('home0') }).ok);
+  assert.equal(p.gold, before - price);
+  const again = g.walls.find((w) => w.zone === zi('home0'));
+  for (const b of gatesOf(g, again)) assert.ok(b.built === 0 && near(b.maxHp, 1100 * 1.25), 'the usual health, with the bricks');
+  run(g, RULES.buildTime + 0.05);
+  assert.equal(again.built, 1);
+  invariants(g);
+});
+
+test('a start wall needs an owner and a road in: a zone no road crosses gets none', () => {
+  const map = structuredClone(TINY);
+  map.zones.push({ id: 'nook', name: 'The Nook', x: 1180, y: 1250, r: 110, owner: 0, startWall: { hp: 2 }, spots: [{ x: 1180, y: 1200 }, { x: 1180, y: 1300 }] });
+  map.zones[1].startWall = { hp: 1.5 };
+  const g = make({ map, kinds: ['human', 'human'] });
+  assert.deepEqual(g.walls.map((w) => [w.zone, w.owner]), [[1, 1]], 'only the yard, for its seat');
+  assert.equal(g.zones[3].wall, null);
+  for (const b of gatesOf(g, g.walls[0])) assert.ok(near(b.maxHp, 1100 * 1.5));
+  invariants(g);
+});
+
+// ------------------------------------------------------------------------------------------------
+// Dungeons
+// ------------------------------------------------------------------------------------------------
+
+// Units of a party, made standing round a dungeon's door, and sent into it. They go in at the next
+// zone tick (a fifth of a second), unless something stops them.
+function delve(g, owner, keys, { party = 0, d = g.dungeons[0], dx = 0, dy = 40 } = {}) {
+  const us = keys.map((k, i) => {
+    const x = d.x + dx + ((i % 4) - 1.5) * 26, y = d.y + dy + Math.floor(i / 4) * 26;
+    return spawnUnit(g, owner, k, x, y, { party, post: { x, y } });
+  });
+  assert.ok(g.command(owner, { type: 'order', party, x: d.x, y: d.y }).ok);
+  return us;
+}
+
+// A monster that cannot be beaten, for watching a fight in there.
+const endless = (d) => { d.hp = d.maxHp = 1e9; return d; };
+// A shut dungeon open again at once, as it was (not a level up), for another go.
+const reopen = (d) => { d.state = 'open'; d.shutLeft = 0; d.hp = d.maxHp; return d; };
+// Money comes in as the seconds pass, as well as from a dungeon: this much slack is the idle income
+// of a blow or two.
+const PAY = 5;
+
+// Counts the game's draws from its rng from now on (count()), and gives out numbers loaded into it
+// (load(...)) before its own.
+function drawsOf(g) {
+  const real = g.rng, queue = [];
+  let n = 0;
+  const rng = () => { n++; return queue.length ? queue.shift() : real(); };
+  g.rng = Object.assign(rng, { range: real.range, int: real.int, pick: real.pick, chance: real.chance, shuffle: real.shuffle });
+  return { count: () => n, load: (...values) => queue.push(...values) };
+}
+
+// Beats the monster at the next blow, with the loot roll given.
+function winWith(g, d, ...rolls) {
+  const draws = drawsOf(g);
+  draws.load(...rolls);
+  d.hp = 0.001;
+  const events = [];
+  until(g, () => d.state === 'shut', RULES.dungeon.tick + 0.1, 1 / 60, events);
+  assert.equal(d.state, 'shut');
+  return { events, draws: draws.count() };
+}
+
+test('a map with no dungeons has none, and an order anywhere on it is a plain order', () => {
+  const g = make({ kinds: ['human', 'human'] });
+  assert.deepEqual(g.dungeons, []);
+  assert.equal(g.dungeonNear(1100, 900), null);
+  g.grant(0, 100);
+  assert.ok(g.command(0, { type: 'recruit', unit: 'conscript', party: 0 }).ok);
+  assert.ok(g.command(0, { type: 'order', party: 0, x: 1100, y: 900 }).ok);
+  assert.deepEqual(g.players[0].parties[0].order, { x: 1100, y: 900 });
+  assert.equal(ofType(g.takeEvents(), 'order')[0].dungeon, null);
+  const events = run(g, 30);
+  assert.equal(ofType(events, 'dungeon').length, 0);
+  const [u] = unitsOf(g, 0);
+  assert.ok(Math.hypot(u.x - 1100, u.y - 900) < 20, 'it holds the spot');
+  assert.equal(g.players[0].parties[0].state, 'holding');
+});
+
+test('a dungeon starts open at level 1, and an order within reach of its door is an order into it', () => {
+  const D = RULES.dungeon;
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  assert.deepEqual(g.dungeons, [{
+    index: 0, id: 'cellar', name: 'the Test Cellar', x: 1100, y: 900, state: 'open', level: 1, hp: D.hp, maxHp: D.hp,
+    owner: null, inside: [], shutLeft: 0, cleared: 0, fightT: 0,
+  }]);
+  assert.equal(g.dungeonNear(1100 + D.radius - 1, 900, D.radius), d);
+  assert.equal(g.dungeonNear(1100 + D.radius + 1, 900, D.radius), null);
+  assert.equal(g.dungeonNear(0, 0), d, 'with no limit, the nearest door at all');
+  g.grant(0, 500);
+  for (const party of [0, 1]) assert.ok(g.command(0, { type: 'recruit', unit: 'conscript', party }).ok);
+  const parties = g.players[0].parties;
+  // Just inside the reach: into the dungeon, to the door itself.
+  assert.ok(g.command(0, { type: 'order', party: 0, x: 1100 - D.radius * 0.6, y: 900 + D.radius * 0.7 }).ok);
+  assert.deepEqual(parties[0].order, { x: 1100, y: 900, dungeon: 0 });
+  assert.deepEqual([parties[0].plan.x, parties[0].plan.y], [1100, 900]);
+  assert.equal(parties[0].state, 'holding');
+  const ev = ofType(g.takeEvents(), 'order')[0];
+  assert.deepEqual([ev.player, ev.party, ev.x, ev.y, ev.dungeon], [0, 0, 1100, 900, 0]);
+  // Just outside it: a plain order, to where it was given.
+  assert.ok(g.command(0, { type: 'order', party: 0, x: 1100 + D.radius + 1, y: 900 }).ok);
+  assert.deepEqual(parties[0].order, { x: 1100 + D.radius + 1, y: 900 });
+  assert.equal(ofType(g.takeEvents(), 'order')[0].dungeon, null);
+  // Every party at once.
+  assert.ok(g.command(0, { type: 'order', party: null, x: 1110, y: 890 }).ok);
+  assert.deepEqual(parties.map((p) => p.order), [{ x: 1100, y: 900, dungeon: 0 }, { x: 1100, y: 900, dungeon: 0 }, null]);
+});
+
+test('a party sent into a dungeon walks there and goes in, quietly: off the map, but still in its party and taking room', () => {
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = endless(g.dungeons[0]);
+  const p = g.players[0], party = p.parties[0];
+  g.grant(0, 2000);
+  for (let i = 0; i < 8; i++) assert.ok(g.command(0, { type: 'recruit', unit: i % 4 === 3 ? 'archer' : 'conscript', party: 0 }).ok);
+  assert.ok(g.command(0, { type: 'order', party: 0, x: 1100, y: 900 }).ok);
+  const spawned = new Map();
+  const events = [];
+  const took = until(g, () => {
+    for (const u of g.units) { if (!spawned.has(u.id)) spawned.set(u.id, u); tanky(u); }
+    return d.inside.length === 8;
+  }, 60, 1 / 60, events);
+  assert.ok(took < 60, `all eight went in (${d.inside.length})`);
+  invariants(g);
+  // Off the map, with no fuss.
+  assert.equal(unitsOf(g, 0).length, 0);
+  assert.equal(ofType(events, 'death').length, 0, 'nobody fell');
+  assert.equal(p.stats.lost, 0);
+  // But still theirs: in the party, taking room, and the party is delving.
+  assert.deepEqual([party.count, party.inside, party.state, p.pop], [8, 8, 'delving', 8]);
+  assert.deepEqual([d.state, d.owner], ['busy', 0]);
+  const enters = ofType(events, 'dungeon').filter((e) => e.phase === 'enter');
+  assert.equal(enters.length, 8, 'one enter for each');
+  assert.equal(new Set(enters.map((e) => e.id)).size, 8);
+  for (const e of enters) {
+    assert.deepEqual(Object.keys(e).sort(), ['dungeon', 'id', 'phase', 'player', 'type', 'unit', 'x', 'y']);
+    assert.deepEqual([e.dungeon, e.player, e.x, e.y, e.unit], [0, 0, 1100, 900, spawned.get(e.id).type]);
+    assert.equal(g.unitById(e.id), null, 'gone from the map');
+  }
+  // Front first: the Militia, then the Bowmen.
+  assert.deepEqual(d.inside.map((r) => r.key), ['conscript', 'conscript', 'conscript', 'conscript', 'conscript', 'conscript', 'archer', 'archer']);
+  for (const r of d.inside) {
+    assert.deepEqual(Object.keys(r).sort(), ['armored', 'hp', 'key', 'lane', 'litterT', 'maxHp', 'party', 'pups', 'reborn']);
+    assert.deepEqual([r.maxHp, r.party, r.armored, r.reborn, r.pups, r.litterT], [1e7, 0, false, false, null, 0]);
+    assert.ok(r.hp > 1e7 - 1000 && r.hp <= r.maxHp);
+  }
+  // The room they take is still taken (on a smaller cap, so the reserves do not fill first).
+  p.popCap = 14;
+  let bought = 0;
+  while (g.command(0, { type: 'recruit', unit: 'conscript', party: 1 }).ok) bought++;
+  assert.equal(bought, 6);
+  assert.equal(p.pop, 14);
+  assert.deepEqual(g.command(0, { type: 'recruit', unit: 'conscript', party: 0 }), { ok: false, reason: 'pop' });
+  run(g, 2);
+  invariants(g);
+});
+
+test('a unit that goes into a dungeon is let go by everything that aimed at it', () => {
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = endless(g.dungeons[0]);
+  const [ours] = delve(g, 0, ['conscript'], { dy: 60 });
+  ours.fights = false;   // it does not stop to fight back
+  const them = spawnUnit(g, 1, 'archer', d.x + 150, d.y + 60, { post: { x: d.x + 150, y: d.y + 60 } });
+  them.fights = false;
+  setTarget(them, ours);
+  const keep = keepOf(g, 1);
+  keep.tgt = ours; keep.target = ours.id;
+  const shot = launch(g, { kind: 'arrow', from: them, owner: 1, team: 1, x: them.x, y: them.y, target: ours, dmg: 30, homing: true, via: 'shot' });
+  const events = run(g, 0.3);
+  assert.ok(ours.dead && d.inside.length === 1, 'in it went');
+  assert.equal(ofType(events, 'death').length, 0);
+  assert.deepEqual([them.tgt, them.target, keep.tgt, keep.target], [null, null, null, null]);
+  events.push(...run(g, 1));
+  assert.ok(shot.done, 'the arrow came down');
+  assert.equal(events.filter((e) => e.type === 'hit' && e.target === ours.id).length, 0, 'and hit nothing');
+  invariants(g);
+});
+
+test('in a dungeon the party hits the monster, the monster hits the front, and a beaten unit goes home for a snack', () => {
+  const D = RULES.dungeon, men = FACTIONS.men.units;
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = endless(g.dungeons[0]);
+  const p = g.players[0];
+  g.applyUpgrade(0, 'b_blades');
+  delve(g, 0, ['catapult', 'archer', 'conscript', 'conscript']);
+  const events = [];
+  until(g, () => d.inside.length === 4, 1, 1 / 60, events);
+  // Melee at the front, then shooters, then siege; the nearer first, among alike.
+  assert.deepEqual(d.inside.map((r) => r.key), ['conscript', 'conscript', 'archer', 'catapult']);
+  assert.ok(d.fightT < 1 / 30);
+  const front = d.inside[0], second = d.inside[1];
+  run(g, D.tick * 3, 1 / 60);
+  // Three blows each way. Each unit hits by its harm over its time between swings, with its owner's
+  // Sharper Stuff.
+  const harm = (2 * men.conscript.dmg / men.conscript.cd + men.archer.dmg / men.archer.cd + men.catapult.dmg / men.catapult.cd) * p.mods.unitDmg;
+  assert.ok(near(d.maxHp - d.hp, 3 * harm * D.tick, 1e-6), `the monster took ${d.maxHp - d.hp}`);
+  assert.ok(near(front.hp, men.conscript.hp - 3 * D.dmg * D.tick, 1e-6), `the front took ${men.conscript.hp - front.hp}`);
+  assert.equal(second.hp, men.conscript.hp, 'only the front is hit');
+  // On it goes till everyone is home for a snack, front to back.
+  until(g, () => d.state === 'open', 120, 1 / 60, events);
+  const said = ofType(events, 'dungeon');
+  assert.deepEqual(said.filter((e) => e.phase === 'snack').map((e) => e.unit), ['conscript', 'conscript', 'archer', 'catapult']);
+  for (const e of said.filter((x) => x.phase !== 'enter')) assert.deepEqual([e.dungeon, e.player, e.x, e.y], [0, 0, 1100, 900]);
+  assert.deepEqual(said.at(-1), { type: 'dungeon', phase: 'fail', dungeon: 0, player: 0, x: 1100, y: 900, out: 0 });
+  assert.equal(p.stats.lost, 4, 'each one counts as lost');
+  assert.equal(ofType(events, 'death').length, 0);
+  assert.deepEqual([d.state, d.owner, d.inside], ['open', null, []]);
+  const party = p.parties[0];
+  assert.deepEqual([party.count, party.inside, party.state, p.pop], [0, 0, 'home', 0]);
+  invariants(g);
+});
+
+test('the monster is a level tougher each time: its health and harm grow, and so does the money', () => {
+  const D = RULES.dungeon;
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  const [u] = delve(g, 0, ['veteran']);
+  tanky(u);
+  run(g, 0.3);
+  d.level = 3;
+  d.hp = 1e9;
+  run(g, D.tick * 2 - 0.25);
+  assert.ok(near(1e7 - d.inside[0].hp, 2 * (D.dmg + 2 * D.dmgStep) * D.tick, 1e-6), 'a level 3 monster hits harder');
+  d.level = 3; d.maxHp = D.hp + 2 * D.hpStep;
+  const before = g.players[0].gold;
+  const { events } = winWith(g, d, 0);
+  const loot = ofType(events, 'dungeon').find((e) => e.phase === 'loot');
+  assert.equal(loot.amount, D.gold + 2 * D.goldStep);
+  assert.ok(near(g.players[0].gold - before, D.gold + 2 * D.goldStep, PAY));
+  // It opens again a level up, fresh, and never past the top level.
+  d.level = D.maxLevel;
+  run(g, D.restock + 0.1);
+  assert.deepEqual([d.state, d.level, d.hp, d.maxHp], ['open', D.maxLevel, D.hp + D.hpStep * (D.maxLevel - 1), D.hp + D.hpStep * (D.maxLevel - 1)]);
+});
+
+test('winning: money, one draw, the winners step out by the door and hold there, and it shuts, then restocks a level up', () => {
+  const D = RULES.dungeon;
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  const p = g.players[0], party = p.parties[0];
+  const us = delve(g, 0, ['conscript', 'conscript', 'archer']);
+  us[0].hp = 60;
+  run(g, 0.3);
+  assert.equal(d.inside.length, 3);
+  const hps = d.inside.map((r) => r.hp);
+  const gold = p.gold, earned = p.stats.earned;
+  const { events, draws } = winWith(g, d, 0.1);
+  // One draw for the loot, and two for each unit that steps out (as for any unit, see spawnUnit).
+  assert.equal(draws, 1 + 2 * 3);
+  const loot = ofType(events, 'dungeon').filter((e) => e.phase === 'loot');
+  assert.deepEqual(loot, [{ type: 'dungeon', phase: 'loot', dungeon: 0, player: 0, x: 1100, y: 900, loot: 'gold', amount: D.gold, upgrade: null }]);
+  assert.ok(near(p.gold - gold, D.gold, PAY) && near(p.stats.earned - earned, D.gold, PAY));
+  assert.deepEqual([p.stats.dungeons, d.cleared], [1, 1]);
+  assert.deepEqual([d.state, d.shutLeft, d.owner, d.hp, d.inside], ['shut', D.restock, null, 0, []]);
+  // Out they come, round the door, as they went in.
+  const out = unitsOf(g, 0);
+  assert.equal(out.length, 3);
+  assert.equal(ofType(events, 'spawn').length, 3);
+  assert.deepEqual(out.map((u) => u.hp).sort(), hps.slice().sort());
+  for (const u of out) {
+    assert.ok(!us.includes(u), 'a new unit');
+    assert.ok(Math.hypot(u.x - d.x, u.y - d.y) < 60, 'by the door');
+    assert.deepEqual([u.party, u.job, u.life, u.source], [0, 'post', 0, null]);
+  }
+  // Its job is done: the party holds by the door.
+  assert.deepEqual(party.order, { x: 1100, y: 900 });
+  assert.deepEqual([party.state, party.count, party.inside], ['holding', 3, 0]);
+  invariants(g);
+  // Shut for a while, then open again, a level up, fresh. They do not go back in by themselves.
+  let said = run(g, D.restock - 0.5);
+  assert.equal(d.state, 'shut');
+  said = said.concat(run(g, 5));
+  assert.deepEqual(ofType(said, 'dungeon'), [{ type: 'dungeon', phase: 'open', dungeon: 0, player: null, x: 1100, y: 900 }]);
+  assert.deepEqual([d.state, d.level, d.hp, d.maxHp, d.shutLeft], ['open', 2, D.hp + D.hpStep, D.hp + D.hpStep, 0]);
+  assert.equal(unitsOf(g, 0).length, 3, 'nobody went back in');
+  for (const u of unitsOf(g, 0)) assert.ok(Math.hypot(u.x - d.x, u.y - d.y) < 80, 'they hold by the door');
+  // Sent in again, they go, and this time the treasure is bigger.
+  assert.ok(g.command(0, { type: 'order', party: 0, x: 1100, y: 900 }).ok);
+  run(g, 3);
+  assert.equal(d.inside.length, 3);
+  const second = ofType(winWith(g, d, 0).events, 'dungeon').find((e) => e.phase === 'loot');
+  assert.equal(second.amount, D.gold + D.goldStep);
+  invariants(g);
+});
+
+test('armor: more health for good for everyone in there without it, never twice, through health cards and out the door', () => {
+  const D = RULES.dungeon;
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  const p = g.players[0];
+  const us = delve(g, 0, ['conscript', 'conscript']);
+  us[1].hp = 40;
+  run(g, 0.3);
+  const { events, draws } = winWith(g, d, 0.5);
+  assert.equal(draws, 1 + 2 * 2, 'one draw for the loot');
+  const loot = ofType(events, 'dungeon').find((e) => e.phase === 'loot');
+  assert.deepEqual([loot.loot, loot.amount, loot.upgrade], ['armor', 2, null]);
+  const out = unitsOf(g, 0).sort((a, b) => b.hp - a.hp);
+  assert.deepEqual(out.map((u) => [u.maxHp, u.hp, u.armored]), [[125, 125, true], [125, 40 + 25, true]]);
+  assert.equal(p.stats.dungeons, 1);
+  // A health card keeps the armor in its sums.
+  g.applyUpgrade(0, 'b_armor');
+  assert.ok(out.every((u) => near(u.maxHp, 100 * 1.1 * 1.25, 1e-9)));
+  // Back in with a new friend: armor again is for the new friend alone.
+  reopen(d);
+  const [fresh] = delve(g, 0, ['conscript'], { dy: -40 });
+  for (const u of out) { u.x = d.x + (u.x - d.x) * 0.3; u.y = d.y + (u.y - d.y) * 0.3; }
+  run(g, 0.5);
+  assert.equal(d.inside.length, 3);
+  const again = ofType(winWith(g, d, 0.5).events, 'dungeon').find((e) => e.phase === 'loot');
+  assert.deepEqual([again.loot, again.amount], ['armor', 1]);
+  assert.ok(fresh.dead);
+  assert.ok(unitsOf(g, 0).every((u) => u.armored && near(u.maxHp, 100 * 1.1 * 1.25, 1e-9)), 'no unit has it twice');
+  // Everyone in there has it already: money instead.
+  reopen(d);
+  assert.ok(g.command(0, { type: 'order', party: 0, x: 1100, y: 900 }).ok);
+  run(g, 3);
+  assert.equal(d.inside.length, 3);
+  const gold = p.gold;
+  const third = ofType(winWith(g, d, 0.5).events, 'dungeon').find((e) => e.phase === 'loot');
+  assert.deepEqual([third.loot, third.amount], ['gold', D.gold]);
+  assert.ok(near(p.gold - gold, D.gold, PAY));
+  for (const u of unitsOf(g, 0)) assert.ok(u.hp <= u.maxHp);
+  invariants(g);
+});
+
+test('a free card: a boost not yet maxed, by a second draw, never an unlock or the super, and money when none is left', () => {
+  const D = RULES.dungeon;
+  const boosts = UPGRADE_ORDER.filter((id) => UPGRADES[id].kind === 'boost');
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  const p = g.players[0];
+  delve(g, 0, ['conscript']);
+  run(g, 0.3);
+  // Thicker Stuff while one is in there: it counts when it comes out.
+  g.applyUpgrade(0, 'b_armor');
+  assert.ok(near(d.inside[0].maxHp, 110, 1e-9) && near(d.inside[0].hp, 110, 1e-9));
+  // The second draw picks among the boosts not maxed, in card order: 0 is the first of them.
+  const { events, draws } = winWith(g, d, 0.9, 0);
+  assert.equal(draws, 2 + 2, 'one for the loot, one for the card');
+  const loot = ofType(events, 'dungeon').find((e) => e.phase === 'loot');
+  assert.deepEqual([loot.loot, loot.amount, loot.upgrade], ['upgrade', 1, boosts[0]]);
+  assert.equal(p.upgrades[boosts[0]], 1);
+  assert.equal(ofType(events, 'pick').length, 0, 'not a pick from the cards');
+  const [u] = unitsOf(g, 0);
+  assert.ok(near(u.maxHp, 110, 1e-9), 'the health card came out with it');
+  // The last draw picks the last boost left. Unlocks and the super are never in it.
+  for (const id of boosts) p.upgrades[id] = UPGRADES[id].max;
+  p.upgrades.b_loot = 0;
+  reopen(d);
+  for (const u of unitsOf(g, 0)) u.hp = u.maxHp;
+  assert.ok(g.command(0, { type: 'order', party: 0, x: 1100, y: 900 }).ok);
+  run(g, 3);
+  const only = ofType(winWith(g, d, 0.99, 0.999).events, 'dungeon').find((e) => e.phase === 'loot');
+  assert.deepEqual([only.loot, only.upgrade], ['upgrade', 'b_loot']);
+  assert.ok(!p.super.unlocked && !p.unlocked.cavalry);
+  // None left: money.
+  reopen(d);
+  for (const u of unitsOf(g, 0)) u.hp = u.maxHp;
+  assert.ok(g.command(0, { type: 'order', party: 0, x: 1100, y: 900 }).ok);
+  run(g, 3);
+  const gold = p.gold;
+  const won = winWith(g, d, 0.9);
+  const none = ofType(won.events, 'dungeon').find((e) => e.phase === 'loot');
+  assert.deepEqual([none.loot, none.amount, none.upgrade], ['gold', D.gold, null]);
+  assert.equal(won.draws, 1 + 2, 'and no draw for a card');
+  assert.ok(near(p.gold - gold, D.gold, PAY));
+  invariants(g);
+});
+
+test('a party can be recruited into, marched, and ordered while some of it is in a dungeon, and those come out to the new plan', () => {
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = endless(g.dungeons[0]);
+  const p = g.players[0], party = p.parties[0];
+  g.grant(0, 1000);
+  const inside = delve(g, 0, ['conscript', 'conscript']);
+  for (const u of inside) tanky(u);
+  run(g, 0.3);
+  assert.equal(d.inside.length, 2);
+  // A party with nobody but those in there can still be told what to do next.
+  assert.ok(g.command(0, { type: 'march', party: 0, route: 'r0_0' }).ok);
+  assert.deepEqual([party.state, party.route, party.order], ['delving', 'r0_0', null]);
+  // Recruits join it, and the ones at home march; the ones in there stay in.
+  for (let i = 0; i < 3; i++) assert.ok(g.command(0, { type: 'recruit', unit: 'conscript', party: 0 }).ok);
+  assert.equal(p.pop, 5);
+  assert.ok(g.command(0, { type: 'march', party: 0, route: 'r0_0' }).ok);
+  run(g, 3);
+  assert.equal(unitsOf(g, 0).length, 3);
+  assert.equal(d.inside.length, 2);
+  assert.deepEqual([party.state, party.count, party.inside], ['delving', 5, 2]);
+  invariants(g);
+  // An order somewhere else: the ones out go; the ones in there will follow it.
+  assert.ok(g.command(0, { type: 'order', party: 0, x: 300, y: 1300 }).ok);
+  assert.equal(party.state, 'delving');
+  d.hp = d.maxHp = 1000;
+  winWith(g, d, 0);
+  assert.equal(party.state, 'holding');
+  const out = unitsOf(g, 0).filter((u) => Math.hypot(u.x - d.x, u.y - d.y) < 80);
+  assert.equal(out.length, 2, 'the two came out by the door');
+  for (const u of out) {
+    assert.equal(u.job, 'post');
+    assert.ok(Math.hypot(u.post.x - 300, u.post.y - 1300) < 120, 'with a post where the party was sent');
+  }
+  run(g, 40);
+  for (const u of unitsOf(g, 0)) assert.ok(Math.hypot(u.x - 300, u.y - 1300) < 120, `party member at ${u.x.toFixed(0)},${u.y.toFixed(0)}`);
+  // Marched while in there: they come out marching.
+  const h = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const hd = endless(h.dungeons[0]);
+  for (const u of delve(h, 0, ['conscript', 'archer'])) tanky(u);
+  run(h, 0.3);
+  assert.ok(h.command(0, { type: 'march', party: 0, route: 'r0_1' }).ok);
+  hd.hp = hd.maxHp = 1000;
+  winWith(h, hd, 0);
+  const route = h.routesFor(0).find((r) => r.id === 'r0_1');
+  assert.equal(h.players[0].parties[0].state, 'marching');
+  for (const u of unitsOf(h, 0)) {
+    assert.deepEqual([u.job, u.goal], ['march', keepOf(h, 1)]);
+    const end = u.path.at(-1);
+    assert.ok(Math.hypot(end.x - route.points.at(-1).x, end.y - route.points.at(-1).y) < 2, 'down the road it was given');
+  }
+  invariants(h);
+});
+
+test('only bought units of a party sent in go in: not barracks troops, summons, goblins, one with a fight on, or another party', () => {
+  const g = make({ map: TINY_DEN, factions: ['orcs', 'men'], kinds: ['human', 'human'] });
+  const d = endless(g.dungeons[0]);
+  const at = (dx, dy) => ({ x: d.x + dx, y: d.y + dy });
+  const post = (dx, dy) => ({ post: at(dx, dy) });
+  const grunt = spawnUnit(g, 0, 'conscript', d.x, d.y + 30, { party: 0, ...post(0, 30) });
+  const troop = spawnUnit(g, 0, 'conscript', d.x + 30, d.y, { source: 999, ...post(30, 0) });
+  const summoned = spawnUnit(g, 0, 'conscript', d.x - 30, d.y, { party: 0, life: 60, ...post(-30, 0) });
+  const goblin = spawnUnit(g, 0, 'goblin', d.x, d.y - 30, { party: 0, ...post(0, -30) });
+  const busy = spawnUnit(g, 0, 'conscript', d.x + 40, d.y + 40, { party: 0, ...post(40, 40) });
+  // Party 1 holds the spot beside the door, but was not sent in.
+  const other = spawnUnit(g, 0, 'conscript', d.x - 40, d.y + 40, { party: 1, ...post(-40, 40) });
+  assert.ok(g.command(0, { type: 'order', party: 1, x: d.x - RULES.dungeon.radius - 1, y: d.y }).ok);
+  holdAt(g, other, d.x - 40, d.y + 40);
+  assert.ok(g.command(0, { type: 'order', party: 0, x: d.x, y: d.y }).ok);
+  for (const u of [troop, summoned, goblin, busy]) holdAt(g, u, u.x, u.y);
+  const foe = tanky(spawnUnit(g, 1, 'conscript', d.x + 70, d.y + 70, { post: at(70, 70) }));
+  foe.fights = false;
+  for (const u of [grunt, troop, summoned, goblin, other]) u.fights = false;
+  setTarget(busy, foe);
+  run(g, 2);
+  assert.ok(grunt.dead, 'the Grunt went in');
+  assert.deepEqual(d.inside.map((r) => r.key), ['conscript']);
+  for (const u of [troop, summoned, goblin, busy, other]) assert.ok(!u.dead && g.unitById(u.id), `${u.type} ${u.id} is still out`);
+  assert.ok(Math.hypot(other.x - d.x, other.y - d.y) < RULES.dungeon.enter, 'though the other party stands by the door');
+  // Its fight over, the last one goes in too.
+  kill(g, foe, 0);
+  run(g, 1);
+  assert.ok(busy.dead);
+  assert.equal(d.inside.length, 2);
+  for (const u of [troop, summoned, goblin, other]) assert.ok(!u.dead);
+  invariants(g);
+});
+
+test('a contested door: one player at a time, the other waits, and after a wipe the other side finishes the monster off', () => {
+  const D = RULES.dungeon;
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  // Both at the door at once: the nearer unit's player has it, and the other waits on its post.
+  const red = delve(g, 1, ['conscript'], { dy: 30, dx: 39 });
+  const blue = delve(g, 0, ['conscript'], { dy: 60, dx: 39 });
+  for (const u of [...red, ...blue]) { u.fights = false; tanky(u); }
+  run(g, 1);
+  assert.deepEqual([d.owner, d.inside.length], [1, 1]);
+  assert.ok(red[0].dead && !blue[0].dead, 'Red was nearer');
+  run(g, 3);
+  assert.ok(!blue[0].dead && d.owner === 1, 'Blue waits');
+  invariants(g);
+
+  // Blue's two go in; Red's six turn up and wait, then go in once Blue's are all home for a snack.
+  const h = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const hd = h.dungeons[0];
+  delve(h, 0, ['conscript', 'conscript']);
+  run(h, 0.3);
+  assert.deepEqual([hd.owner, hd.inside.length], [0, 2]);
+  const reds = delve(h, 1, ['conscript', 'conscript', 'conscript', 'conscript', 'conscript', 'conscript'], { dx: 0, dy: -60 });
+  const events = [];
+  until(h, () => hd.owner === 1, 60, 1 / 60, events);
+  const said = ofType(events, 'dungeon');
+  const fail = said.findIndex((e) => e.phase === 'fail');
+  assert.deepEqual(said[fail], { type: 'dungeon', phase: 'fail', dungeon: 0, player: 0, x: 1100, y: 900, out: 0 });
+  assert.ok(said.slice(0, fail).every((e) => e.player === 0), 'nobody of Red\'s went in before');
+  assert.equal(h.players[0].stats.lost, 2);
+  // The monster is as hurt as Blue left it, mended a little at most.
+  const left = (D.hp - hd.hp) / D.hp;
+  assert.ok(left > 0.1, `Blue hurt it (${hd.hp.toFixed(0)} left)`);
+  assert.equal(hd.inside.length, 6);
+  assert.ok(reds.every((u) => u.dead));
+  const won = [];
+  until(h, () => hd.state === 'shut', 60, 1 / 60, won);
+  const loot = ofType(won, 'dungeon').find((e) => e.phase === 'loot');
+  assert.equal(loot.player, 1);
+  assert.deepEqual([h.players[0].stats.dungeons, h.players[1].stats.dungeons], [0, 1]);
+  invariants(h);
+  // And the restock.
+  until(h, () => hd.state === 'open', D.restock + 1);
+  assert.deepEqual([hd.level, hd.hp], [2, D.hp + D.hpStep]);
+});
+
+test('a monster left hurt mends a little each second while nobody is in, and stays hurt while someone is', () => {
+  const D = RULES.dungeon;
+  const g = make({ map: TINY_DEN, factions: ['dwarves', 'men'], kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  d.hp = 100;
+  run(g, 10);
+  assert.ok(near(d.hp, 100 + D.heal * D.hp * 10, 1e-6), `${d.hp}`);
+  run(g, 60);
+  assert.equal(d.hp, d.maxHp, 'never past its health');
+  // Someone in there: it loses what they hit it for, and mends not a bit.
+  delve(g, 0, ['conscript']);
+  run(g, 0.3);
+  assert.deepEqual(d.inside.map((r) => r.key), ['conscript']);
+  d.hp = 1000; d.maxHp = 1e6;
+  d.inside[0].hp = 1e6; d.inside[0].maxHp = 1e6;
+  const ax = FACTIONS.dwarves.units.conscript;
+  const blows = Math.round(10 / D.tick);
+  run(g, 10);
+  assert.ok(near(d.hp, 1000 - blows * D.tick * (ax.dmg / ax.cd) * g.players[0].mods.unitDmg, 1e-6), `${d.hp}`);
+});
+
+test('healers and helpers alone cannot hold a door: they never go in first, and left alone in there they give up and walk out', () => {
+  const D = RULES.dungeon, elves = FACTIONS.elves.units;
+  // Two Treesingers mend faster than any monster hits, and do no harm: they would be in there for
+  // good, and nobody else could ever go in.
+  assert.ok(2 * elves.treesinger.traits.healer.rate >= D.dmg + D.dmgStep * (D.maxLevel - 1), 'the trick works on paper');
+  const g = make({ map: TINY_DEN, factions: ['elves', 'elves'], kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  const singers = delve(g, 0, ['treesinger', 'treesinger']);
+  const theirs = delve(g, 1, ['treesinger'], { dy: -60 });
+  let events = run(g, 20);
+  assert.ok(singers.every((u) => !u.dead) && !theirs[0].dead, 'nobody who does no harm goes in first');
+  assert.deepEqual([d.state, d.owner, d.inside.length], ['open', null, 0]);
+  assert.equal(ofType(events, 'dungeon').length, 0);
+  assert.ok(singers.every((u) => Math.hypot(u.x - d.x, u.y - d.y) < 80), 'they wait by the door');
+  assert.equal(g.players[0].parties[0].state, 'holding');
+  invariants(g);
+  // A Glade Guard of theirs turns up: in she goes, and they follow.
+  const [guard] = delve(g, 0, ['conscript'], { dy: 20 });
+  run(g, 1);
+  assert.deepEqual(d.inside.map((r) => r.key), ['conscript', 'treesinger', 'treesinger']);
+  assert.ok(guard.dead && singers.every((u) => u.dead));
+  invariants(g);
+  // A Treesinger left in there alone gives up: out she comes, unhurt, by the door, where she waits
+  // again. The monster is as hurt as the party left it. One mends slower than a level 3 monster hits.
+  const level = 1 + Math.ceil((elves.treesinger.traits.healer.rate - D.dmg) / D.dmgStep + 1e-9);
+  assert.ok(D.dmg + D.dmgStep * (level - 1) > elves.treesinger.traits.healer.rate && level <= D.maxLevel);
+  const h = make({ map: TINY_DEN, factions: ['elves', 'elves'], kinds: ['human', 'human'] });
+  const hd = h.dungeons[0];
+  hd.level = level; hd.hp = hd.maxHp = D.hp + D.hpStep * (level - 1);
+  delve(h, 0, ['conscript', 'treesinger']);
+  run(h, 0.3);
+  assert.deepEqual(hd.inside.map((r) => r.key), ['conscript', 'treesinger']);
+  hd.inside[0].hp = 1;
+  events = [];
+  until(h, () => hd.state === 'open', 2, 1 / 60, events);
+  const said = ofType(events, 'dungeon').map((e) => [e.phase, e.unit ?? e.out]);
+  assert.deepEqual(said, [['snack', 'conscript'], ['fail', 1]]);
+  assert.ok(hd.hp < hd.maxHp, 'the Glade Guard hurt it');
+  const out = unitsOf(h, 0);
+  assert.deepEqual(out.map((u) => u.type), ['treesinger']);
+  assert.ok(Math.hypot(out[0].x - hd.x, out[0].y - hd.y) < 80 && out[0].hp === out[0].maxHp, 'out by the door, whole');
+  assert.equal(h.players[0].stats.lost, 1, 'only the Glade Guard counts as lost');
+  assert.deepEqual(h.players[0].parties[0].order, { x: hd.x, y: hd.y, dungeon: 0 }, 'still sent in');
+  invariants(h);
+  run(h, 10);
+  assert.equal(hd.state, 'open', 'she does not go back in by herself');
+  // The door is free: another player's fighter goes in, past her, and its Treesinger follows.
+  const reds = delve(h, 1, ['conscript', 'treesinger'], { dy: -40 });
+  run(h, 1);
+  assert.ok(reds.every((u) => u.dead) && !out[0].dead);
+  assert.deepEqual([hd.owner, hd.inside.map((r) => r.key)], [1, ['conscript', 'treesinger']]);
+  invariants(h);
+});
+
+test('a win sends home only the parties that won: another party sent in, that was not in there yet, goes in when it opens', () => {
+  const D = RULES.dungeon;
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  const p = g.players[0];
+  for (const u of delve(g, 0, ['conscript', 'conscript'])) tanky(u);
+  run(g, 0.3);
+  assert.equal(d.inside.length, 2);
+  // Party 1 is on its way in from far off when party 0 wins.
+  const late = [spawnUnit(g, 0, 'conscript', 300, 1500, { party: 1 }), spawnUnit(g, 0, 'conscript', 330, 1500, { party: 1 })];
+  assert.ok(g.command(0, { type: 'order', party: 1, x: d.x, y: d.y }).ok);
+  winWith(g, d, 0.1);
+  assert.deepEqual(p.parties[0].order, { x: d.x, y: d.y }, 'the winners\' job is done');
+  assert.deepEqual(p.parties[1].order, { x: d.x, y: d.y, dungeon: 0 }, 'the late party is still sent in');
+  // They get there, wait on their posts while it is shut, and go in when it opens. The winners stay out.
+  run(g, D.restock - 1, 1 / 30, () => { for (const u of g.units) tanky(u); });
+  assert.ok(late.every((u) => !u.dead && u.atPost), 'waiting by the shut door');
+  until(g, () => d.state !== 'open' && d.state !== 'shut', 10, 1 / 30);
+  run(g, 1);
+  assert.equal(d.owner, 0);
+  assert.ok(late.every((u) => u.dead), 'the late party went in');
+  assert.deepEqual(d.inside.map((r) => r.party), [1, 1]);
+  assert.equal(unitsOf(g, 0).filter((u) => u.party === 0).length, 2, 'the winners did not go back in');
+  invariants(g);
+});
+
+test('a big party sent to a shut door waits on its posts, then all of it goes in, the far posts too', () => {
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = endless(g.dungeons[0]);
+  d.state = 'shut'; d.shutLeft = 60;
+  g.grant(0, 5000);
+  for (let i = 0; i < 30; i++) assert.ok(g.command(0, { type: 'recruit', unit: 'conscript', party: i % 3 }).ok);
+  assert.ok(g.command(0, { type: 'order', party: null, x: d.x, y: d.y }).ok);
+  run(g, 55, 1 / 30, () => { for (const u of g.units) tanky(u); });
+  assert.equal(unitsOf(g, 0).length, 30, 'nobody goes into a shut dungeon');
+  const far = unitsOf(g, 0).filter((u) => Math.hypot(u.x - d.x, u.y - d.y) > RULES.dungeon.enter);
+  assert.ok(far.length > 0, 'some hold posts farther off than the door takes them in');
+  assert.ok(far.every((u) => u.atPost));
+  // It opens fresh; make it endless again before anyone gets in.
+  assert.ok(until(g, () => d.state === 'open', 10, 1 / 30) < 10);
+  endless(d);
+  run(g, 10, 1 / 30);
+  assert.equal(d.inside.length, 30, `${d.inside.length} of 30 went in`);
+  assert.deepEqual(g.players[0].parties.map((q) => q.state), ['delving', 'delving', 'delving']);
+  invariants(g);
+});
+
+test('a player out of the game loses whoever was in a dungeon, and the dungeon is free', () => {
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = endless(g.dungeons[0]);
+  delve(g, 0, ['conscript', 'conscript']);
+  run(g, 0.3);
+  assert.equal(d.inside.length, 2);
+  raze(g, keepOf(g, 0), 1);
+  const events = g.takeEvents();
+  assert.ok(!g.players[0].alive);
+  assert.deepEqual(ofType(events, 'dungeon'), [{ type: 'dungeon', phase: 'fail', dungeon: 0, player: 0, x: 1100, y: 900, out: 0 }]);
+  assert.deepEqual([d.state, d.owner, d.inside], ['open', null, []]);
+  assert.equal(g.players[0].stats.lost, 0, 'retired, not beaten');
+  g.step(1 / 60);
+  assert.equal(g.players[0].pop, 0);
+  assert.ok(g.players[0].parties.every((q) => q.count === 0 && q.inside === 0 && q.state === 'home'));
+});
+
+test('the world stands still in the intermission, dungeons too', () => {
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = endless(g.dungeons[0]);
+  for (const u of delve(g, 0, ['conscript'])) tanky(u);
+  run(g, 0.3);
+  run(g, 1.1);
+  const shut = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const sd = shut.dungeons[0];
+  sd.state = 'shut'; sd.shutLeft = 40; sd.hp = 0;
+  const hurt = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  hurt.dungeons[0].hp = 100;
+  const look = () => JSON.stringify([d, sd, hurt.dungeons[0]]);
+  for (const x of [g, shut, hurt]) x.skipTo('intermission');
+  const before = look();
+  for (const x of [g, shut, hurt]) run(x, 10);
+  assert.equal(look(), before);
+  for (const x of [g, shut, hurt]) { x.skipTo('fight'); run(x, 1); }
+  assert.notEqual(look(), before);
+});
+
+test('dungeon events carry what the contract says', () => {
+  const g = make({ map: TINY_DEN, kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  delve(g, 0, ['conscript']);
+  let events = run(g, 0.3);
+  events = events.concat(winWith(g, d, 0.9, 0).events, run(g, RULES.dungeon.restock + 0.1));
+  for (const u of delve(g, 0, ['conscript'])) u.hp = 1;
+  events = events.concat(run(g, 12));
+  const shape = {
+    enter: ['dungeon', 'player', 'x', 'y', 'unit', 'id'],
+    snack: ['dungeon', 'player', 'x', 'y', 'unit'],
+    loot: ['dungeon', 'player', 'x', 'y', 'loot', 'amount', 'upgrade'],
+    fail: ['dungeon', 'player', 'x', 'y', 'out'],
+    open: ['dungeon', 'player', 'x', 'y'],
+  };
+  const said = ofType(events, 'dungeon');
+  for (const [phase, keys] of Object.entries(shape)) {
+    const list = said.filter((e) => e.phase === phase);
+    assert.ok(list.length > 0, `some ${phase}`);
+    for (const e of list) assert.deepEqual(Object.keys(e).sort(), ['type', 'phase', ...keys].sort(), phase);
+  }
+  assert.ok(said.every((e) => ['enter', 'snack', 'loot', 'fail', 'open'].includes(e.phase)));
+});
+
+test('bots take no notice of dungeons, and do not trip on a party of theirs that is in one', () => {
+  const g = make({ map: TINY_DEN, factions: ['men', 'orcs'], kinds: ['human', 'bot'], difficulty: 'hard', seed: 3 });
+  const bots = createBots(g);
+  const d = g.dungeons[0];
+  let sent = 0, enters = 0, loots = 0;
+  for (let i = 0; i < 6 * 60 * 30 && g.phase !== 'over'; i++) {
+    // Now and then, a bot's party is sent in for it.
+    if (i % (20 * 30) === 0) {
+      for (const k of [1, 2]) if (g.command(1, { type: 'order', party: k, x: d.x, y: d.y }).ok) sent++;
+    }
+    g.step(1 / 30);
+    bots.step(1 / 30);
+    for (const e of g.takeEvents()) {
+      if (e.type === 'dungeon' && e.phase === 'enter' && e.player === 1) enters++;
+      if (e.type === 'dungeon' && e.phase === 'loot' && e.player === 1) loots++;
+    }
+    if (i % 30 === 0) invariants(g);
+  }
+  assert.ok(sent > 0 && enters > 0, `the bot's units went in (${enters})`);
+  assert.equal(g.lastError, null);
+  console.log(`# a bot's parties sent in ${sent} times: ${enters} went in, ${loots} dungeons won`);
+});
+
+test('random play on a map with a dungeon keeps every promise, and plays the same twice', () => {
+  // The first two, and the three newest, whose Phoenixes, Mamas, pups, swarms, and sheep meet the door.
+  for (const factions of [['men', 'orcs'], ['nutria', 'werewolves'], ['mythical', 'nutria']]) {
+    const play = (seed) => {
+      const g = make({ map: TINY_DEN, factions, seed, kinds: ['human', 'bot'], options: { roundTime: 60, pickTime: 3 } });
+      const seen = { enter: 0, loot: 0, snack: 0, rise: 0, fail: 0, open: 0 };
+      const real = g.takeEvents.bind(g);
+      g.takeEvents = () => { const out = real(); for (const e of out) if (e.type === 'dungeon') seen[e.phase]++; return out; };
+      for (const p of g.players) g.grant(p.id, 3000);
+      playRandomly(g, makeRng(seed + 40), 300, 1 / 30, invariants, { rate: 2 });
+      invariants(g);
+      return { snap: snapshot(g), seen };
+    };
+    const a = play(5), b = play(5), c = play(6);
+    assert.equal(a.snap, b.snap, factions.join(' '));
+    assert.notEqual(a.snap, c.snap);
+    const seen = { enter: a.seen.enter + c.seen.enter, loot: a.seen.loot + c.seen.loot, snack: a.seen.snack + c.seen.snack };
+    assert.ok(seen.enter > 0 && seen.snack > 0, `${factions.join(' ')}: ${JSON.stringify(seen)}`);
+    console.log(`# random play with a dungeon, ${factions.join(' and ')}: ${JSON.stringify(a.seen)} and ${JSON.stringify(c.seen)}`);
+  }
+});
+
+test('400 units fighting at the door of a busy dungeon, with parties sent in, cost well under 1.5 ms a step', () => {
+  const g = make({ map: TINY_DEN, factions: ['men', 'orcs'], kinds: ['human', 'human'] });
+  const d = endless(g.dungeons[0]);
+  const kinds = ['conscript', 'conscript', 'archer', 'cavalry', 'conscript', 'archer', 'ram', 'catapult'];
+  const r = makeRng(3);
+  // Two of each side's parties in there, sent, and a crowd fighting all round the door.
+  for (const owner of [0, 1]) {
+    for (const party of [0, 1]) {
+      const u = tanky(spawnUnit(g, owner, 'conscript', d.x, d.y + (owner ? -20 : 20), { party, post: { x: d.x, y: d.y } }));
+      u.fights = false;
+    }
+  }
+  for (const owner of [0, 1]) for (const party of [0, 1]) assert.ok(g.command(owner, { type: 'order', party, x: d.x, y: d.y }).ok);
+  for (let i = 0; i < 200; i++) {
+    for (const owner of [0, 1]) {
+      const x = d.x - 300 + r() * 500, y = owner === 0 ? d.y + 20 + r() * 160 : d.y - 20 - r() * 160;
+      tanky(spawnUnit(g, owner, kinds[i % kinds.length], x, y, { party: 2, post: { x: d.x - 50 + r() * 100, y: d.y } }));
+    }
+  }
+  run(g, 2);
+  const times = [];
+  for (let i = 0; i < 600; i++) {
+    const t0 = process.hrtime.bigint();
+    g.step(1 / 60);
+    times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+    g.takeEvents();
+  }
+  const mean = times.reduce((s, t) => s + t, 0) / times.length;
+  const fighting = g.units.filter((u) => u.tgt).length;
+  assert.equal(d.state, 'busy');
+  assert.ok(fighting > 250, `${fighting} fighting`);
+  assert.ok(mean < 1.5, `mean step ${mean.toFixed(3)} ms`);
+  console.log(`# 400 units, ${fighting} fighting, at a busy dungeon's door: ${mean.toFixed(3)} ms a step on average`);
+});
+
+// ------------------------------------------------------------------------------------------------
+// Terrain effects
+// ------------------------------------------------------------------------------------------------
+
+// LONG's middle road runs straight up x = 700, through the middle zone at (700, 1600). Its homes are
+// at (700, 2900) and (700, 300), so nothing lands within 404 of those, plus its own radius. Seat 1's
+// tower goes on the middle zone's spot at (860, 1600).
+
+const EFFECTS = Object.keys(RULES.effects);
+// The phase each effect opens with, and how many of it.
+const OPENS = { fireballs: 'warn', geese: 'start', sandstorm: 'start', snowballs: 'warn', fog: 'start', stampede: 'warn' };
+
+// A game on the long test map with an effect (and anything else for the map), two people at it, so
+// no bot wanders about.
+const withEffect = (effect, extra = {}) => make({ map: { ...LONG, effect, ...extra }, kinds: ['human', 'human'] });
+
+// A unit that stands where it is put and never fights, with the health given (else its own). Its def
+// is a harmless copy, so refreshUnit, which the fog calls for everyone, cannot make it fight again.
+function stander(g, owner, key, x, y, hp = 0) {
+  const u = spawnUnit(g, owner, key, x, y, { post: { x, y } });
+  u.def = { ...u.def, dmg: 0 };
+  u.fights = false;
+  if (hp > 0) u.maxHp = u.hp = hp;
+  return u;
+}
+
+// Steps to just before the effect comes round. Gives back the events on the way.
+const toEffect = (g) => run(g, g.effect.next - g.time - 1.5 / 60);
+
+// Steps until the effect has come round once more. Gives back the events of the step it came in.
+function comes(g) {
+  const times = g.effect.times;
+  for (let i = 0; i < 4 && g.effect.times === times; i++) g.step(1 / 60);
+  assert.equal(g.effect.times, times + 1, 'the effect came');
+  return g.takeEvents();
+}
+
+// A draw that picks the item of `list` nearest (x, y), and the item.
+function aim(list, x, y) {
+  let i = 0;
+  list.forEach((p, k) => { if (Math.hypot(p.x - x, p.y - y) < Math.hypot(list[i].x - x, list[i].y - y)) i = k; });
+  return { draw: (i + 0.5) / list.length, at: list[i] };
+}
+
+// The harm of a fireball at a distance from its middle (to the edge of what it hits).
+const fireHarm = (d) => {
+  const E = RULES.effects.fireballs;
+  return E.dmg - (E.dmg - E.edgeDmg) * Math.min(1, Math.max(0, d / E.radius));
+};
+
+// Puts up a building for a player on the spot nearest (x, y), making the zone theirs, and waits for
+// it. A tower is told not to shoot, unless it should: most tests here want only the land to do harm.
+function putUp(g, owner, kind, x, y, { shoots = false } = {}) {
+  const si = spotAt(g, x, y);
+  g.zones[g.spots[si].zone].owner = owner;
+  g.grant(owner, 1000);
+  assert.ok(g.command(owner, { type: 'build', kind, spot: si }).ok);
+  const b = g.buildings.find((o) => o.spot === si && !o.dead);
+  if (b.def.shoots && !shoots) b.def = { ...b.def, shoots: null };
+  run(g, RULES.buildTime + 0.05);
+  assert.equal(b.built, 1);
+  g.takeEvents();
+  return b;
+}
+
+test('a map with no effect has none, and one with an effect plays the same, draw for draw, till its first time', () => {
+  const g = make();
+  assert.deepEqual([g.effect, g.fog], [null, 0]);
+  g.grant(0, 300);
+  for (let i = 0; i < 4; i++) g.command(0, { type: 'recruit', unit: 'conscript', party: 0 });
+  g.command(0, { type: 'march', party: 0, route: 'r0_0' });
+  const quiet = run(g, 120, 1 / 30);
+  assert.equal(ofType(quiet, 'hazard').length, 0);
+  assert.equal(g.areas.length, 0);
+  // An effect the rules do not know is none at all.
+  assert.equal(make({ map: { ...TINY, effect: 'locusts' } }).effect, null);
+  for (const kind of EFFECTS) {
+    const E = RULES.effects[kind];
+    const play = (map) => {
+      const h = make({ map, seed: 5, kinds: ['human', 'human'] });
+      const draws = drawsOf(h);
+      for (const p of [0, 1]) {
+        h.grant(p, 500);
+        for (let i = 0; i < 4; i++) h.command(p, { type: 'recruit', unit: i % 2 ? 'archer' : 'conscript', party: 0 });
+        h.command(p, { type: 'march', party: 0, route: h.routesFor(p)[0].id });
+      }
+      const events = run(h, E.first - 0.1, 1 / 30);
+      return { h, same: [snapshot(h), draws.count(), JSON.stringify(events)] };
+    };
+    const plain = play(LONG), it = play({ ...LONG, effect: kind });
+    assert.deepEqual(it.h.effect, { kind, next: E.first, times: 0 });
+    assert.deepEqual(it.same, plain.same, `${kind} changes nothing before ${E.first} seconds`);
+    assert.ok(ofType(run(it.h, 0.2, 1 / 30), 'hazard').length > 0, `${kind} comes at ${E.first} seconds`);
+    assert.equal(ofType(run(plain.h, 0.2, 1 / 30), 'hazard').length, 0);
+  }
+});
+
+test('an effect comes first at its first second of fighting, then once every so often, and stands still in the intermission', () => {
+  for (const kind of EFFECTS) {
+    const E = RULES.effects[kind];
+    const g = withEffect(kind);
+    stander(g, 0, 'conscript', 700, 1600, 1e7);   // somebody out, for the geese
+    const came = [];
+    while (g.time < E.first + 2 * E.every + 0.5) {
+      g.step(1 / 30);
+      const ev = ofType(g.takeEvents(), 'hazard').filter((e) => e.phase === OPENS[kind]);
+      if (ev.length) came.push([g.time, ev.length]);
+    }
+    assert.deepEqual(came.map(([, n]) => n), [1, 1, 1].map(() => E.count || 1), `${kind}: ${E.count || 1} at a time, three times`);
+    came.forEach(([t], k) => assert.ok(near(t, E.first + k * E.every, 1 / 30 + 1e-6), `${kind} came at ${t}, not ${E.first + k * E.every}`));
+    assert.deepEqual([g.effect.times, g.effect.next], [3, E.first + 3 * E.every]);
+    invariants(g);
+    // In the intermission nothing moves: not the clock, the areas, the fog, or anyone's health.
+    const h = withEffect(kind);
+    stander(h, 0, 'conscript', 700, 1600, 1e7);
+    run(h, E.first + 0.5);
+    assert.ok(h.areas.length > 0 || h.fog > 0, `${kind} is going on`);
+    const look = () => JSON.stringify([h.time, h.effect, h.fog, h.areas, h.units.map((u) => [u.hp, u.status])]);
+    h.skipTo('intermission');
+    const before = look();
+    const during = run(h, 20);
+    assert.equal(look(), before, kind);
+    assert.equal(ofType(during, 'hazard').length + ofType(during, 'hit').length, 0);
+    h.skipTo('fight');
+    run(h, 1);
+    assert.notEqual(look(), before);
+  }
+});
+
+test('fireballs: three warned spots on roads and in zones, then each lands, hardest in the middle, less on buildings, every side alike, with credit to nobody', () => {
+  const E = RULES.effects.fireballs;
+  const g = withEffect('fireballs');
+  const land = placesFor(g);
+  // No volcano on this map: they come from the middle of it.
+  assert.deepEqual(land.from, { x: 700, y: 1600 });
+  assert.deepEqual(placesFor(withEffect('fireballs', { features: [{ type: 'landmark', name: 'volcano', x: 1200, y: 2300, rx: 90 }] })).from, { x: 1200, y: 2300 });
+  // Places on the roads and in the middle zone, and none near a home.
+  assert.ok(land.places.every((p) => intoHomes(g.map, p.x, p.y, E.radius) <= 0));
+  assert.ok(land.places.some((p) => p.x === 700) && land.places.some((p) => Math.abs(p.x - 700) > 30 && Math.hypot(p.x - 700, p.y - 1600) < 260), 'on the road and in the zone');
+  const one = aim(land.places, 700, 1600), two = aim(land.places, 835, 1690), three = aim(land.places, 700, 1100);
+  assert.deepEqual([one.at.x, one.at.y], [700, 1600]);
+  // Both sides about the first, and seat 1's tower and a weak mine by the second.
+  const mid = stander(g, 0, 'conscript', 700, 1600, 1e7);
+  const rim = stander(g, 1, 'conscript', 700, 1530, 1e7);      // its edge 58 from the middle
+  const out = stander(g, 0, 'conscript', 575, 1600, 1e7);      // its edge 113 out
+  const tower = putUp(g, 1, 'tower', 860, 1600);
+  const mine = putUp(g, 1, 'mine', 860, 1740);
+  mine.hp = 5;
+  const snack = stander(g, 1, 'conscript', two.at.x, two.at.y + 30, 5);
+  toEffect(g);
+  const draws = drawsOf(g);
+  draws.load(one.draw, two.draw, three.draw);
+  const thrown = comes(g);
+  assert.equal(draws.count(), 3, 'one draw for each');
+  const spots = [one.at, two.at, three.at];
+  assert.deepEqual(ofType(thrown, 'hazard'), spots.map((p) => ({ type: 'hazard', kind: 'fireballs', phase: 'warn', x: p.x, y: p.y, r: E.radius })));
+  assert.deepEqual(g.areas.map((a) => [a.kind, a.owner, a.team, a.x, a.y, a.r, a.duration, a.from]),
+    spots.map((p) => ['fireball', null, -1, p.x, p.y, E.radius, E.warn, { x: 700, y: 1600 }]));
+  const early = run(g, E.warn - 0.1);
+  assert.equal(early.filter((e) => e.type === 'hit' && e.kind === 'fireball').length, 0, 'not yet');
+  const late = run(g, 0.15);
+  assert.equal(g.areas.length, 0);
+  assert.deepEqual(ofType(late, 'boom'), spots.map((p) => ({ type: 'boom', x: p.x, y: p.y, r: E.radius, kind: 'fireball' })));
+  assert.deepEqual(ofType(late, 'hazard').map((e) => [e.phase, e.x, e.y, e.r]), spots.map((p) => ['strike', p.x, p.y, E.radius]));
+  const hit = (thing) => late.filter((e) => e.type === 'hit' && e.target === thing.id && e.kind === 'fireball').map((e) => e.dmg);
+  assert.deepEqual(hit(mid), [E.dmg]);
+  assert.ok(near(hit(rim)[0], fireHarm(58)), `${hit(rim)} at the rim`);
+  assert.deepEqual(hit(out), []);
+  const edge = Math.hypot(tower.x - two.at.x, tower.y - two.at.y) - tower.radius;
+  assert.ok(edge < E.radius);
+  assert.ok(near(hit(tower)[0], fireHarm(edge) * E.buildingShare), `${hit(tower)} on the tower`);
+  // Sent home by the land: lost all the same, with nobody to thank, and no bounty for the mine.
+  assert.ok(snack.dead && mine.dead);
+  assert.deepEqual(ofType(late, 'death').map((e) => [e.unit, e.by, e.retired]), [[snack.id, null, false]]);
+  assert.deepEqual(ofType(late, 'razed').map((e) => [e.building, e.by]), [[mine.id, null]]);
+  assert.equal(ofType(late, 'bounty').length, 0);
+  assert.deepEqual(g.players.map((p) => [p.stats.lost, p.stats.kills, p.stats.razed]), [[0, 0, 0], [1, 0, 0]]);
+});
+
+test('the land never harms a keep, even with a fireball on its doorstep', () => {
+  const E = RULES.effects.fireballs;
+  const g = withEffect('fireballs');
+  const keep = keepOf(g, 0);
+  const mine = putUp(g, 0, 'mine', 510, 2975);
+  const area = { kind: 'fireball', owner: null, x: 600, y: 3000, r: E.radius, duration: 0.05, from: { x: 0, y: 0 }, dmg: E.dmg, edgeDmg: E.edgeDmg, buildingShare: E.buildingShare };
+  assert.ok(Math.hypot(keep.x - area.x, keep.y - area.y) - keep.radius < E.radius, 'the keep is in it');
+  addArea(g, area);
+  const events = run(g, 0.1);
+  assert.equal(keep.hp, keep.maxHp);
+  assert.ok(events.some((e) => e.type === 'hit' && e.target === mine.id), 'the mine is not so lucky');
+  assert.equal(events.filter((e) => e.type === 'hit' && e.target === keep.id).length, 0);
+});
+
+test('geese: they land on a unit out and about, peck everyone near for 6 seconds and slow them, then fly off; on a road if nobody is out', () => {
+  const E = RULES.effects.geese;
+  const g = withEffect('geese');
+  const a = stander(g, 0, 'conscript', 700, 1600, 1e7);
+  const b = stander(g, 1, 'conscript', 760, 1600, 1e7);
+  const far = stander(g, 1, 'conscript', 700, 1800, 1e7);
+  stander(g, 0, 'conscript', 700, 2700, 1e7);             // at home: never landed on
+  const tower = putUp(g, 1, 'tower', 860, 1600);
+  toEffect(g);
+  const draws = drawsOf(g);
+  draws.load(0.1);   // the first of the three out and about: a
+  const landed = comes(g);
+  assert.equal(draws.count(), 1);
+  assert.deepEqual(ofType(landed, 'hazard'), [{ type: 'hazard', kind: 'geese', phase: 'start', x: 700, y: 1600, r: E.radius }]);
+  const area = g.areas[0];
+  assert.deepEqual([area.kind, area.owner, area.team, area.x, area.y, area.r, area.duration], ['geese', null, -1, 700, 1600, E.radius, E.duration]);
+  const events = [...landed];
+  let slowed = 0;
+  for (let i = 0; i < E.duration * 60; i++) {
+    g.step(1 / 60);
+    events.push(...g.takeEvents());
+    if (a.status.slow > 0 && b.status.slow > 0) slowed++;
+  }
+  assert.equal(g.areas.length, 0, 'flown off');
+  assert.deepEqual(ofType(events, 'hazard').map((e) => e.phase), ['start', 'end']);
+  const pecks = (u) => events.filter((e) => e.type === 'hit' && e.target === u.id);
+  for (const u of [a, b]) {
+    assert.ok(pecks(u).every((e) => e.kind === 'peck'));
+    assert.equal(pecks(u).length, E.duration / RULES.auraTick);
+    assert.ok(near(pecks(u).reduce((s, e) => s + e.dmg, 0), E.dps * E.duration, 1e-6), 'dps a second, for as long as they stay');
+  }
+  assert.ok(slowed > E.duration * 60 * 0.9, 'slowed while they peck');
+  assert.equal(pecks(far).length + pecks(tower).length, 0, 'not the one out of reach, and not a building');
+  run(g, E.slow + 0.1);
+  assert.equal(a.status.slow + b.status.slow, 0);
+  // Nobody out: on a road, clear of the homes.
+  const h = withEffect('geese');
+  stander(h, 0, 'conscript', 700, 2700, 1e7);
+  toEffect(h);
+  const count = drawsOf(h);
+  const lone = ofType(comes(h), 'hazard')[0];
+  assert.equal(count.count(), 1);
+  assert.ok(placesFor(h).places.some((p) => p.x === lone.x && p.y === lone.y), 'a road place');
+  assert.ok(h.nav.nearest(lone.x, lone.y).dist < 1e-6 && intoHomes(h.map, lone.x, lone.y, E.radius) <= 0);
+});
+
+test('a sandstorm sits on a road for 10 seconds: everyone in it is slow and weak, and only while in it, and a moment after', () => {
+  const E = RULES.effects.sandstorm;
+  const g = withEffect('sandstorm');
+  const land = placesFor(g);
+  assert.ok(land.places.length > 0 && land.places.every((p) => g.nav.nearest(p.x, p.y).dist < 1e-6 && intoHomes(g.map, p.x, p.y, E.radius) <= 0), 'on roads, clear of the homes');
+  const spot = aim(land.places, 700, 1600);
+  const a = stander(g, 0, 'conscript', 700, 1600, 1e7);
+  const b = stander(g, 1, 'archer', 900, 1600, 1e7);
+  const out = stander(g, 1, 'conscript', 700, 1900, 1e7);
+  toEffect(g);
+  const draws = drawsOf(g);
+  draws.load(spot.draw);
+  const started = comes(g);
+  assert.equal(draws.count(), 1);
+  assert.deepEqual(ofType(started, 'hazard'), [{ type: 'hazard', kind: 'sandstorm', phase: 'start', x: 700, y: 1600, r: E.radius }]);
+  assert.deepEqual(g.areas.map((x) => [x.kind, x.owner, x.team, x.r, x.duration]), [['sandstorm', null, -1, E.radius, E.duration]]);
+  const events = [];
+  for (let i = 0; i < (E.duration - 0.1) * 60; i++) {
+    g.step(1 / 60);
+    events.push(...g.takeEvents());
+    for (const u of [a, b]) assert.ok(u.status.slow > 0 && u.status.weak > 0 && u.status.slow <= E.linger, `${u.type} in the sand`);
+    assert.equal(out.status.slow + out.status.weak, 0);
+  }
+  events.push(...run(g, 0.2));
+  assert.deepEqual(ofType(events, 'hazard').map((e) => [e.phase, e.x, e.y, e.r]), [['end', 700, 1600, E.radius]]);
+  assert.equal(ofType(events, 'hit').length, 0, 'sand does no harm by itself');
+  run(g, E.linger);
+  assert.equal(a.status.slow + a.status.weak + b.status.slow + b.status.weak, 0, 'boots shaken out');
+});
+
+test('snowballs: the giant snowman throws two, and each lands a moment later: a little harm, everyone frozen, buildings only dusted', () => {
+  const E = RULES.effects.snowballs;
+  const snowman = { type: 'landmark', name: 'giant snowman', x: 1150, y: 2200, rx: 100 };
+  const g = withEffect('snowballs', { features: [snowman] });
+  const land = placesFor(g);
+  assert.deepEqual(land.from, { x: 1150, y: 2200 });
+  assert.deepEqual(placesFor(withEffect('snowballs')).from, { x: 700, y: 1600 }, 'with no snowman, from the middle');
+  const one = aim(land.places, 700, 1600), two = aim(land.places, 700, 1150);
+  const a = stander(g, 0, 'conscript', 700, 1600, 1e7);
+  const b = stander(g, 1, 'conscript', 700, 1680, 1e7);
+  const out = stander(g, 1, 'conscript', 700, 1790, 1e7);
+  const tower = putUp(g, 1, 'tower', 860, 1600);
+  tower.x = 760;   // in the circle, for the dusting
+  toEffect(g);
+  const draws = drawsOf(g);
+  draws.load(one.draw, two.draw);
+  const thrown = comes(g);
+  assert.equal(draws.count(), 2);
+  assert.deepEqual(ofType(thrown, 'hazard').map((e) => [e.kind, e.phase, e.x, e.y, e.r]), [one.at, two.at].map((p) => ['snowballs', 'warn', p.x, p.y, E.radius]));
+  assert.deepEqual(g.areas.map((x) => [x.kind, x.owner, x.team, x.duration, x.from]), [1, 2].map(() => ['snowball', null, -1, E.flight, { x: 1150, y: 2200 }]));
+  const early = run(g, E.flight - 0.1);
+  assert.equal(early.filter((e) => e.type === 'hit').length, 0, 'still in the air');
+  const late = run(g, 0.15);
+  assert.deepEqual(ofType(late, 'boom').map((e) => [e.kind, e.x, e.y, e.r]), [one.at, two.at].map((p) => ['snowball', p.x, p.y, E.radius]));
+  assert.deepEqual(ofType(late, 'hazard').map((e) => e.phase), ['strike', 'strike']);
+  for (const u of [a, b]) {
+    assert.deepEqual(late.filter((e) => e.type === 'hit' && e.target === u.id).map((e) => [e.kind, e.dmg]), [['snowball', E.dmg]]);
+    assert.ok(u.status.stun > E.stun - 0.2 && u.status.stun <= E.stun, `frozen: ${u.status.stun}`);
+  }
+  assert.equal(out.status.stun, 0);
+  assert.equal(late.filter((e) => e.type === 'hit' && (e.target === out.id || e.target === tower.id)).length, 0, 'not out of reach, and not a building');
+});
+
+test('fog: every shooter sees and shoots only so far for 15 seconds, units made in it too, then all is as it was; minimum ranges stay', () => {
+  const E = RULES.effects.fog;
+  const g = withEffect('fog');
+  g.applyUpgrade(0, 'b_towers');
+  const archer = stander(g, 0, 'archer', 700, 2000);
+  const catapult = stander(g, 0, 'catapult', 650, 2000);
+  const sword = stander(g, 0, 'conscript', 750, 2000);
+  const clear = [archer, catapult, sword].map((u) => [u.range, u.notice, u.minRange]);
+  assert.ok(near(archer.range, 180) && near(catapult.minRange, 90));
+  // Seat 0's tower in the middle zone, and seat 1's keep: each with a foe four fifths of its reach away.
+  const tower = putUp(g, 0, 'tower', 860, 1600, { shoots: true });
+  const reach = 230 * (1 + UPGRADES.b_towers.amount);
+  const near0 = stander(g, 1, 'conscript', 860, 1600 - 12 - reach * 0.8, 1e7);
+  const keep = keepOf(g, 1);
+  const near1 = stander(g, 0, 'conscript', 700, 160 + 12 + 250 * 0.8, 1e7);
+  const shotAt = (events, b, u) => events.filter((e) => e.type === 'attack' && e.building === b.id).length > 0 && b.target === u.id;
+  assert.ok(shotAt(run(g, 2), tower, near0) && keep.target === near1.id, 'shot at before the fog');
+  const before = toEffect(g);
+  assert.equal(ofType(before, 'hazard').length, 0);
+  const rolled = comes(g);
+  assert.deepEqual(ofType(rolled, 'hazard'), [{ type: 'hazard', kind: 'fog', phase: 'start' }]);
+  assert.ok(near(g.fog, E.duration, 1 / 60 + 1e-9));
+  [archer, catapult, sword].forEach((u, i) => {
+    assert.ok(near(u.range, clear[i][0] * E.range, 1e-9), `${u.type} sees ${u.range}`);
+    assert.ok(near(u.notice, u.ranged ? u.range + RULES.noticeRanged : clear[i][1], 1e-9));
+    assert.equal(u.minRange, clear[i][2], 'a minimum range stays as it is');
+  });
+  const born = stander(g, 0, 'archer', 720, 2000);
+  assert.ok(near(born.range, 180 * E.range, 1e-9), 'a unit made in the fog cannot see either');
+  const foggy = run(g, 5);
+  assert.ok(near(g.fog, E.duration - 5, 0.05));
+  assert.equal(foggy.filter((e) => e.type === 'attack' && (e.building === tower.id || e.building === keep.id)).length, 0, 'the tower and the keep cannot see that far');
+  const lifted = run(g, E.duration - 5);
+  assert.deepEqual(ofType(lifted, 'hazard'), [{ type: 'hazard', kind: 'fog', phase: 'end' }]);
+  assert.equal(g.fog, 0);
+  assert.deepEqual([archer, catapult, sword].map((u) => [u.range, u.notice, u.minRange]), clear, 'all as it was');
+  assert.ok(near(born.range, 180));
+  assert.ok(shotAt(run(g, 2), tower, near0) && keep.target === near1.id, 'shot at once it lifts');
+  invariants(g);
+});
+
+test('a stampede: pigs wait at one end of a road, then run its length, trampling each unit they pass once, whichever way it walks', () => {
+  const E = RULES.effects.stampede;
+  const g = withEffect('stampede');
+  const { runs } = placesFor(g);
+  // The middle road's two halves, clear of the homes, and the long way's: 4 roads. On TINY every road
+  // is too short, once the homes are left out, to bother a pig: no stampede, no draw, and no word.
+  assert.equal(runs.length, 4);
+  const tiny = make({ map: { ...TINY, effect: 'stampede' } });
+  assert.deepEqual(placesFor(tiny).runs, []);
+  const none = drawsOf(tiny);
+  assert.equal(ofType(run(tiny, E.first + 1, 1 / 30), 'hazard').length, 0);
+  assert.deepEqual([none.count(), tiny.effect.times, tiny.areas.length], [0, 1, 0]);
+  for (const r of runs) {
+    assert.ok(r.length >= E.shortest);
+    assert.ok(r.points.every((p) => intoHomes(g.map, p.x, p.y, E.width + RULES.maxUnitRadius) <= 0), 'never within a pig of a home');
+  }
+  const k = runs.findIndex((r) => r.points[0].x === 700 && r.points[0].y > 1600);
+  const road = runs[k];
+  const [x0, y0] = [road.points[0].x, road.points[0].y];
+  assert.ok(near(y0 - 1600, road.length, 1e-6), `from ${y0} up to the middle`);
+  // Who is about: one standing on the road, one walking down it at the pigs, one walking up it with
+  // them, one just in reach to the side and one just out of it, and a tower by the road.
+  const R = 12;
+  const still = stander(g, 1, 'conscript', 700, 2000, 1e7);
+  const toward = stander(g, 0, 'conscript', 700, 1700, 1e7);
+  const along = stander(g, 0, 'conscript', 700, 2250, 1e7);
+  const inReach = stander(g, 1, 'conscript', 700 + E.width + R - 4, 1850, 1e7);
+  const outReach = stander(g, 1, 'conscript', 700 + E.width + R + 4, 1900, 1e7);
+  const tower = putUp(g, 1, 'tower', 860, 1740);
+  tower.x = 760;   // by the road
+  toEffect(g);
+  holdAt(g, toward, 700, 2350);
+  holdAt(g, along, 700, 1650);
+  const draws = drawsOf(g);
+  draws.load((2 * k + 0.5) / (2 * runs.length));   // that road, from its first end
+  const warned = comes(g);
+  const warnedAt = g.time;
+  assert.equal(draws.count(), 1);
+  assert.deepEqual(ofType(warned, 'hazard'), [{ type: 'hazard', kind: 'stampede', phase: 'warn', x: x0, y: y0, r: E.width }]);
+  const pigs = g.areas[0];
+  assert.deepEqual([pigs.kind, pigs.owner, pigs.team, pigs.x, pigs.y, pigs.r, pigs.d, pigs.length], ['stampede', null, -1, x0, y0, E.width, 0, road.length]);
+  assert.ok(near(pigs.duration, E.warn + road.length / E.speed, 1e-9));
+  assert.ok(near(pigs.heading, -Math.PI / 2, 1e-6), 'heading north');
+  const events = [...warned];
+  const stunAt = new Map();
+  let lastD = 0, startedAt = null;
+  while (g.areas.length) {
+    g.step(1 / 60);
+    const ev = g.takeEvents();
+    events.push(...ev);
+    if (startedAt === null && ofType(ev, 'hazard').some((e) => e.phase === 'start')) startedAt = g.time;
+    for (const e of ev) if (e.type === 'hit' && e.kind === 'trample') stunAt.set(e.target, g.byId.get(e.target).status.stun);
+    // The head runs up the road at the herd's speed, a step at a time, and the last step takes it
+    // to the end.
+    const d = g.areas.length ? g.areas[0].d : road.length;
+    if (g.areas.length) assert.ok(near(g.areas[0].y, y0 - d, 1e-6), 'the head is on the road');
+    if (startedAt !== null && g.time > startedAt + 1e-9 && d < road.length) assert.ok(near(d - lastD, E.speed / 60, 1e-6), `the pigs ran ${d - lastD} in a step`);
+    lastD = d;
+  }
+  const phases = ofType(events, 'hazard');
+  assert.deepEqual(phases.map((e) => [e.phase, e.x, e.y]), [['warn', x0, y0], ['start', x0, y0], ['end', 700, 1600]]);
+  assert.ok(near(startedAt - warnedAt, E.warn, 1 / 60 + 1e-6), `they snort a while first: ${startedAt - warnedAt}`);
+  assert.ok(near(g.time - startedAt, road.length / E.speed, 1 / 60 + 1e-6), 'then run the road at their speed');
+  assert.equal(lastD, road.length, 'all the way');
+  const trampled = (u) => events.filter((e) => e.type === 'hit' && e.target === u.id);
+  for (const u of [still, toward, along, inReach]) {
+    assert.deepEqual(trampled(u).map((e) => [e.kind, e.dmg]), [['trample', E.dmg]], `${u.id} once`);
+    assert.ok(near(stunAt.get(u.id), E.stun, 1e-9), 'and stunned');
+  }
+  assert.equal(trampled(outReach).length + trampled(tower).length, 0, 'not one out of reach, and not a building');
+  // Sent home by pigs: lost, and nobody's doing.
+  const g2 = withEffect('stampede');
+  const pork = stander(g2, 0, 'conscript', 700, 2000, 5);
+  toEffect(g2);
+  drawsOf(g2).load((2 * k + 0.5) / (2 * runs.length));
+  comes(g2);
+  const gone = run(g2, E.warn + 3);
+  assert.ok(pork.dead && ofType(gone, 'death')[0].by === null);
+  assert.deepEqual(g2.players.map((p) => [p.stats.lost, p.stats.kills]), [[1, 0], [0, 0]]);
+});
+
+test('the land\'s areas belong to nobody: they stay when a player is out, and come down on whoever is left', async (t) => {
+  let maps;
+  try { maps = await import('../src/sim/maps.js'); } catch { t.skip('src/sim/maps.js is not there yet'); return; }
+  for (const kind of ['fireballs', 'geese', 'sandstorm', 'snowballs', 'stampede']) {
+    const map = { ...maps.MAPS.snow, effect: kind };
+    const g = createGame({ map, seed: 2, players: map.slots.map((s, i) => ({ faction: FACTION_ORDER[i], kind: 'human' })) });
+    for (const p of g.players) for (let i = 0; i < 3; i++) stander(g, p.id, 'conscript', 1800 + (p.id - 1) * 120, 1500 + i * 40, 1e7);
+    toEffect(g);
+    comes(g);
+    const areas = g.areas.slice();
+    assert.ok(areas.length > 0, kind);
+    damage(g, keepOf(g, 2), 1e7, smash(0, 0));
+    assert.equal(g.players[2].alive, false);
+    assert.equal(g.phase, 'fight');
+    assert.deepEqual(g.areas, areas, `${kind}: still there`);
+    const after = run(g, 12);
+    assert.equal(g.areas.length, 0, `${kind}: done`);
+    assert.ok(ofType(after, 'hazard').some((e) => e.phase === 'strike' || e.phase === 'end'), `${kind} finished what it started`);
+    invariants(g);
+  }
+});
+
+test('on every real map, every effect stays clear of the homes and the keeps, and keeps every promise', async (t) => {
+  let maps;
+  try { maps = await import('../src/sim/maps.js'); } catch { t.skip('src/sim/maps.js is not there yet'); return; }
+  const seen = {}, hurt = {};
+  let seat = 0;   // the factions go round, game after game, so all nine meet the land
+  for (const id of maps.MAP_ORDER) {
+    for (const kind of EFFECTS) {
+      const map = { ...maps.MAPS[id], effect: kind };
+      const g = createGame({ map, seed: 4, players: map.slots.map((s) => ({ faction: FACTION_ORDER[seat++ % FACTION_ORDER.length], kind: s.kind })) });
+      const E = RULES.effects[kind];
+      const land = placesFor(g);
+      const reach = kind === 'stampede' ? E.width + RULES.maxUnitRadius : E.radius;
+      for (const p of [...land.places, ...land.runs.flatMap((r) => r.points)]) assert.ok(intoHomes(map, p.x, p.y, reach) <= 0, `${id} ${kind} at ${p.x},${p.y}`);
+      assert.ok(kind === 'fog' || land.places.length > 0 || land.runs.length > 0, `${id} has somewhere for ${kind}`);
+      for (const r of land.runs) assert.ok(r.length >= E.shortest, `${id}: a road ${r.length} long is no run for a pig`);
+      const keeps = new Set(g.buildings.filter((b) => b.kind === 'keep').map((b) => b.id));
+      const real = g.takeEvents.bind(g);
+      g.takeEvents = () => {
+        const out = real();
+        for (const e of out) {
+          if (e.type === 'hazard') seen[`${id} ${kind}`] = (seen[`${id} ${kind}`] || 0) + 1;
+          if (e.type !== 'hit' || !HAZARD_HITS.includes(e.kind)) continue;
+          hurt[e.kind] = (hurt[e.kind] || 0) + 1;
+          assert.ok(!keeps.has(e.target), `${id}: ${kind} hit a keep`);
+          // A thing it hit was outside every home's wall ring (its middle, for a unit).
+          assert.ok(intoHomes(map, e.x, e.y, -RULES.wall.gateRadius) <= 0, `${id}: ${kind} hit something at ${e.x.toFixed(0)},${e.y.toFixed(0)}, in a home`);
+        }
+        return out;
+      };
+      for (const p of g.players) g.grant(p.id, 1500);
+      // Long enough for it to come once and be over (the content soak plays each map's own for longer).
+      playRandomly(g, makeRng(id.length + kind.length), E.first + 16, 1 / 30, invariants, { rate: 2 });
+      invariants(g);
+      assert.equal(g.effect.times, 1, `${id} ${kind} came ${g.effect.times} times`);
+      assert.ok(kind === 'fog' ? g.fog === 0 : !g.areas.some((a) => a.kind === HAZARD_AREAS[kind]), `${id} ${kind} is over`);
+    }
+  }
+  // The land did real harm, of every kind, so the checks above had something to check.
+  assert.deepEqual(Object.keys(hurt).sort(), [...HAZARD_HITS].sort(), JSON.stringify(hurt));
+  console.log(`# the land's harm on every real map: ${JSON.stringify(hurt)}`);
+});
+
+test('400 units under every kind of weather cost well under 1.5 ms a step', () => {
+  const report = [];
+  for (const kind of EFFECTS) {
+    const g = withEffect(kind);
+    const r = makeRng(3);
+    const kinds = ['conscript', 'conscript', 'archer', 'cavalry', 'conscript', 'archer', 'ram', 'catapult'];
+    for (let i = 0; i < 200; i++) {
+      for (const owner of [0, 1]) {
+        const x = 520 + r() * 360, y = owner === 0 ? 1640 + r() * 500 : 1060 + r() * 500;
+        tanky(spawnUnit(g, owner, kinds[i % kinds.length], x, y, { post: { x: 600 + r() * 200, y: 1600 + (owner ? -40 : 40) } }));
+      }
+    }
+    run(g, 2);
+    // Bring it on now, over the crowd (the pigs up the middle road through it).
+    g.effect.next = g.time;
+    const land = placesFor(g);
+    const draws = drawsOf(g);
+    if (kind === 'stampede') draws.load((2 * land.runs.findIndex((x) => x.points[0].x === 700 && x.points[0].y > 1600) + 0.5) / (2 * land.runs.length));
+    else if (land.places.length) draws.load(aim(land.places, 700, 1600).draw, aim(land.places, 650, 1700).draw, aim(land.places, 760, 1500).draw);
+    const times = [];
+    for (let i = 0; i < 300; i++) {
+      const t0 = process.hrtime.bigint();
+      g.step(1 / 60);
+      times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+      g.takeEvents();
+    }
+    const mean = times.reduce((s, x) => s + x, 0) / times.length;
+    assert.ok(g.effect.times === 1 && g.units.length === 400, kind);
+    assert.ok(mean < 1.5, `${kind}: mean step ${mean.toFixed(3)} ms`);
+    report.push(`${kind} ${mean.toFixed(3)}`);
+  }
+  console.log(`# 400 units in the weather, ms a step: ${report.join(', ')}`);
 });
 
 // ------------------------------------------------------------------------------------------------

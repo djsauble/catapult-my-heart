@@ -28,23 +28,37 @@
 <script type="module">
 // Draws one map as a plain diagram, to check its roads, zones, and routes by eye. Each zone also
 // shows where a wall round it would stand (a thin dashed ring, RULES.wall.pad outside the zone),
-// with a gate drawn where each road crosses that ring, as the rules work it out (ringCrossings).
+// with a gate drawn where each road crosses that ring, as the rules work it out (ringCrossings). A
+// zone that starts walled (zone.startWall) has its wall drawn solid, and says how tough its gates
+// are. Dungeon doors are drawn with their names and the ring an order snaps to. The map's terrain
+// effect is named in the corner, with where it may happen: the dots a circle may land on, the roads
+// pigs may run, and who throws.
 //   tools/mapview.html?map=meadow           every seat's first route
 //   tools/mapview.html?map=meadow&slot=0    all of seat 0's routes
 //   &walls=0                                leave the walls out
+//   &land=0                                 leave out where the terrain effect may happen
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
 import { prepareMap, validateMap, ROAD_HALF_WIDTH, ringCrossings } from '../src/sim/nav.js';
 import { RULES } from '../src/sim/config.js';
+import { createGame } from '../src/sim/game.js';
+import { placesFor } from '../src/sim/effects.js';
 
 // The same seat colors as the game uses (PLAYER_COLORS in config.js), kept here so this page
 // works on its own.
 const SEAT = ['#2f7fe0', '#e0453a', '#f2b632', '#9b5de5', '#1fb5a8', '#ff7ab8'];
 const ROUTE = ['#ff3b3b', '#2ee86b', '#3b8bff', '#ffb020', '#d04bff', '#25e0e0', '#ff5fc8', '#c8f03c'];
-const GROUND = { meadow: '#6fae4f', desert: '#e3c27f', snow: '#dfe9f2', volcano: '#4a3b3a' };
-const ROAD = { meadow: '#c9a46b', desert: '#b98a52', snow: '#9fb3c4', volcano: '#8a6f5e' };
+// By theme. The castle's is a misty moor (grey-green, slate roads, dark tarns); the piggy's a muddy
+// farm (brown-green, cart tracks, puddles).
+const GROUND = { meadow: '#6fae4f', desert: '#e3c27f', snow: '#dfe9f2', volcano: '#4a3b3a', castle: '#8ea47a', piggy: '#98a25d' };
+const ROAD = { meadow: '#c9a46b', desert: '#b98a52', snow: '#9fb3c4', volcano: '#8a6f5e', castle: '#a4a8a6', piggy: '#b48d60' };
 const FEATURE = {
-  water: { meadow: '#4aa3df', desert: '#3fb8c9', snow: '#a9dcf5', volcano: '#ff6a1f' },
+  water: { meadow: '#4aa3df', desert: '#3fb8c9', snow: '#a9dcf5', volcano: '#ff6a1f', castle: '#4e6e7c', piggy: '#9a7b53' },
   trees: '#2f6b2f', rocks: '#8c8c8c', landmark: '#b05cff',
+};
+// The terrain effects, in words for this page.
+const EFFECT_WORDS = {
+  fireballs: 'the volcano throws fireballs', geese: 'geese land and peck', sandstorm: 'sandstorms on the roads',
+  snowballs: 'the snowman throws snowballs', fog: 'fog over everything', stampede: 'pigs stampede down a road',
 };
 const WALK = 62; // a conscript's speed, units a second
 
@@ -56,6 +70,12 @@ const slot = slotParam !== null && map.slots[Number(slotParam)] ? Number(slotPar
 const problems = validateMap(map);
 const nav = prepareMap(map);
 const showWalls = params.get('walls') !== '0';
+const showLand = params.get('land') !== '0';
+// Where the terrain effect may happen, as the rules work it out, from a game of this map.
+let land = null;
+try {
+  if (map.effect) land = placesFor(createGame({ map, seed: 1, players: map.slots.map((s, i) => ({ slot: i, faction: 'men', kind: 'bot' })) }));
+} catch (err) { land = null; }
 // Where each zone's wall would go: its ring and its gates, the way the rules place them.
 const walls = map.zones.map((z) => {
   const r = z.r + RULES.wall.pad;
@@ -66,6 +86,8 @@ const walls = map.zones.map((z) => {
 const shown = slot === null
   ? nav.routes.map((list, i) => ({ route: list[0], color: SEAT[i] })).filter((s) => s.route)
   : nav.routes[slot].map((route, i) => ({ route, color: ROUTE[i % ROUTE.length] }));
+
+const effect = map.effect ? RULES.effects[map.effect] : null;
 
 function side() {
   const el = document.getElementById('side');
@@ -88,6 +110,9 @@ function side() {
     <div class="row">Seat: ${seats}</div>
     <p class="${problems.length ? 'bad' : 'good'}">${problems.length ? problems.map((p) => `• ${p}`).join('<br>') : 'validateMap finds nothing wrong.'}</p>
     <p class="${walless.length ? 'bad' : 'small'}">Walls: ${gates} gates in all (${walls.map((w) => w.gates.length).join(', ')}).${walless.length ? ` No road crosses the ring of ${walless.join(', ')}, so it cannot be walled.` : ''} ${link(`?map=${mapId}${slot === null ? '' : `&slot=${slot}`}&walls=${showWalls ? 0 : 1}`, showWalls ? 'Hide them' : 'Show them', false)}.</p>
+    <p class="small">Starts walled: ${map.zones.filter((z) => z.startWall).map((z) => `${z.name} (gates ${z.startWall.hp} times as tough)`).join(', ') || 'nothing'}.</p>
+    <p class="small">Dungeons: ${(map.dungeons || []).map((d) => d.name).join(', ') || 'none'}.</p>
+    <p class="small">The land: ${effect ? `${map.effect}, ${EFFECT_WORDS[map.effect] || ''}, from ${effect.first} s and then every ${effect.every} s` : 'nothing'}.${land ? ` ${land.places.length} places, ${land.runs.length} roads for pigs.` : ''} ${map.effect ? link(`?map=${mapId}${slot === null ? '' : `&slot=${slot}`}&land=${showLand ? 0 : 1}`, showLand ? 'Hide where' : 'Show where', false) + '.' : ''}</p>
     <h1 style="font-size:17px">${slot === null ? 'Each seat\'s first route' : `Seat ${slot}'s routes`}</h1>
     ${routes}`;
 }
@@ -208,6 +233,32 @@ function draw() {
     label(e.name, X(mid.x), Y(mid.y) - 12, { size: 12, color: '#fff6c8' });
   }
 
+  // Where the terrain effect may happen: a dot for each place a circle may land, the roads pigs may
+  // run, dashed, and a star where it is thrown from.
+  if (showLand && land) {
+    ctx.fillStyle = 'rgba(255, 138, 42, 0.75)';
+    for (const p of land.places) { ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), 2.2, 0, Math.PI * 2); ctx.fill(); }
+    ctx.setLineDash([6, 5]);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#ff7ab8';
+    for (const r of land.runs) { line(r.points); ctx.stroke(); }
+    ctx.setLineDash([]);
+    if (effect && effect.radius > 0 && land.places.length) {
+      // One circle at full size, near the middle, for scale.
+      const mid = land.places.reduce((b, p) => (Math.hypot(p.x - map.width / 2, p.y - map.height / 2) < Math.hypot(b.x - map.width / 2, b.y - map.height / 2) ? p : b));
+      ctx.beginPath(); ctx.arc(X(mid.x), Y(mid.y), effect.radius * s, 0, Math.PI * 2);
+      ctx.lineWidth = 2; ctx.strokeStyle = '#ff8a2a'; ctx.stroke();
+    }
+    if (land.from) {
+      const fx = X(land.from.x), fy = Y(land.from.y);
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5, r = i % 2 ? 4 : 10; ctx.lineTo(fx + Math.cos(a) * r, fy + Math.sin(a) * r); }
+      ctx.closePath();
+      ctx.fillStyle = '#ff8a2a'; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = '#2b2420'; ctx.stroke();
+      label('throws from here', fx, fy + 18, { size: 11, color: '#ffd8b0' });
+    }
+  }
+
   // Build spots: dots the size of a building.
   for (const z of map.zones) {
     for (const p of z.spots) {
@@ -221,16 +272,25 @@ function draw() {
     }
   }
 
-  // Walls: where each would stand, and a gate (an arch on two posts) where each road crosses.
+  // Walls: where each would stand, and a gate (an arch on two posts) where each road crosses. A zone
+  // that starts walled has its wall drawn solid, in its owner's color, and says so.
   if (showWalls) {
-    for (const w of walls) {
+    walls.forEach((w, wi) => {
+      const z = map.zones[wi];
       ctx.beginPath();
       ctx.arc(X(w.x), Y(w.y), w.r * s, 0, Math.PI * 2);
-      ctx.setLineDash([3, 5]);
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = 'rgba(250, 249, 246, 0.8)';
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if (z.startWall) {
+        const owner = z.home ?? z.owner;
+        ctx.lineWidth = 6; ctx.strokeStyle = '#2b2420'; ctx.stroke();
+        ctx.lineWidth = 3.5; ctx.strokeStyle = owner !== undefined && owner !== null ? SEAT[owner] : '#faf9f6'; ctx.stroke();
+        label(`starts walled, gates ${z.startWall.hp} times as tough`, X(w.x), Y(w.y + w.r) + 12, { size: 11, bold: true, color: '#ffe08a' });
+      } else {
+        ctx.setLineDash([3, 5]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(250, 249, 246, 0.8)';
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
       for (const g of w.gates) {
         const gx = X(g.x), gy = Y(g.y), k = Math.max(5, RULES.wall.gateRadius * s);
         ctx.beginPath();
@@ -251,8 +311,24 @@ function draw() {
         ctx.lineWidth = 1.5;
         ctx.stroke();
       }
-    }
+    });
   }
+
+  // Dungeon doors: a little doorway in a mound, the ring an order into it snaps to, and its name.
+  (map.dungeons || []).forEach((d, di) => {
+    const dx = X(d.x), dy = Y(d.y), k = Math.max(6, 34 * s);
+    ctx.beginPath(); ctx.arc(dx, dy, RULES.dungeon.radius * s, 0, Math.PI * 2);
+    ctx.setLineDash([4, 4]); ctx.lineWidth = 1.5; ctx.strokeStyle = '#f2c230'; ctx.stroke(); ctx.setLineDash([]);
+    ctx.beginPath(); ctx.ellipse(dx, dy, k * 1.6, k * 1.2, 0, Math.PI, 0); ctx.closePath();
+    ctx.fillStyle = '#8a6a4a'; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = '#2b2420'; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(dx - k * 0.45, dy); ctx.lineTo(dx - k * 0.45, dy - k * 0.5); ctx.arc(dx, dy - k * 0.5, k * 0.45, Math.PI, 0); ctx.lineTo(dx + k * 0.45, dy); ctx.closePath();
+    ctx.fillStyle = '#1e1713'; ctx.fill(); ctx.strokeStyle = '#f2c230'; ctx.stroke();
+    // Every other name goes over its door, so two doors side by side do not talk over each other.
+    label(d.name, dx, di % 2 ? dy - k * 1.2 - 10 : dy + 12, { size: 12, bold: true, color: '#ffe08a' });
+  });
+
+  // The land, in a corner.
+  if (map.effect) label(`The land: ${map.effect}, ${EFFECT_WORDS[map.effect] || ''}`, X(0) + 8, Y(0) + 14, { size: 13, bold: true, color: '#ffd8b0', align: 'left' });
 
   // Zone names, and whose they are.
   for (const z of map.zones) {

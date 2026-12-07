@@ -16,6 +16,7 @@
 //       { id: 'z5', name: 'The Middle', x, y, r: 220, owner: 1, spots: [...] },       // owner: who starts with it
 //     ],
 //     features: [ ... ],                              // scenery hints for the terrain painter. The rules ignore them.
+//     waysEach: 4,                                    // optional: ways to each enemy the routes finder looks for (3)
 //   }
 //
 // A slot's node is the road junction at its keep's gate. War parties step out there, and
@@ -131,7 +132,8 @@ function join(parts) {
 }
 
 // Reads a map and gets it ready: smooth roads, the ways between places, and each slot's routes.
-export function prepareMap(map, { maxRoutes = 4, perTarget = 3 } = {}) {
+// perTarget is how many ways to each enemy keep it looks for: the map's waysEach, or 3.
+export function prepareMap(map, { maxRoutes = 4, perTarget = map.waysEach ?? 3 } = {}) {
   const nodes = new Map();
   for (const [id, n] of Object.entries(map.nodes)) nodes.set(id, { id, x: n.x, y: n.y, name: n.name || null, edges: [] });
   const edges = map.edges.map((e, index) => {

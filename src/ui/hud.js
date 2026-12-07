@@ -3,6 +3,9 @@
 // cards, the war parties, the action, the hint line, the pickers' banners, toasts, the upgrade
 // cards between rounds, and the player's own cursor, last. A spectator's window (nobody playing)
 // gets the round, the keeps, the minimap, the song, and "Just watching", with how to stop.
+// While the fog is up (a terrain effect), a word after the clock says so. On a dungeon's door, the
+// cursor carries a little door (locked while the dungeon is shut), and a party with units in a
+// dungeon says so on its badge.
 //
 //   import { createHud } from './ui/hud.js';
 //   const hud = createHud();
@@ -66,7 +69,10 @@ export const HUD_WORDS = {
   fresh: 'New',
   always: 'Always:',
   comesBack: (n) => `Comes back ${n} seconds after you use it.`,
-  states: { home: 'At home', marching: 'Marching', holding: 'Holding' },
+  // 'delving': some of the party are in a dungeon. It fits a compact badge, as Marching does.
+  states: { home: 'At home', marching: 'Marching', holding: 'Holding', delving: 'Exploring' },
+  // By the clock, while the fog (a terrain effect) is up: shooters cannot see far.
+  foggy: 'Foggy',
   home: (n) => `${n} home`,
   out: (n) => `${n} out`,
   ready: 'Ready',
@@ -220,7 +226,9 @@ function layoutFor(view, game) {
     const teamGap = 16 * s;
     const roomL = spectator ? m : m + 218 * s + 8 * s, roomR = minimap.x - 8 * s;
     const keepW = Math.min(78 * s, (roomR - roomL - 20 * s - (groups.length - 1) * teamGap) / Math.max(1, nKeeps));
-    const topW = Math.min(roomR - roomL, Math.max(210 * s, nKeeps * keepW + (groups.length - 1) * teamGap + 20 * s));
+    // On a map with fog, there is room from the start for the word that says so after the clock.
+    const least = (map.effect === 'fog' ? 262 : 210) * s;
+    const topW = Math.min(roomR - roomL, Math.max(least, nKeeps * keepW + (groups.length - 1) * teamGap + 20 * s));
     top = { x: clamp((W - topW) / 2, roomL, roomR - topW), y: m, w: topW, h: 64 * s, keepW, teamGap };
     if (!spectator) money = { x: m, y: m, w: 218 * s, h: 64 * s };
   }
@@ -756,13 +764,17 @@ function drawTop(ctx, view, game, L, s) {
   const round = HUD_WORDS.round(n0, game.rounds);
   const t = phase === 'intermission' ? clock(game.pickTimeLeft) : phase === 'over' ? HUD_WORDS.over : clock(game.roundTimeLeft);
   const low = phase === 'fight' && game.roundTimeLeft <= 15;
+  // A small word after the clock while the fog is up.
+  const fog = phase === 'fight' && finite(game.fog) > 0 ? HUD_WORDS.foggy : '';
   if (r.compact) {
-    // One line: the round, the clock, then the keeps in whatever room is left.
+    // One line: the round, the clock (and the fog), then the keeps in whatever room is left.
     const f = font(15, s, { bold: true });
+    const ff = font(14, s, { italic: true });
     const pad = 8 * s, y = r.y + r.h / 2;
     const groups = keepOrder(view, game);
     const n = groups.reduce((k, g) => k + g.length, 0);
-    const tw = widthOf(ctx, t, f);
+    const clockW = widthOf(ctx, t, f);
+    const tw = clockW + (fog ? 6 * s + widthOf(ctx, fog, ff) : 0);
     const room = (w) => (r.w - pad * 2 - w - 6 * s - tw - 10 * s - (groups.length - 1) * r.teamGap) / Math.max(1, n);
     let words = round;
     let keepW = Math.min(64 * s, room(widthOf(ctx, words, f)));
@@ -772,6 +784,7 @@ function drawTop(ctx, view, game, L, s) {
     const rw = widthOf(ctx, words, f);
     text(ctx, words, r.x + pad, y + 1, f);
     text(ctx, t, r.x + pad + rw + 6 * s, y + 1, f, low ? LIME : MUTED);
+    if (fog) text(ctx, fog, r.x + pad + rw + 12 * s + clockW, y + 1, ff, PAPER);
     let x = r.x + pad + rw + 6 * s + tw + 10 * s;
     groups.forEach((group, gi) => {
       if (gi > 0) {
@@ -787,11 +800,13 @@ function drawTop(ctx, view, game, L, s) {
     return;
   }
   const f = font(17, s, { bold: true });
+  const ff = font(15, s, { italic: true });
   const gap = 14 * s;
-  const w1 = widthOf(ctx, round, f), w2 = widthOf(ctx, t, f);
-  const x0 = r.x + (r.w - w1 - gap - w2) / 2;
+  const w1 = widthOf(ctx, round, f), w2 = widthOf(ctx, t, f), w3 = fog ? 8 * s + widthOf(ctx, fog, ff) : 0;
+  const x0 = r.x + (r.w - w1 - gap - w2 - w3) / 2;
   text(ctx, round, x0, r.y + 18 * s, f);
   text(ctx, t, x0 + w1 + gap, r.y + 18 * s, f, low ? LIME : MUTED);
+  if (fog) text(ctx, fog, x0 + w1 + gap + w2 + 8 * s, r.y + 18 * s, ff, PAPER);
 
   // The keeps, as little health bars in their owners' colors.
   const groups = keepOrder(view, game);
@@ -1719,8 +1734,61 @@ function drawCursor(ctx, view, game, L, s, p, time) {
       // The picked party's pennant, carried on the cursor's tail.
       partyFlag(ctx, view.party, x + S * 0.52, y + S * 0.98, S * 0.95, s);
     }
+    // On a dungeon's door, RT sends them in: a little door rides beside the arrow, locked while it
+    // is shut, with a dot in the color of whoever is in there while it is busy.
+    const will = view.rtWill;
+    if (!onHud && !armed && will && will.kind === 'dungeon') {
+      const q = will.state === 'busy' ? game.players[will.owner] : null;
+      door(ctx, x + S * 0.98, y + S * 0.36, S * 0.82, will.state, q ? PLAYER_COLORS[q.color] || null : null, s);
+    }
   }
   ctx.restore();
+}
+
+// A little arched wooden door, for the cursor on a dungeon's door. state is rtMeaning's ('open',
+// 'busy', or 'shut'), and who the color of whoever is in there, while it is busy.
+function door(ctx, cx, cy, size, state, who, s) {
+  const w = size * 0.62, h = size * 0.86;
+  const x0 = cx - w / 2, x1 = cx + w / 2, bottom = cy + h / 2, spring = cy - h / 2 + w / 2;
+  const lw = Math.max(1.5, 2.5 * s);
+  ctx.beginPath();
+  ctx.moveTo(x0, bottom);
+  ctx.lineTo(x0, spring);
+  ctx.arc(cx, spring, w / 2, Math.PI, 0);
+  ctx.lineTo(x1, bottom);
+  ctx.closePath();
+  ctx.fillStyle = '#8a5a35';
+  ctx.fill();
+  ctx.lineWidth = lw * 1.8;
+  ctx.strokeStyle = OUTLINE;
+  ctx.stroke();
+  // Open: a lime frame, like everything else you may pick. Otherwise a plain one.
+  ctx.lineWidth = lw * 0.8;
+  ctx.strokeStyle = state === 'open' ? LIME : PAPER;
+  ctx.stroke();
+  // Planks, and a knob.
+  ctx.beginPath();
+  for (const k of [-1, 1]) {
+    ctx.moveTo(cx + (k * w) / 6, spring - w * 0.3);
+    ctx.lineTo(cx + (k * w) / 6, bottom - lw);
+  }
+  ctx.lineWidth = Math.max(1, 1.2 * s);
+  ctx.strokeStyle = 'rgba(29,27,26,0.55)';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x1 - w * 0.2, cy + h * 0.08, Math.max(1.5, size * 0.055), 0, Math.PI * 2);
+  ctx.fillStyle = GOLD;
+  ctx.fill();
+  if (state === 'shut') padlock(ctx, cx, cy + h * 0.12, size * 0.5, s);
+  else if (state === 'busy') {
+    ctx.beginPath();
+    ctx.arc(x1, cy - h / 2 + w * 0.2, size * 0.16, 0, Math.PI * 2);
+    ctx.fillStyle = who ? who.main : MUTED;
+    ctx.fill();
+    ctx.lineWidth = Math.max(1.2, 1.8 * s);
+    ctx.strokeStyle = OUTLINE;
+    ctx.stroke();
+  }
 }
 
 function ring(ctx, x, y, r, col, lw) {

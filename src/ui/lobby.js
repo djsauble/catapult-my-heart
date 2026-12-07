@@ -1,6 +1,8 @@
 // The title page. Three steps, and each works with a gamepad, the keyboard, and the mouse:
-//   1. where      pick one of the four maps
-//   2. who        sit down, pick a faction, and press ready. Seats nobody takes are bots.
+//   1. where      pick one of the six maps, in one row: each card says its mode, its blurb, its
+//                 terrain effect, and how many dungeons it has
+//   2. who        sit down, pick a faction, and press ready. Seats nobody takes are bots. Each seat
+//                 says where its keep is, and who it is where the seats are not alike (the castle)
 //   3. controls   the button table, music and sound, and the song credits
 //
 //   import { createLobby } from './ui/lobby.js';
@@ -38,14 +40,14 @@ import { FACTIONS, FACTION_ORDER, DIFFICULTY, DIFFICULTY_ORDER, PLAYER_COLORS } 
 import { MAPS, MAP_ORDER } from '../sim/maps.js';
 import { deviceKind, deviceName, padStyle } from '../input.js';
 import { makeRng } from '../sim/rng.js';
-import { TITLE, TEASE, PREMISE, MODE_WORDS, LOBBY, PAUSE, CONTROLS, CREDITS, tip, placeWords } from '../words.js';
+import { TITLE, TEASE, PREMISE, MODE_WORDS, LOBBY, PAUSE, CONTROLS, CREDITS, HAZARDS, SEAT_ROLES, tip, placeWords } from '../words.js';
 import { buttonWord } from './glyphs.js';
 
 const MAX_HUMANS = 4;
 const GONE_AFTER = 2.5;     // seconds a seated device may be missing before its seat is let go
 const COUNT_FROM = 3;       // the count of three, in seconds
 const MESSAGE_FOR = 3.2;    // seconds a little note stays up
-const THUMB = [520, 390];   // map thumbnail box in pixels (4 by 3). The map keeps its shape inside it.
+const THUMB = [480, 384];   // map thumbnail box in pixels (5 by 4). The map keeps its shape inside it.
 
 // ---------------------------------------------------------------------------------------------
 // A small kit for building the menus. The overlays use it too.
@@ -852,6 +854,7 @@ export function createLobby(root, options = {}) {
           el('span', { className: 'map-name', text: m.name }),
           el('span', { className: 'map-mode', text: MODE_WORDS[m.mode] || m.mode }),
           el('span', { className: 'map-blurb', text: m.blurb }),
+          mapTags(m),
           el('span', { className: 'map-choose' }, keyed(LOBBY.choose, room)));
       })),
       el('div', { className: 'lower' }, panel.panel,
@@ -860,6 +863,15 @@ export function createLobby(root, options = {}) {
         noteEl(),
         el('span', {}, keyed(LOBBY.whereHint, room)),
         el('span', {}, el('button', { type: 'button', className: 'link', 'data-act': 'controls', text: LOBBY.controlsLink }), ' ', keyed(LOBBY.controlsKeys, room))));
+  }
+
+  // A map's terrain effect, and its dungeons, as two little tags under its blurb.
+  function mapTags(m) {
+    const effect = m.effect && HAZARDS[m.effect] ? HAZARDS[m.effect].name : null;
+    const dens = (m.dungeons || []).length;
+    return el('span', { className: 'map-tags' },
+      effect ? el('span', { className: 'map-tag', text: effect }) : null,
+      dens ? el('span', { className: 'map-tag', text: LOBBY.dungeons(dens) }) : null);
   }
 
   function renderWho() {
@@ -938,8 +950,11 @@ export function createLobby(root, options = {}) {
     const s = S.seats[i];
     const color = PLAYER_COLORS[i] || PLAYER_COLORS[0];
     const place = placeWords(slot.keep.x, slot.keep.y, m.width, m.height);
+    // Who the seat is, where the seats are not alike: the castle, or the piggy in the middle.
+    const role = SEAT_ROLES[m.id] && SEAT_ROLES[m.id][i];
     const who = el('div', { className: 'seat-who' }, el('span', { className: 'swatch', style: `--pc: ${color.main}` }),
-      `${color.name}, ${place.toLowerCase()}`, s.device ? '. ' : '', s.device ? el('span', { className: 'nowrap', text: deviceName(s.device) }) : '');
+      `${color.name}, ${place.toLowerCase()}`, s.device ? '. ' : '', s.device ? el('span', { className: 'nowrap', text: deviceName(s.device) }) : '',
+      role ? ' ' : '', role ? el('b', { className: 'seat-role', text: role }) : '');
     if (!s.device) {
       const f = FACTIONS[bots[i]];
       return el('div', { className: 'seat is-free', style: `--pc: ${color.main}`, 'data-act': 'seat', 'data-arg': i },

@@ -1,5 +1,6 @@
-// The four maps. Each one comes from a quarter of a child's pencil sketch: boxes for keeps,
-// hat brims for home zones, blobs for build zones, and wobbly lines for roads.
+// The six maps. The first four each come from a quarter of a child's pencil sketch: boxes for
+// keeps, hat brims for home zones, blobs for build zones, and wobbly lines for roads. The castle
+// and the piggy come from a second sheet of the same.
 //
 // The shape of a map is documented at the top of nav.js. A few things it does not say:
 //
@@ -7,18 +8,33 @@
 //   zone.owner    who starts with an outside zone. Home zones belong to their keep.
 //   slots         in seat order. Seat 0 is always a human at the bottom of the map, and
 //                 humans come before bots. No two zones overlap.
+//   waysEach      how many ways to each enemy keep the routes finder looks for (nav.js), if not
+//                 three. Optional: the castle asks for four, one down each road into it.
 //   features      scenery hints for the terrain painter: [{ type, x, y, rx, ry, name? }], an
 //                 ellipse-ish blob. type is 'water', 'trees', 'rocks', or 'landmark'. Water is a
 //                 pond, an oasis, a frozen pond, or lava, as the theme says. A landmark is one
 //                 funny thing, and its name says what. The rules ignore features.
+//   dungeons      doors a war party can go into for loot (src/sim/dungeons.js): [{ id, name, x, y }].
+//                 Each map has one to three. Optional: a map with none plays as it did.
+//   effect        the map's terrain effect (src/sim/effects.js), a kind in RULES.effects: the
+//                 meadow's geese, the desert's sandstorm, the snowman's snowballs, the volcano's
+//                 fireballs, the castle's fog, and the piggy's pigs. Each map has its own.
+//                 Optional: a map with none plays as it did.
+//   zone.startWall  { hp }: the zone starts walled for its owner, finished, its gates hp times as
+//                 tough as usual (src/sim/game.js). Optional: only the castle has one.
 //
 // Every map is laid out once and copied into its mirror images, so no seat is better off
 // than the one across from it. Meadow and volcano are mirrored top to bottom and left to
 // right. Desert is turned half way round, so its winding road makes an S. Snow is turned
-// a third of the way round, twice, for three corners that are all alike.
+// a third of the way round, twice, for three corners that are all alike. The castle is
+// lopsided on purpose, and mirrored left to right. The piggy is mirrored left to right, and
+// top to bottom for its top and bottom keeps; the middle keep has nobody across from it. The
+// dungeons are copied the same way, so every seat walks as far to them as its opposite numbers do.
 //
 // A feature's edge stays at least 150 from the edge of every road, from every build spot,
-// and from the edge of every keep, and it stays out of every zone. test/maps.test.mjs checks.
+// and from the edge of every keep, and it stays out of every zone. A dungeon's door stands 100
+// to 280 from a road, at least 150 from the edge of every keep, outside every zone's wall with
+// room to spare, and with every feature 150 clear of it. test/maps.test.mjs checks.
 
 const round = (p) => ({ x: Math.round(p.x), y: Math.round(p.y) });
 
@@ -48,7 +64,7 @@ function arcVia(cx, cy, r, from, to, step = 12) {
 
 // A small kit for laying a map out. Every point goes through a mirror (t) on its way in.
 function kit(meta) {
-  const map = { ...meta, slots: [], nodes: {}, edges: [], zones: [], features: [] };
+  const map = { ...meta, slots: [], nodes: {}, edges: [], zones: [], features: [], dungeons: [] };
   const pt = (t, p) => round(t(p.x, p.y));
   return {
     map,
@@ -74,6 +90,9 @@ function kit(meta) {
       const c = pt(t, z);
       map.zones.push({ ...z, x: c.x, y: c.y, spots: z.spots.map((p) => pt(t, p)) });
     },
+    dungeon(t, d) {
+      map.dungeons.push({ ...d, ...pt(t, d) });
+    },
   };
 }
 
@@ -87,7 +106,7 @@ const same = (x, y) => ({ x, y });
 function meadow() {
   const W = 3400, H = 3400;
   const k = kit({
-    id: 'meadow', name: 'Buttercup Crossing', mode: '2v2', theme: 'meadow',
+    id: 'meadow', name: 'Buttercup Crossing', mode: '2v2', theme: 'meadow', effect: 'geese',
     blurb: 'Two roads cross in the middle. The geese were here first.',
     width: W, height: H,
   });
@@ -126,11 +145,14 @@ function meadow() {
     });
   });
   k.zone(same, { id: 'middle', name: 'Goose Corner', x: 1700, y: 1700, r: 260, spots: around(1700, 1700, 180, [0, 90, 180, 270]) });
+  // A dungeon off each lane, half way between a human and the bot across from them.
+  k.dungeon(same, { id: 'den0', name: 'the Rabbit Hole', x: 1100, y: 1700 });
+  k.dungeon(mirror(W, H, true, false), { id: 'den1', name: 'the Cheese Cellar', x: 1100, y: 1700 });
   k.map.features.push(
     { type: 'landmark', name: 'duck pond', x: 1700, y: 2870, rx: 280, ry: 190 },
     { type: 'landmark', name: 'windmill', x: 1700, y: 560, rx: 190, ry: 190 },
-    { type: 'water', x: 740, y: 1690, rx: 220, ry: 280 },
-    { type: 'trees', x: 2660, y: 1680, rx: 240, ry: 290 },
+    { type: 'water', x: 720, y: 1690, rx: 210, ry: 280 },
+    { type: 'trees', x: 2700, y: 1680, rx: 210, ry: 290 },
     { type: 'trees', x: 250, y: 250, rx: 200, ry: 190 },
     { type: 'trees', x: 240, y: 3090, rx: 190, ry: 190 },
     { type: 'rocks', x: 3150, y: 250, rx: 190, ry: 160 },
@@ -152,7 +174,7 @@ function meadow() {
 function desert() {
   const W = 2800, H = 3600;
   const k = kit({
-    id: 'desert', name: 'The Long Way Round', mode: '1v1', theme: 'desert',
+    id: 'desert', name: 'The Long Way Round', mode: '1v1', theme: 'desert', effect: 'sandstorm',
     blurb: 'One road that wiggles, two that do not, and a great deal of sand.',
     width: W, height: H,
   });
@@ -182,6 +204,8 @@ function desert() {
     });
   });
   k.zone(same, { id: 'middle', name: 'the Middle of the Noodle', x: 1400, y: 1800, r: 260, spots: [same(1250, 1650), same(1550, 1650), same(1250, 1950), same(1550, 1950)] });
+  // A dungeon half way up each flank, as far from one gate as from the other.
+  halves.forEach((t, q) => k.dungeon(t, { id: `den${q}`, name: q === 0 ? 'the Echo Echo Cave' : 'the Lizard Burrow', x: 800, y: 1800 }));
   k.map.features.push(
     { type: 'landmark', name: 'very large skeleton of a fish', x: 430, y: 3170, rx: 290, ry: 190 },
     { type: 'landmark', name: 'sunken ship', x: 2370, y: 430, rx: 290, ry: 190 },
@@ -208,7 +232,7 @@ function desert() {
 function snow() {
   const W = 3600, H = 3400;
   const k = kit({
-    id: 'snow', name: 'Three Cold Corners', mode: '1v1v1', theme: 'snow',
+    id: 'snow', name: 'Three Cold Corners', mode: '1v1v1', theme: 'snow', effect: 'snowballs',
     blurb: 'Three keeps, one snowman, and nobody brought mittens.',
     width: W, height: H,
   });
@@ -218,6 +242,7 @@ function snow() {
   const spokes = ['the Slippy Slope', 'Icicle Alley', 'Sledding Hill'];
   const outers = ['Penguin Parade', 'the Long Cold Way', 'Mitten Mile'];
   const homes = ['Snowdrift Yard', 'Icicle Yard', 'Mitten Yard'];
+  const dens = ['the Penguin Burrow', 'the Yeti Cave', 'the Ice Cream Cellar'];
   k.node(same, 'c', O, 'Snowball Junction');
   turns.forEach((t, q) => {
     const keep = { x: O.x, y: O.y + R };
@@ -233,6 +258,8 @@ function snow() {
       id: `home${q}`, name: homes[q], x: gate.x, y: gate.y, r: 340, home: q,
       spots: around(gate.x, gate.y, 300, [[150, 230], 210, 245, 295, 330, [30, 230]]),
     });
+    // A dungeon inside the outer road, half way to the next keep round.
+    k.dungeon(t, { id: `den${q}`, name: dens[q], ...around(O.x, O.y, R - 350, [150])[0] });
   });
   k.zone(same, { id: 'middle', name: 'Snowball Junction', x: O.x, y: O.y, r: 260, spots: around(O.x, O.y, 170, [185, 305, 65]) });
   k.map.features.push(
@@ -266,7 +293,7 @@ function snow() {
 function volcano() {
   const W = 4400, H = 3400;
   const k = kit({
-    id: 'volcano', name: 'Mount Kaboom', mode: '3v3', theme: 'volcano',
+    id: 'volcano', name: 'Mount Kaboom', mode: '3v3', theme: 'volcano', effect: 'fireballs',
     blurb: 'Six keeps, one roundabout, and a mountain that will not stop grumbling.',
     width: W, height: H,
   });
@@ -307,19 +334,23 @@ function volcano() {
     });
   }
   k.zone(same, { id: 'middle', name: 'the Hot Spot', x: C.x, y: C.y, r: RING + 160, spots: around(C.x, C.y, 175, [45, 135, 225, 315]) });
+  // A dungeon off each side of the roundabout, just outside the Hot Spot's wall: the only roads out
+  // here are the spokes and the ring, and a door must be near one.
+  k.dungeon(same, { id: 'den0', name: 'the Toasty Cave', ...around(C.x, C.y, RING + 275, [180])[0] });
+  k.dungeon(mirror(W, H, true, false), { id: 'den1', name: 'the Marshmallow Cellar', ...around(C.x, C.y, RING + 275, [180])[0] });
   k.map.features.push(
     { type: 'landmark', name: 'volcano', x: 725, y: 1700, rx: 300, ry: 280 },
     { type: 'landmark', name: 'giant toasted marshmallow', x: 2850, y: 3075, rx: 180, ry: 160 },
     { type: 'water', x: 3675, y: 1700, rx: 280, ry: 220 },
     { type: 'water', x: 1550, y: 330, rx: 260, ry: 180 },
-    { type: 'water', x: 1375, y: 1700, rx: 160, ry: 220 },
+    { type: 'water', x: 1300, y: 1700, rx: 150, ry: 220 },
     { type: 'rocks', x: 375, y: 1075, rx: 280, ry: 240 },
     { type: 'trees', x: 375, y: 2325, rx: 270, ry: 240 },
     { type: 'trees', x: 4025, y: 1075, rx: 270, ry: 240 },
     { type: 'rocks', x: 4025, y: 2325, rx: 280, ry: 240 },
     { type: 'rocks', x: 1550, y: 3075, rx: 250, ry: 200 },
     { type: 'trees', x: 2850, y: 330, rx: 250, ry: 190 },
-    { type: 'rocks', x: 3025, y: 1700, rx: 200, ry: 220 },
+    { type: 'rocks', x: 3150, y: 1700, rx: 170, ry: 200 },
     { type: 'rocks', x: 275, y: 275, rx: 200, ry: 190 },
     { type: 'trees', x: 4125, y: 3125, rx: 200, ry: 190 },
     { type: 'trees', x: 1700, y: 2580, rx: 180, ry: 160 },
@@ -328,5 +359,179 @@ function volcano() {
   return k.map;
 }
 
-export const MAPS = { meadow: meadow(), desert: desert(), snow: snow(), volcano: volcano() };
-export const MAP_ORDER = ['meadow', 'desert', 'snow', 'volcano'];
+// ------------------------------------------------------------------------------------------
+// 5. Siege the Castle. From a child's sketch: a castle at the bottom, ringed by walls, and a camp
+// at the top that wants in. The castle (seat 0) starts walled, with a gate on every road in. The
+// camp (seat 1) has a big yard under its keep, and starts with the two fields out on its flanks.
+// A road runs down the middle to Pennant Corner and splits there into the two roads out of the
+// castle's front, each past a dungeon. A long road loops round each side, from the camp through
+// its field and round to the castle's side. Lopsided on purpose: walls for one, more ground for
+// the other. Laid out for the left half, then mirrored left to right.
+//
+// Four roads into the castle, and four ways for each side to march (waysEach): both fronts and
+// both loops. The routes finder looks for three ways to each enemy unless told otherwise.
+//
+// It plays fair (tools/balance.mjs, mirror): each seat wins 40% to 60% with the same faction in
+// both. The castle's gates are 0.6 times as tough as a wall's, and there is no zone in the middle:
+// with one there, the castle took it early and held it, and with hard bots on both sides it won
+// four games in five, walls or no walls.
+function castle() {
+  const W = 3200, H = 3800, cx = W / 2;
+  const k = kit({
+    id: 'castle', name: 'Siege the Castle', mode: '1v1', theme: 'castle', effect: 'fog',
+    blurb: 'A castle with walls, a camp with ladders, and fog that gets in everywhere.',
+    width: W, height: H, waysEach: 4,
+  });
+  const halves = [same, mirror(W, H, true, false)];
+  k.slot(same, 0, 'human', 'g0', { x: cx, y: 3430 });
+  k.slot(same, 1, 'bot', 'g1', { x: cx, y: 370 });
+  k.node(same, 'g0', { x: cx, y: 3260 });
+  k.node(same, 'g1', { x: cx, y: 540 });
+  k.node(same, 'm', { x: cx, y: 1950 }, 'Pennant Corner');
+  k.road(same, 'g1', 'm', [], 'Ladder Lane');
+  const fronts = ['the Drawbridge Dash', 'the Turret Trot'];
+  const loops = ['the Sneaky Path', 'the Sneakier Path'];
+  const fields = ['the Ladder Shed', 'the Battering Barn'];
+  const dens = ['the Royal Jam Cellar', 'the Dragon\'s Spare Room'];
+  halves.forEach((t, q) => {
+    // Out of the castle's front, up past a dungeon, to Pennant Corner.
+    k.road(t, 'm', 'g0', [{ x: cx - 300, y: 2250 }, { x: cx - 440, y: 2620 }, { x: cx - 220, y: 2990 }], fronts[q]);
+    // The long way: out of the camp, through its field, down the side, and in at the castle's side.
+    k.road(t, 'g1', 'g0', [
+      { x: cx - 320, y: 680 }, { x: cx - 820, y: 990 }, { x: cx - 1130, y: 1550 }, { x: cx - 1170, y: 2350 },
+      { x: cx - 980, y: 3000 }, { x: cx - 560, y: 3350 },
+    ], loops[q]);
+    k.zone(t, { id: `field${q}`, name: fields[q], x: cx - 820, y: 990, r: 240, owner: 1, spots: around(cx - 820, 990, 165, [13, 73, 193, 253]) });
+    // In the middle, by the top of each road out of the castle's front, just past Pennant Corner:
+    // as far a walk from the camp's gate as from the castle's, so the loot is nobody's for nothing.
+    k.dungeon(t, { id: `den${q}`, name: dens[q], x: cx - 200, y: 1900 });
+  });
+  k.zone(same, {
+    id: 'home0', name: 'the Courtyard', x: cx, y: 3290, r: 360, home: 0, startWall: { hp: 0.6 },
+    spots: around(cx, 3260, 255, [50, 130, 202, [255, 300], [285, 300], 338]),
+  });
+  k.zone(same, {
+    id: 'home1', name: 'Camp Knock-Knock', x: cx, y: 650, r: 360, home: 1,
+    spots: around(cx, 540, 250, [213, 327, 57, 123, [57, 390], [123, 390]]),
+  });
+  k.map.features.push(
+    { type: 'landmark', name: 'very old well', x: 1050, y: 1500, rx: 170, ry: 150 },
+    { type: 'landmark', name: 'royal picnic', x: 2150, y: 1500, rx: 190, ry: 150 },
+    { type: 'water', x: 800, y: 2450, rx: 130, ry: 220 },
+    { type: 'trees', x: 2400, y: 2450, rx: 130, ry: 220 },
+    { type: 'water', x: 1600, y: 2700, rx: 100, ry: 80 },
+    { type: 'rocks', x: 300, y: 300, rx: 200, ry: 180 },
+    { type: 'trees', x: 2900, y: 300, rx: 200, ry: 180 },
+    { type: 'trees', x: 300, y: 3500, rx: 180, ry: 160 },
+    { type: 'rocks', x: 2900, y: 3500, rx: 180, ry: 160 },
+    { type: 'trees', x: 950, y: 250, rx: 160, ry: 110 },
+    { type: 'rocks', x: 2250, y: 250, rx: 160, ry: 110 },
+  );
+  return k.map;
+}
+
+// ------------------------------------------------------------------------------------------
+// 6. Piggy in the Middle. From a child's sketch: three keeps in a row, everyone for themselves.
+// A lane runs from the middle keep up to the top keep and down to the bottom one, past a dungeon
+// each way, half way along. The middle keep starts with a field on each side, down roads that go
+// nowhere else, tucked in close to its yard: the loops pass them a good way off, and the middle
+// walks to them in well under half the time anyone else does (a party can still cut across the
+// grass from a loop). Two long roads loop round the outside from the top keep to the bottom
+// one, past a mud bath each, and never go near the middle. Laid out for the bottom and the left,
+// then mirrored top to bottom and left to right. The middle keep cannot be mirrored either way: it
+// stands to the right of its gate, with one road out of its yard to the left field, and two round
+// the keep, like a fence, to the right one.
+//
+// The lanes switch back and forth like a pig that has forgotten where it was going, so that they
+// are as long as the loops, less a few steps. That is what makes it fair, and the sketch is what
+// makes it slow: loops round the middle, its fields, and the lanes cannot be much shorter than 4200
+// on a map this size, and a lane much shorter than a loop makes the middle the nearest keep for
+// both the others. With lanes of 3000 to 3250 (in the pace of the other maps) the top and the
+// bottom both went for the middle, and it won 0% to 1% at every level, even with gates three times
+// as tough. A little shorter than the loops is right: as long, and the top and the bottom go for
+// each other and leave the middle to win on time when easy bots play; 3% shorter, and the middle
+// wins one game in five. The fields matter too: 100 nearer the loops, and hard bots passing by took
+// them, and the middle won one game in seven. As it is, each seat wins 30% to 38% at every level
+// (tools/balance.mjs, mirror, two seeds). The nearest enemy is about 4350 away by road, where on
+// the others it is 2600 to 3400.
+function piggy() {
+  const W = 3600, H = 3600, cx = W / 2, cy = H / 2;
+  const k = kit({
+    id: 'piggy', name: 'Piggy in the Middle', mode: '1v1v1', theme: 'piggy', effect: 'stampede',
+    blurb: 'Three keeps in a row. Somebody has to be in the middle. Mind the pigs.',
+    width: W, height: H,
+  });
+  const ends = [same, mirror(W, H, false, true)];   // seat 0 at the bottom, seat 2 at the top
+  const sides = [same, mirror(W, H, true, false)];
+  const keepAt = { x: cx, y: H - 280 }, gate = { x: cx, y: H - 450 };
+  // Seats in order: the bottom, the middle, and the top.
+  k.slot(ends[0], 0, 'human', 'g0', keepAt);
+  k.slot(same, 1, 'human', 'g1', { x: cx + 180, y: cy });
+  k.slot(ends[1], 2, 'human', 'g2', keepAt);
+  k.node(same, 'g1', { x: cx, y: cy });
+  const lanes = ['Muddy Lane', 'Mucky Lane'];
+  const yards = ['Oink Yard', 'Snort Yard'];
+  const dens = ['the Piggy Bank', 'the Big Mud Cave'];
+  // Up out of the bottom yard, then three runs across, a hairpin at each turn, then up into the
+  // middle's yard. S is how far out the hairpins swing, and R how far apart the runs are.
+  const S = 795, R = 280;
+  const y1 = H - 760, y2 = y1 - R, y3 = y2 - R;
+  const lane = [
+    { x: cx, y: H - 640 },
+    { x: cx - 100, y: y1 }, { x: cx - S + 120, y: y1 }, { x: cx - S, y: (y1 + y2) / 2 }, { x: cx - S + 120, y: y2 },
+    { x: cx + S - 120, y: y2 }, { x: cx + S, y: (y2 + y3) / 2 }, { x: cx + S - 120, y: y3 }, { x: cx + 100, y: y3 },
+    { x: cx, y: y3 - 100 },
+  ];
+  ends.forEach((t, q) => {
+    const s = q === 0 ? 0 : 2;
+    k.node(t, `g${s}`, gate);
+    k.road(t, `g${s}`, 'g1', lane, lanes[q]);
+    k.zone(t, {
+      id: `home${s}`, name: yards[q], x: cx, y: gate.y + 60, r: 340, home: s,
+      spots: [-1, 1].flatMap((sx) => [{ x: cx + sx * 200, y: H - 620 }, { x: cx + sx * 216, y: H - 325 }, { x: cx + sx * 150, y: H - 190 }]),
+    });
+    // Beside the lane's second run, half way along it by road: the end and the middle walk alike.
+    k.dungeon(t, { id: `den${q}`, name: dens[q], x: cx + 90, y: H - 900 });
+  });
+  const loops = ['the Long Wallow', 'the Hog Highway'];
+  const baths = ['the Mud Bath', 'the Hog Spa'];
+  const B = 1050;
+  sides.forEach((t, q) => {
+    // The long way round, from the top keep to the bottom one: out of the yard sideways, and
+    // round, past a mud bath on the outside.
+    const down = [{ x: cx - 700, y: 480 }, { x: cx - B, y: 850 }, { x: cx - B, y: cy - 400 }, { x: cx - B, y: cy }];
+    const up = down.slice(0, 3).reverse().map((p) => ({ x: p.x, y: H - p.y }));
+    k.road(t, 'g2', 'g0', [...down, ...up], loops[q]);
+    k.zone(t, { id: `bath${q}`, name: baths[q], x: cx - B - 150, y: cy, r: 160, spots: around(cx - B - 150, cy, 110, [100, 180, 260]) });
+  });
+  // The middle's fields: one down a road straight out of its gate, and one round the far side of its
+  // keep, by either of two roads that meet past it.
+  k.node(same, 'fL', { x: cx - 650, y: cy }, 'Acorn Corner');
+  k.node(same, 'r', { x: cx + 480, y: cy });
+  k.node(same, 'fR', { x: cx + 670, y: cy }, 'Truffle Corner');
+  k.road(same, 'g1', 'fL', [], 'Acorn Alley');
+  for (const t of ends) k.road(t, 'g1', 'r', [{ x: cx + 60, y: cy + 200 }, { x: cx + 240, y: cy + 280 }, { x: cx + 430, y: cy + 200 }], 'the Fence');
+  k.road(same, 'r', 'fR', [], 'Truffle Trail');
+  k.zone(same, { id: 'field0', name: 'the Acorn Patch', x: cx - 650, y: cy, r: 140, owner: 1, spots: around(cx - 650, cy, 110, [70, 140, 220, 290]) });
+  k.zone(same, { id: 'field1', name: 'the Truffle Patch', x: cx + 670, y: cy, r: 140, owner: 1, spots: around(cx + 670, cy, 110, [40, 110, 250, 320]) });
+  k.zone(same, {
+    id: 'home1', name: 'the Pigpen', x: cx, y: cy, r: 330, home: 1,
+    spots: [...around(cx, cy, 230, [135, 225]), ...around(cx, cy, 325, [160, 200]), { x: cx + 305, y: cy - 110 }, { x: cx + 305, y: cy + 110 }],
+  });
+  k.map.features.push(
+    { type: 'landmark', name: 'pigsty', x: 380, y: 420, rx: 210, ry: 170 },
+    { type: 'landmark', name: 'the biggest puddle in the land', x: 3200, y: 3180, rx: 250, ry: 180 },
+    { type: 'water', x: 3220, y: 420, rx: 200, ry: 150 },
+    { type: 'trees', x: 380, y: 3180, rx: 200, ry: 170 },
+    { type: 'rocks', x: 330, y: 1250, rx: 150, ry: 200 },
+    { type: 'trees', x: 3270, y: 1250, rx: 150, ry: 200 },
+    { type: 'trees', x: 330, y: 2350, rx: 150, ry: 200 },
+    { type: 'rocks', x: 3270, y: 2350, rx: 150, ry: 200 },
+    { type: 'rocks', x: 1000, y: 150, rx: 160, ry: 90 },
+    { type: 'trees', x: 2600, y: 3450, rx: 160, ry: 90 },
+  );
+  return k.map;
+}
+
+export const MAPS = { meadow: meadow(), desert: desert(), snow: snow(), volcano: volcano(), castle: castle(), piggy: piggy() };
+export const MAP_ORDER = ['meadow', 'desert', 'snow', 'volcano', 'castle', 'piggy'];

@@ -677,6 +677,16 @@ export const SFX = {
     [0, 0.09, 0.2].forEach((dt, i) => bell(e, out, t + dt, 2093 * (i === 1 ? 1.06 : 1), { dur: 0.35, vol: 0.12 - i * 0.02 }));
     return 0.55;
   },
+  // A Phoenix sent home in there is straight back in there: its flame and its harp through a foot
+  // of oak, and then the monster, who thought that was that, says "oh. oh no."
+  reborn_inside: (e, out, t, o) => {
+    const oak = filterNode(e.ctx, 'lowpass', 1100, 0.7);
+    oak.connect(out);
+    SFX.reborn(e, oak, t, o);
+    singer(e, oak, t + 0.86, { midi: 45, from: 47, vel: 0.2, vowels: ['o'], onset: 'h', spoken: true }, 0.16);
+    singer(e, oak, t + 1.1, { midi: 43, from: 46, vel: 0.22, vowels: ['o'], spoken: true }, 0.26);
+    return 1.45;
+  },
 
   // ---- The world's own weather and wildlife, one for each map
   // Mount Kaboom clears its throat, as if it had eaten something that disagreed with it.

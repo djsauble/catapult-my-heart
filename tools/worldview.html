@@ -23,7 +23,7 @@
 // on so there is plenty to look at. Bots drive every seat (src/sim/bots.js if it loads, or a
 // small random commander in this page if it does not). window.stats is renderer.stats.
 //
-//   ?map=meadow|desert|snow|volcano   &seed=7   &t=150 (seconds to run before showing)
+//   ?map=meadow|desert|snow|volcano|castle|piggy   &seed=7   &t=150 (seconds to run before showing)
 //   &views=1|2|3|4 (3 shows the overview)   &cam=x,y   &zoom=1   &freeze=1 (stand still after t)
 //   &spectate=1 (window 0 belongs to nobody)   &follow=2 (window 0 follows player 2)
 //   &rich=1 (everything unlocked, and pockets full)   &factions=men,orcs,...   &difficulty=hard
@@ -48,6 +48,16 @@
 //     nobody has noticed, a Mud Wallow with enemies in its mud, a Sphinx just asking its riddle, and
 //     a Phoenix coming back. &newestT seconds on (0.5). Window 0's player owns them all.)
 //   &action=1 (every action comes back quickly)   &crowd=160 (that many extra units, for a stress test)
+// Dungeons and the land:
+//   &dungeon=open|busy|shut|all (every door in that state, or each in turn a different one; busy is
+//     window 0's player's units, sent in by the rules)   &door=n (window 0 looks at door n, else 0)
+//     &hurt=1 (an open door's monster is still hurt)   &level=3 (every door's monster is that tough)
+//   &loot=gold|armor|upgrade|fail|enter|snack|rise|open (that 'dungeon' event at the door window 0
+//     looks at) or &loot=all (each in turn, one every 1.6 seconds, while it runs)
+//   &armored=1 (the units nearest window 0's middle wear dungeon armor, in a row, and some of them are hurt)
+//   &effect=fireballs|geese|sandstorm|snowballs|fog|stampede (this map gets that terrain effect)
+//   &hazard=1 (the map's terrain effect comes now, then &hazardT seconds on, 1 if not said; window
+//     0 looks at it, and follows it while it runs)
 // Timing:
 //   &bench=1 times 300 frames: the script time of drawing, and the time from frame to frame.
 //   &flush=1 also reads a pixel back each frame to wait for the drawing. Careful: Chrome then moves
@@ -61,7 +71,8 @@ const q = new URLSearchParams(location.search);
 const num = (name, fallback) => (q.has(name) && q.get(name) !== '' && Number.isFinite(Number(q.get(name))) ? Number(q.get(name)) : fallback);
 const flagOn = (name) => q.has(name) && q.get(name) !== '0';
 const mapId = MAPS[q.get('map')] ? q.get('map') : MAP_ORDER[0];
-const map = MAPS[mapId];
+// &effect puts another terrain effect on this map, on a copy of it.
+const map = q.get('effect') && Object.hasOwn(RULES.effects, q.get('effect')) ? { ...MAPS[mapId], effect: q.get('effect') } : MAPS[mapId];
 const seed = num('seed', 7);
 const runFor = Math.max(0, num('t', 30));
 const viewCount = Math.max(1, Math.min(4, Math.floor(num('views', 1))));
@@ -228,6 +239,11 @@ const fixedCam = camQ.length === 2 && camQ.every(Number.isFinite) ? { x: camQ[0]
 
 function aimCameras(dt, snap) {
   views.forEach((v, i) => {
+    // Following one of the land's areas (&hazard): the pigs' heads, or wherever it is, while it lasts.
+    if (i === 0 && v.followArea !== undefined && !fixedCam) {
+      const a = game.areas.find((o) => o.id === v.followArea);
+      if (a) v.fixed = { x: a.x, y: a.y - 40 };
+    }
     if (i === 0 && (fixedCam || v.fixed)) {
       const c = v.fixed || fixedCam;
       v.cam.x = c.x; v.cam.y = c.y;
@@ -251,6 +267,9 @@ function aimCameras(dt, snap) {
 // ---- run the world forward -------------------------------------------------------------------------------
 
 const DT = 1 / 30;
+// Before the first frame, the effects are moved along with the world, so a picture taken after a
+// set-up shows them as they would be by then, not all at once.
+let staging = true;
 function stepWorld(dt, feed) {
   game.step(dt);
   if (bots) bots.step(dt); else commander(dt);
@@ -263,6 +282,7 @@ function stepWorld(dt, feed) {
     if (e.type === 'order' && bots) addFlag(e.player, e.x, e.y, e.party);
   }
   if (feed) renderer.addEvents(events);
+  if (feed && staging) renderer.fx.step(dt, game);
 }
 
 const tStart = performance.now();
@@ -392,6 +412,7 @@ if (flagOn('fxtest')) {
     ['boom', { kind: 'meteor', r: 110 }], ['boom', { kind: 'quake', r: 140 }], ['boom', { kind: 'cannon', r: 60 }], ['boom', { kind: 'burst', r: 50 }],
     ['boom', { kind: 'rock', r: 60 }], ['dodge', {}], ['hit', { kind: 'melee' }], ['captured', { zone: 0, player: P }],
     ['boom', { kind: 'hex', r: 30 }], ['hit', { kind: 'hex' }], ['breach', { zone: 0, owner: P, by: null }],
+    ['boom', { kind: 'fireball', r: 100 }], ['boom', { kind: 'snowball', r: 110 }], ['hit', { kind: 'trample' }], ['hit', { kind: 'peck' }],
     ['super', { id: 'gerald', player: P }], ['super', { id: 'lunch', player: P }], ['super', { id: 'overgrowth', player: P }],
     ['super', { id: 'family', player: P }], ['super', { id: 'moonrise', player: P }], ['super', { id: 'shock', player: P }],
   ];
@@ -512,6 +533,78 @@ if (flagOn('shots')) {
   if (!fixedCam) v0.fixed = { x: cx, y: cy };
   notes.push(`Shots: ${kinds.join(', ')}.`);
 }
+// Dungeons: each door in the state asked for. Busy is the real thing: a few of window 0's player's
+// units, in party 2, walk to the door and are sent in by the rules.
+const doorAt = game.dungeons.length ? game.dungeons[Math.min(game.dungeons.length - 1, Math.max(0, num('door', 0)))] : null;
+if (q.has('dungeon') && doorAt) {
+  if (game.phase !== 'fight') game.skipTo('fight');
+  const P = v0.player ?? 0, p = game.players[P], f = FACTIONS[p.faction];
+  const key = f.unitOrder.find((k) => f.units[k].buyable !== false && !f.units[k].traits.healer && f.units[k].range === 0) || f.unitOrder[0];
+  const ask = q.get('dungeon') || 'all';
+  const want = game.dungeons.map((d, i) => (ask === 'all' ? ['open', 'busy', 'shut'][i % 3] : ask));
+  if (q.has('level')) for (const d of game.dungeons) { d.level = Math.max(1, Math.min(RULES.dungeon.maxLevel, num('level', 1))); d.maxHp = RULES.dungeon.hp + RULES.dungeon.hpStep * (d.level - 1); d.hp = d.maxHp; }
+  game.dungeons.forEach((d, i) => {
+    if (want[i] === 'shut') { d.state = 'shut'; d.owner = null; d.inside = []; d.hp = 0; d.shutLeft = RULES.dungeon.restock * 0.35; }
+    else if (want[i] === 'open' && flagOn('hurt')) d.hp = d.maxHp * 0.45;
+  });
+  const busy = game.dungeons.filter((d, i) => want[i] === 'busy');
+  if (busy.length) {
+    const d = busy[0];
+    for (let k = 0; k < 4; k++) spawnUnit(game, P, key, d.x + (k - 1.5) * 24, d.y + 60, { party: 2 });
+    const res = game.command(P, { type: 'order', party: 2, x: d.x, y: d.y });
+    for (let s = 0; s < 3 && d.state !== 'busy'; s += DT) stepWorld(DT, true);
+    notes.push(`Into ${d.name}: ${res.ok ? d.state : res.reason}.`);
+    // Any other door asked to be busy is busy with a record, and the rules carry on from there.
+    for (const o of busy) {
+      if (o.state === 'busy') continue;
+      o.state = 'busy'; o.owner = P; o.fightT = 0;
+      o.inside = [{ key, hp: f.units[key].hp, maxHp: f.units[key].hp, party: 2, armored: false, lane: 0, reborn: false, pups: null, litterT: 0 }];
+    }
+    for (const o of busy) o.hp = o.maxHp * 0.62;
+  }
+  const dungeonT = num('dungeonT', 0.3);
+  for (let s = 0; s < dungeonT; s += DT) stepWorld(DT, true);
+  if (!fixedCam) { v0.fixed = { x: doorAt.x, y: doorAt.y - 30 }; v0.cursorAt = { x: doorAt.x + 40, y: doorAt.y + 40 }; }
+  notes.push(`Doors: ${game.dungeons.map((d) => `${d.name} ${d.state}`).join(', ')}.`);
+}
+// Loot and the rest of the 'dungeon' events, at the door window 0 looks at.
+const LOOT = ['enter', 'gold', 'armor', 'upgrade', 'fail', 'snack', 'rise', 'open'];
+function doorEvent(d, kind) {
+  const P = v0.player ?? 0;
+  const at = { type: 'dungeon', dungeon: d.index, player: P, x: d.x, y: d.y };
+  if (kind === 'gold') return { ...at, phase: 'loot', loot: 'gold', amount: RULES.dungeon.gold + RULES.dungeon.goldStep * (d.level - 1), upgrade: null };
+  if (kind === 'armor') return { ...at, phase: 'loot', loot: 'armor', amount: 4, upgrade: null };
+  if (kind === 'upgrade') return { ...at, phase: 'loot', loot: 'upgrade', amount: 1, upgrade: 'b_blades' };
+  if (kind === 'fail') return { ...at, phase: 'fail', out: 0 };
+  if (kind === 'open') return { ...at, phase: 'open', player: null };
+  return { ...at, phase: kind, unit: 'conscript', id: -1 };
+}
+let lootNext = -1, lootI = 0;
+if (q.has('loot') && doorAt) {
+  if (game.phase !== 'fight') game.skipTo('fight');
+  const kind = q.get('loot');
+  if (kind === 'all') lootNext = 0;
+  else if (LOOT.includes(kind)) {
+    renderer.addEvents([doorEvent(doorAt, kind)]);
+    if (kind === 'enter') for (let k = 0; k < 3; k++) { renderer.fx.step(0.2, game); renderer.addEvents([doorEvent(doorAt, kind)]); }
+  }
+  if (!fixedCam && !v0.fixed) v0.fixed = { x: doorAt.x, y: doorAt.y - 60 };
+  notes.push(`Loot: ${kind}.`);
+}
+// The land: the map's terrain effect comes now, and window 0 looks at it.
+if (flagOn('hazard')) {
+  if (game.phase !== 'fight') game.skipTo('fight');
+  if (game.effect) game.effect.next = game.time;
+  const landKinds = ['fireball', 'geese', 'sandstorm', 'snowball', 'stampede'];
+  stepWorld(DT, true);
+  // Where it came: looked at even once it has landed, or flown off.
+  const a = game.areas.find((o) => landKinds.includes(o.kind));
+  const at = a ? { x: a.x, y: a.y } : null;
+  const hazardT = num('hazardT', 1);
+  for (let s = DT; s < hazardT; s += DT) stepWorld(DT, true);
+  if (at && !fixedCam) { v0.fixed = { x: at.x, y: at.y - 40 }; if (game.areas.includes(a)) v0.followArea = a.id; }
+  notes.push(`The land: ${game.effect ? game.effect.kind : 'none'}, ${a ? `${a.kind} at ${at.x.toFixed(0)}, ${at.y.toFixed(0)}` : game.fog > 0 ? `fog for ${game.fog.toFixed(1)} s` : 'nothing'}.`);
+}
 if (num('crowd', 0) > 0) {
   // Extra units for a stress test, in a loose crowd round each player's busiest spot.
   const n = Math.min(2000, num('crowd', 0));
@@ -527,6 +620,19 @@ if (num('crowd', 0) > 0) {
   }
   game.takeEvents();
   notes.push(`Added ${n} units for a crowd.`);
+}
+if (flagOn('armored')) {
+  const f = v0.fixed || fixedCam || findFocus(v0.follow);
+  const near = game.units.filter((u) => !u.dead).sort((a, b) => Math.hypot(a.x - f.x, a.y - f.y) - Math.hypot(b.x - f.x, b.y - f.y)).slice(0, 8);
+  // In a row, where they can be seen, and held there.
+  near.forEach((u, i) => {
+    u.armored = true;
+    if (i % 2) u.hp = u.maxHp * 0.6;
+    u.x = f.x - 150 + i * 44; u.y = f.y + 230 + (i % 2) * 20;
+    if (u.post) { u.post.x = u.x; u.post.y = u.y; }
+  });
+  if (!fixedCam) v0.fixed = { x: f.x, y: f.y + 200 };
+  notes.push(`${near.length} units in dungeon armor.`);
 }
 if (q.get('look') === 'siege') {
   // The keep with the most enemies at its door.
@@ -634,6 +740,7 @@ function showInfo() {
     <p>${notes.join(' ')} Ran ${runFor} s in ${ffMs.toFixed(0)} ms.</p>`;
 }
 
+staging = false;
 layout();
 aimCameras(0, true);
 let acc = 0, last = performance.now(), clock = 0;
@@ -661,6 +768,12 @@ function frame() {
         v.alerts = v.alerts.filter((a) => a.t < 6);
       }
       clock += real;
+      // &loot=all: the next 'dungeon' event at the door, now and then.
+      if (lootNext >= 0 && doorAt && clock >= lootNext) {
+        renderer.addEvents([doorEvent(doorAt, LOOT[lootI % LOOT.length])]);
+        lootI++;
+        lootNext = clock + 1.6;
+      }
     }
     aimCameras(still ? 0 : real, frames === 0);
     if (v0.picker && v0.picker.kind === 'party' && !still && v0.picker.routes.length) {

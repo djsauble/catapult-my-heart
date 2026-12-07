@@ -2,7 +2,8 @@
 // The rules (game.js and friends) read this file and never keep numbers of their own.
 //
 // What is in here:
-//   RULES           the tunable numbers of section 3: money, rounds, units, buildings, walls, zones
+//   RULES           the tunable numbers of section 3: money, rounds, units, buildings, walls, zones,
+//                   dungeons, and the terrain effects
 //   PLAYER_COLORS   the six player colors
 //   PARTIES         the three war parties, B, Y, and X
 //   PROJECTILES     how fast each kind of shot flies, and how high it arcs
@@ -69,6 +70,47 @@ export const RULES = {
   captureTime: 5,          // seconds of standing in a zone to take it
   captureDrain: 1,         // how fast progress drains with nobody there, as a share of the capture rate
   zoneTick: 0.2,           // seconds between zone checks
+
+  // Dungeons: doors on some maps (map.dungeons). A war party sent to one goes in, off the map, fights
+  // a monster nobody ever sees (it is very shy), and comes out with loot. See src/sim/dungeons.js.
+  dungeon: {
+    radius: 70,            // an order within this of a door is an order into the dungeon
+    enter: 90,             // a unit of such a party, this near the door with nothing to fight, goes in
+    tick: 0.5,             // seconds between blows in there
+    hp: 700, hpStep: 350,  // the monster's health at level 1, and how much more at each level after
+    dmg: 22, dmgStep: 8,   // the harm it does a second to the unit at the front, and how much more at each level
+    heal: 0.02,            // the share of its health it mends a second while nobody is inside
+    restock: 90,           // seconds a dungeon stays shut once won, before it opens one level tougher
+    maxLevel: 5,
+    gold: 220, goldStep: 60,   // treasure: this much money at level 1, and this much more at each level after
+    armor: 0.25,           // armor: this much more health, for good, for each unit inside that has none yet
+    loot: { gold: 0.45, armor: 0.3, upgrade: 0.25 },   // the odds of each kind of loot (upgrade: a free boost card)
+  },
+
+  // Terrain effects: each real map has one (map.effect), and it treats every team alike. See
+  // src/sim/effects.js. Nothing happens before `first` seconds of fighting, then once every `every`.
+  // Nothing ever lands in a home zone or on a keep.
+  effects: {
+    // Mount Kaboom's volcano (the landmark) throws fireballs at roads and zones. It is not aiming at
+    // anyone in particular, and it is not sorry. warn: seconds of warning before each lands. Harm falls
+    // from dmg in the middle to edgeDmg at the rim, and buildings take buildingShare of that.
+    fireballs: { every: 30, first: 45, count: 3, warn: 2.5, radius: 100, dmg: 70, edgeDmg: 35, buildingShare: 0.6, landmark: 'volcano' },
+    // Buttercup Crossing's geese land on somebody for `duration` seconds and peck everyone near, dps a
+    // second, slowing them for `slow` seconds. The geese were here first.
+    geese: { every: 40, first: 50, radius: 110, duration: 6, dps: 5, slow: 1 },
+    // A sandstorm sits on a road. Units in it are slow and weak (sand in their armor), and for `linger`
+    // seconds after they leave it, while they shake out their boots.
+    sandstorm: { every: 45, first: 50, radius: 260, duration: 10, linger: 0.5 },
+    // The giant snowman (the landmark) throws giant snowballs. Each flies for `flight` seconds, then a
+    // little harm, and everyone it lands on is frozen stiff (stunned) for `stun` seconds.
+    snowballs: { every: 30, first: 45, count: 2, flight: 2, radius: 110, dmg: 15, stun: 2, landmark: 'giant snowman' },
+    // Fog over the whole map: every shooter sees and shoots only `range` as far. Even the keep squints.
+    fog: { every: 75, first: 60, duration: 15, range: 0.6 },
+    // Pigs run the length of a road (a stretch at least `shortest` long, clear of the homes), after
+    // `warn` seconds of snorting at one end. Everyone they pass within `width` is trampled once: dmg,
+    // and a stun. They do not stop to say sorry either.
+    stampede: { every: 50, first: 55, warn: 2, speed: 260, width: 55, dmg: 20, stun: 1.2, shortest: 400 },
+  },
 
   // Units
   meleeReach: 6,           // melee reach is the two radii plus this
@@ -1027,6 +1069,26 @@ export const UPGRADE_ORDER = [
 //                 wallTowers  but only once the towers it wants at home are up (the usual: true)
 //                 wallZones   it walls a zone it holds and has built in, too, with money to spare
 //                             (the usual: false)
+//                 wallStart   a home that started walled (the castle's) is walled again when it falls,
+//                             trouble or not (the usual: false)
+//                 gateHome    a gate of its home's wall knocked down to this share of its health is as
+//                             bad as siege at the keep: waves on the road come home (the usual: 0, never)
+//                 holdZones   party B goes to keep a zone of its own from enemies worth up to 1 / this
+//                             of it (the usual: 0, never)
+//                 wary        keeps its next wave home while an enemy on the far side of home from the
+//                             one it is after has a wave on the way worth this share of it (the usual:
+//                             0, never). Only the piggy's middle seat has enemies on both sides.
+//               Dungeons are off unless a level's plays turn them on (src/sim/bots.js, 6b):
+//                 delve       the chance a think looks at the dungeons at all (the usual: 0, never)
+//                 delveFull   how full a wave must be to go in, as a share of the wave it waits for (1)
+//                 delveSpare  the share of its party's health its sums want left once the monster is
+//                             beaten (0.5)
+//                 delveGuess  how far off its sums are: the monster looks 1 - this to 1 + this as
+//                             tough as it is (0)
+//                 delveGather gathers its party short of the door, to go in all together (true)
+//                 delveTime   sets off for a shut door so as to get there as it opens (false)
+//                 pounce      waits at a door an enemy is busy in, for whoever comes out (false)
+//                 delveWait   seconds a party at a door waits for it to open before it goes on (25)
 //
 // Measured against scripted people (tools/strategies.mjs, the styles and couch probes): a small
 // child should usually beat easy, a first-time parent should win about half the time against
@@ -1043,9 +1105,11 @@ export const DIFFICULTY = {
   // and the next ones come slowly, it keeps nobody at the gate, never gathers a big wave, builds no
   // barracks, never buys defenders in a hurry, sits on spare money instead of building with it,
   // and is slow to notice trouble at home. Its keep is a little smaller and shoots a little softer,
-  // so a child's small parties get somewhere. It does not come to a friend's keep, and it would
-  // rather visit a person its friends are not visiting: easy bots that all went for the same person
-  // made the volcano's middle seat a child's worst place to sit. On the couch (two people on a side)
+  // so a child's small parties get somewhere. It seldom thinks of a dungeon, and when it does its
+  // sums are rough: it may go with too few, and it walks straight in. It does not come to a friend's
+  // keep, and it would rather visit a person its friends are not visiting: easy bots that all went
+  // for the same person made the volcano's middle seat a child's worst place to sit. On the couch
+  // (two people on a side)
   // it plays a little sharper: a parent and a child together are more than one easy bot can stand,
   // so there it guards its gate, puts a tower where the road comes in, buys defenders, spends what
   // it saves, and comes sooner.
@@ -1054,13 +1118,18 @@ export const DIFFICULTY = {
   // normal, so it no longer says it leaves the door open, or that it is slow to attack.
   easy: { id: 'easy', name: 'Easy', desc: 'For small children. It thinks slowly, earns less, and sends small parties.',
     income: 0.65, keepHp: 0.8, keepDmg: 0.75, think: 3, partySize: 6, buildRate: 0.3, actionUse: 0.3, defend: 0.3,
-    plays: { firstWave: 210, waveGap: 75, hold: 0, push: false, maxBarracks: 0, defendBuy: 0, defendFull: 0, busyMarch: 0, rich: Infinity, noticeDelay: 15, help: 0, gang: -0.5 },
+    plays: { firstWave: 210, waveGap: 75, hold: 0, push: false, maxBarracks: 0, defendBuy: 0, defendFull: 0, busyMarch: 0, rich: Infinity, noticeDelay: 15, help: 0, gang: -0.5,
+      delve: 0.01, delveFull: 0.5, delveGuess: 0.6, delveGather: false },
     couch: { plays: { firstWave: 150, waveGap: 50, hold: 2, maxBarracks: 1, defendBuy: 1, defendFull: 1, rich: 260, noticeDelay: 5, towers: 1 } } },
   // Normal gives a new player three minutes before its first wave, and two before its barracks. It
   // puts two towers where the roads come in, comes to a friend's keep with a crowd at it, visits
   // anyone digging a second mine with nobody to guard it, gathers big waves from round 2, and from
   // round 4 it sends everyone. Once its towers are up and real trouble has come home twice, or from
-  // round 6 anyway, it walls its home zone. (Easy never walls: its door stays open for a child.)
+  // round 6 anyway, it walls its home zone. (Easy never walls: its door stays open for a child.) On
+  // the castle it puts its wall back up when it falls, and calls its waves home once a gate is half
+  // knocked down. Its party B keeps the zones it holds. A full wave waiting at home goes into a
+  // dungeon when that is plainly worth it. (Keeping its waves home on the piggy's middle seat while
+  // the other side came made that seat win 43% to 47% of its games: not normal's.)
   // Against people it earns a little over half of what a person earns (it was two thirds, before the
   // towers). Without its towers, a crowd sent to stand at its door in round 2 won nineteen games in
   // twenty: it had spent its money on mines, and had nothing at home. With nobody but bots against it
@@ -1068,7 +1137,8 @@ export const DIFFICULTY = {
   // before: no towers to start with, and no running to a friend's keep.
   normal: { id: 'normal', name: 'Normal', desc: 'For a grown-up\'s first game. It builds towers at home and helps its friends.',
     income: 0.55, think: 1.5, partySize: 7, buildRate: 0.7, actionUse: 0.7, defend: 0.7,
-    plays: { firstWave: 180, barracksAt: 120, punish: 2, pushRound: 2, lateRound: 4, towers: 2, wallAfter: 2, wallRound: 6 },
+    plays: { firstWave: 180, barracksAt: 120, punish: 2, pushRound: 2, lateRound: 4, towers: 2, wallAfter: 2, wallRound: 6,
+      wallStart: true, gateHome: 0.5, holdZones: 1.2, delve: 1 },
     bots: { income: 0.65, plays: { towers: 0, help: 0 } } },
   // Hard thinks fast, puts a tower where the road comes in, and gathers big waves from round 2. It
   // earns four fifths of what a person earns. In a game of bots alone it puts up no tower to start
@@ -1076,10 +1146,14 @@ export const DIFFICULTY = {
   // a skill of 0.9 exactly, where all-in (party B joining a big push when money is no object) would
   // only just switch on: it was measured without it, so its plays say so (turning it on needs the
   // people probes run again). It walls its home zone the first time trouble comes, towers or not,
-  // or from round 4 anyway, and then a zone it holds and has built in.
+  // or from round 4 anyway, and then a zone it holds and has built in. It plays the castle and the
+  // dungeons as normal does, and more: a gate a fifth knocked down calls its waves home, it times its
+  // trips to a door about to open, waits at a door an enemy is busy in for whoever comes out, and on
+  // the piggy's middle seat keeps its next wave home while the side it is not after comes calling.
   hard: { id: 'hard', name: 'Hard', desc: 'For someone who has played before. It thinks fast and misses very little.',
     income: 0.8, think: 0.6, partySize: 9, buildRate: 0.9, actionUse: 0.9, defend: 0.9,
-    plays: { punish: 2, pushRound: 2, lateRound: 4, towers: 1, allIn: false, wallAfter: 1, wallRound: 4, wallTowers: false, wallZones: true },
+    plays: { punish: 2, pushRound: 2, lateRound: 4, towers: 1, allIn: false, wallAfter: 1, wallRound: 4, wallTowers: false, wallZones: true,
+      wallStart: true, gateHome: 0.8, wary: 0.5, holdZones: 1.2, delve: 1, delveSpare: 0.35, delveTime: true, pounce: true },
     bots: { plays: { towers: 0, help: 0 } } },
 };
 export const DIFFICULTY_ORDER = ['easy', 'normal', 'hard'];

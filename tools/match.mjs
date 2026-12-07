@@ -5,7 +5,7 @@
 //   node tools/match.mjs --map desert --factions men,orcs --difficulty hard,normal --seed 3
 //   node tools/match.mjs --map volcano --difficulty easy --seed 9 --log
 //
-//   --map         meadow | desert | snow | volcano (default desert)
+//   --map         meadow | desert | snow | volcano | castle | piggy (default desert)
 //   --factions    one per seat, in seat order. Short lists go round again. (default men) Any of
 //                 elves, dwarves, men, orcs, woodland, elementals, nutria, werewolves, mythical
 //   --difficulty  easy | normal | hard, one for every seat or one per seat (default normal)
@@ -14,7 +14,8 @@
 //   --minutes     give up after this many minutes of game time (default 40)
 //   --styles      bot styles per seat: balanced | rush | turtle (default balanced)
 //   --log         also print a timeline of the big moments: marches, razings, captures, walls going
-//                 up and coming down, actions and supers, keeps falling
+//                 up and coming down, actions and supers, trips into dungeons and their loot, the
+//                 land joining in (each map's terrain effect), keeps falling
 //   --json        print the whole result as JSON instead
 //
 // As a module:
@@ -39,7 +40,9 @@
 //                          upgrades, unitsTrained: { [key]: n }, buildingsBuilt: { [kind]: n } (a wall
 //                          counts once, when its last gate is up; see wallDone), cards: [the upgrade
 //                          cards' names], actionsUsed, supersUsed, refused: { [reason]: n },
-//                          commands: { [type]: n }, goldAtEnd, waves, plan }],
+//                          commands: { [type]: n }, goldAtEnd, waves, plan,
+//                          world: { runs, won, lost, snacks, loot: { gold, armor, upgrade }, gold,
+//                                   armored, cards, landLost, landRazed } (see worldWatch) }],
 //              log: [{ t, round, text }] (with log: true) }
 //
 // Every seat is played by a bot unless a driver is given for it. A driven seat is made as kind
@@ -56,6 +59,53 @@ const list = (v, n, fallback) => {
   if (!a.length) return Array.from({ length: n }, () => fallback);
   return Array.from({ length: n }, (_, i) => a[i % a.length]);
 };
+
+// The kinds of harm only the land does (each map's terrain effect: src/sim/effects.js).
+export const LAND_HITS = ['fireball', 'peck', 'snowball', 'trample'];
+const LAND = new Set(LAND_HITS);
+
+// Keeps count, for each player, of the dungeons and the land, from the game's events: trips into a
+// dungeon (one starts with the first of its units to go in), won, lost (everyone in there went home
+// for a snack, or gave up), units that went home for a snack in there, the loot by kind, the money
+// it brought, the units it armored and the cards it gave, and the units the land sent home for a
+// snack and the buildings it knocked down. The balance tool's runner counts the same way. Call
+// batch() before each step's events, and see(e) on every one.
+export function worldWatch(game) {
+  const inside = game.dungeons.map(() => null);   // who is in each dungeon, as far as the events say
+  const hit = new Set();                          // what the land hit in this step's events
+  const per = game.players.map(() => ({
+    runs: 0, won: 0, lost: 0, snacks: 0, loot: { gold: 0, armor: 0, upgrade: 0 }, gold: 0, armored: 0, cards: [],
+    landLost: 0, landRazed: 0,
+  }));
+  return {
+    per,
+    batch() { hit.clear(); },
+    see(e) {
+      switch (e.type) {
+        case 'dungeon': {
+          const r = per[e.player];
+          if (!r) break;
+          if (e.phase === 'enter') {
+            if (inside[e.dungeon] !== e.player) { inside[e.dungeon] = e.player; r.runs++; }
+          } else if (e.phase === 'snack') r.snacks++;
+          else if (e.phase === 'loot') {
+            inside[e.dungeon] = null;
+            r.won++;
+            r.loot[e.loot]++;
+            if (e.loot === 'gold') r.gold += e.amount;
+            else if (e.loot === 'armor') r.armored += e.amount;
+            else r.cards.push(e.upgrade);
+          } else if (e.phase === 'fail') { inside[e.dungeon] = null; r.lost++; }
+          break;
+        }
+        case 'hit': if (LAND.has(e.kind)) hit.add(e.target); break;
+        case 'death': if (e.by === null && !e.retired && hit.has(e.unit) && per[e.owner]) per[e.owner].landLost++; break;
+        case 'razed': if (e.by === null && hit.has(e.building) && per[e.owner]) per[e.owner].landRazed++; break;
+        default: break;
+      }
+    },
+  };
+}
 
 // True for the 'built' event of a gate that finished its wall, the first time: each gate says
 // 'built', and a wall counts once, when the last is up. `done` is a Set of the walls counted so far.
@@ -113,8 +163,10 @@ export function playMatch({
     try { return make(game, i); } catch (err) { errors.push(`driver ${i}: ${err && err.stack ? err.stack : err}`); return null; }
   });
 
+  const world = worldWatch(game);
   const timeline = [];
   const say = (text) => { if (log) timeline.push({ t: game.time, round: game.round, text }); };
+  let warnedAt = -1;   // the land's last warning, so a volley of fireballs says so once
   const name = (id) => (id === null || id === undefined ? 'nobody' : `${game.players[id].name} (${game.players[id].faction})`);
   const routeName = (id) => {
     for (const rs of game.nav.routes) for (const r of rs) if (r.id === id) return r.name;
@@ -148,7 +200,13 @@ export function playMatch({
       lastError = game.lastError;
       errors.push(`command: ${lastError && lastError.stack ? lastError.stack : lastError}`);
     }
+    world.batch();
     for (const e of game.takeEvents()) {
+      const trips = e.type === 'dungeon' && world.per[e.player] ? world.per[e.player].runs : 0;
+      world.see(e);
+      if (trips < (e.type === 'dungeon' && world.per[e.player] ? world.per[e.player].runs : 0)) {
+        say(`${name(e.player)} goes into ${game.dungeons[e.dungeon].name} (level ${game.dungeons[e.dungeon].level})`);
+      }
       switch (e.type) {
         case 'recruit': { const r = per[e.player]; if (r) r.trained[e.unit] = (r.trained[e.unit] || 0) + 1; break; }
         case 'spawn': {
@@ -176,6 +234,21 @@ export function playMatch({
         case 'eliminated': say(`${name(e.player)} is out of the war`); break;
         case 'action': say(`${name(e.player)} uses ${e.id} at ${Math.round(e.x)}, ${Math.round(e.y)}`); break;
         case 'round_end': say(`--- round ${e.round} ends ---`); break;
+        case 'dungeon': {
+          const d = game.dungeons[e.dungeon];
+          if (e.phase === 'loot') {
+            const what = e.loot === 'gold' ? `${e.amount} gold` : e.loot === 'armor' ? `armor for ${e.amount}` : `a free card, ${game.upgradeInfo(e.player, e.upgrade)?.name || e.upgrade}`;
+            say(`${name(e.player)} beats the monster in ${d.name}, and comes out with ${what}`);
+          } else if (e.phase === 'fail') say(`${name(e.player)} ${e.out > 0 ? `gives up on ${d.name}` : `goes home from ${d.name} for snacks`}`);
+          else if (e.phase === 'open') say(`${d.name} opens again, at level ${d.level}`);
+          break;
+        }
+        case 'hazard':
+          if (e.phase === 'start' || (e.phase === 'warn' && warnedAt !== game.time)) {
+            warnedAt = game.time;
+            say(`the land: ${e.kind}${e.x !== undefined ? ` at ${Math.round(e.x)}, ${Math.round(e.y)}` : ''}`);
+          }
+          break;
         case 'pick': { const info = game.upgradeInfo(e.player, e.upgrade); say(`${name(e.player)} picks ${info && info.name ? info.name : e.upgrade}`); break; }
         case 'over': say(`=== over: ${e.kind}, ${e.winner === null ? 'nobody' : `team ${e.winner}`} wins ===`); break;
         default: break;
@@ -212,6 +285,7 @@ export function playMatch({
         unitsTrained: per[i].trained, buildingsBuilt: per[i].built,
         actionsUsed: p.stats.actions, supersUsed: p.stats.supers, refused: per[i].refused, commands: per[i].commands,
         goldAtEnd: p.gold, waves: brain ? brain.waves : 0, plan: brain ? brain.plan : null,
+        world: world.per[i],
       };
     }),
   };
@@ -249,6 +323,10 @@ export function summary(r) {
     const refused = Object.entries(p.refused).map(([k, n]) => `${n} ${k}`).join(', ');
     const cmds = Object.entries(p.commands).map(([k, n]) => `${n} ${k}`).join(', ');
     out.push(`  commands:  ${cmds || 'none'}${refused ? `; refused ${refused}` : ''}`);
+    const w = p.world;
+    if (w.runs || w.landLost || w.landRazed) {
+      out.push(`  the world: ${w.runs} trips into dungeons, ${w.won} won, ${w.lost} lost, ${w.snacks} snacks in there; loot ${w.loot.gold} gold (${w.gold}), ${w.loot.armor} armor (${w.armored} units), ${w.loot.upgrade} cards; the land sent ${w.landLost} home and knocked down ${w.landRazed}`);
+    }
   }
   if (r.errors.length) {
     out.push('');

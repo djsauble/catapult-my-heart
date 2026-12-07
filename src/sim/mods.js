@@ -65,6 +65,13 @@ export function refreshMods(game, p) {
     if (unitRatio !== 1) { u.maxHp *= unitRatio; u.hp *= unitRatio; }
     refreshUnit(game, u);
   }
+  // Units in a dungeon are records there (dungeons.js), and their health goes up or down alike.
+  if (unitRatio !== 1 && game.dungeons) {
+    for (const d of game.dungeons) {
+      if (d.owner !== p.id) continue;
+      for (const r of d.inside) { r.maxHp *= unitRatio; r.hp *= unitRatio; }
+    }
+  }
   if (buildingRatio !== 1) {
     for (const b of game.buildings) {
       if (b.dead || b.owner !== p.id) continue;
@@ -74,14 +81,17 @@ export function refreshMods(game, p) {
   }
 }
 
-// A unit's numbers that depend on its owner's mods. Kept on the unit so the hot loops stay quick.
+// A unit's numbers that depend on its owner's mods, and on the fog (game.fog, a terrain effect:
+// a shooter sees and shoots only a share as far while it lasts, and effects.js makes every unit
+// fresh when it comes and goes). Kept on the unit so the hot loops stay quick.
 export function refreshUnit(game, u) {
   const def = u.def;
   const mods = game.players[u.owner].mods;
   const by = mods.rangeBy;
   const mul = by[u.type] ?? (def.base ? by[def.base] : undefined) ?? 1;
+  const fog = game.fog > 0 ? RULES.effects.fog.range : 1;
   u.ranged = def.range > 0;
-  u.range = def.range * mul;
+  u.range = def.range * mul * fog;
   u.reach = RULES.meleeReach + (def.traits.reach || 0);
   u.notice = u.ranged ? u.range + RULES.noticeRanged : RULES.noticeMelee;
   u.minRange = def.traits.minRange || 0;

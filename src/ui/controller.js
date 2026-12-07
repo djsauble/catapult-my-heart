@@ -27,6 +27,13 @@
 // where it would catch nothing (superCatches): the button says why instead, and the hint line says
 // where to point it.
 //
+// A dungeon's door: with nothing in hand (or a party picked), RT on a door sends the parties (or
+// the picked one) into its dungeon. It is the plain 'order' command, at the door: the rules take an
+// order within RULES.dungeon.radius of a door as an order into it. A shut or busy one makes them
+// wait by the door, and RT's words say so first. The news of a trip comes from the 'dungeon' events:
+// going in (once a party a trip), the loot, a run that failed, and for everyone, a door open again.
+// The land's terrain effect gets one toast, the first time it goes off in a game.
+//
 // Extra view fields, beyond SPEC 7.1:
 //   time        seconds this view has been running
 //   deviceKind  'pad' | 'kbm', for button pictures
@@ -35,6 +42,9 @@
 //   aimingSuper true while what is "in hand" is the super, not the action (aiming is true then too)
 //   hoverZone   null, or the index of the zone whose wall's ring holds the cursor, while the Wall
 //               card is in hand (the renderer lights that ring, not the build spots)
+//   hoverDungeon  null, or the index (in game.dungeons) of the dungeon whose door is within
+//               RULES.dungeon.radius of the cursor, when the cursor is on the map
+//   lesson      null, or 'dungeons' while the hint line says, once in a game, that doors lead to loot
 //   hoverHud    null, or what part of the HUD the cursor is on:
 //               { type: 'card', kind, key, locked } | { type: 'party', party } | { type: 'action' } |
 //               { type: 'super' } | { type: 'minimap' } | { type: 'panel' } | { type: 'upgrade', index }
@@ -82,6 +92,9 @@ export const LIFE = { flag: 2.5, alert: 6, toast: 3.5, no: 1.6, coach: 6 };
 const MAX_TOASTS = 3;
 const MAX_ALERTS = 6;
 const RECENT = { march: 5, jump: 6, couch: 20 };   // seconds a hint stays changed after these
+// The hint line's one lesson about dungeons: from this many seconds into a game (or after the first
+// march, if that is sooner), for this many seconds of a quiet hint line.
+const LESSON = { from: 60, for: 12 };
 export const PARTY_BUTTONS = ['b', 'y', 'x'];
 
 // 'a Hedgehog', but 'an Acorn Hoard', and 'a Unicorn': it starts with a "you", not a vowel.
@@ -130,6 +143,10 @@ export const UI_WORDS = {
   // The same, while the unit card is still in hand: B would only recruit another.
   coachMarchHolding: (lt, b) => `${lt} puts the card away. Then press ${b} twice to send them off.`,
   marched: (p, who) => `Party ${p} is off to see ${who}.`,
+  // RT on a dungeon's door that is shut, or busy with somebody else: they go, and wait there.
+  // who is 'Party B' or 'Your parties'; color is who is in there.
+  waitShut: (who) => `${who} will wait by the door till it opens.`,
+  waitBusy: (who, color) => `${who} will wait by the door till ${color ? `${color} comes` : 'the others come'} out.`,
 };
 
 // What the hint line says, by meaning. Each is a short phrase that follows a button picture.
@@ -184,6 +201,14 @@ export const HINT_WORDS = {
   lookAround: 'Look around',
   cards: 'Look at the cards',
   take: 'Take this one',
+  // A dungeon's door under the cursor. name is the dungeon's ('the Rabbit Hole').
+  delveParty: (p, name) => `Send party ${p} into ${name}`,
+  delveAll: (name) => `Send your parties into ${name}`,
+  // The button comes first, so the line starts with what it does.
+  delveShut: (n) => `Wait by the door. It opens in ${n === 1 ? '1 second' : `${n} seconds`}`,
+  delveBusy: (color) => `Wait by the door. ${color} is in there`,
+  // The one lesson about dungeons, early in a game on a map with doors.
+  dungeonLesson: 'See a door? Send a party in for loot',
 };
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -348,7 +373,7 @@ function makeView(player, device, rect) {
     cam: { x: 0, y: 0, zoom: ZOOMS[START_ZOOM] },
     cursor: { sx: 0, sy: 0, x: 0, y: 0 },
     armed: null, party: null, picker: null,
-    hoverSpot: -1, hoverBuilding: null, hoverZone: null,
+    hoverSpot: -1, hoverBuilding: null, hoverZone: null, hoverDungeon: null, lesson: null,
     pickIndex: 0,
     flags: [], alerts: [], toasts: [],
     shake: 0,
@@ -495,6 +520,12 @@ function minimapWorld(game, mm, rect, sx, sy) {
 //   { kind: 'action' }                  the action is in hand: use it at the cursor
 //   { kind: 'super' }                   the super is in hand: set it off at the cursor
 //   { kind: 'barracks', building }      the cursor is on one of our barracks: open its picker
+//   { kind: 'dungeon', dungeon, party, state, owner, opensIn }
+//                                       the cursor is on a dungeon's door (nothing in hand): send a
+//                                       party (or all three) into it. state: 'open' (in they go: it
+//                                       is open, or busy with our own units), 'busy' (owner's units
+//                                       are in there, so ours wait by the door), or 'shut' (it is
+//                                       restocking, and opens in opensIn seconds; ours wait)
 //   { kind: 'order', party }            send a party (or all three, when party is null) to the cursor
 // ------------------------------------------------------------------------------------------------
 
@@ -531,7 +562,23 @@ export function rtMeaning(view, game) {
     const b = game.buildingById(view.hoverBuilding);
     if (b && b.owner === p.id && b.kind === 'barracks') return { kind: 'barracks', building: b.id };
   }
-  return { kind: 'order', party: view.party === null || view.party === undefined ? null : view.party };
+  const party = view.party === null || view.party === undefined ? null : view.party;
+  const d = !armed && Number.isInteger(view.hoverDungeon) && game.dungeons ? game.dungeons[view.hoverDungeon] : null;
+  if (d) {
+    const state = d.state === 'shut' ? 'shut' : d.state === 'busy' && d.owner !== p.id ? 'busy' : 'open';
+    return { kind: 'dungeon', dungeon: d.index, party, state, owner: state === 'busy' ? d.owner : null, opensIn: state === 'shut' ? Math.max(1, Math.ceil(finite(d.shutLeft))) : 0 };
+  }
+  return { kind: 'order', party };
+}
+
+// The dungeon whose door is within the rules' reach of a world point (an order there goes in), or
+// null. The same test the rules make, so the words never promise what the order will not do.
+export function dungeonUnder(game, x, y) {
+  if (!game.dungeons || !game.dungeons.length || typeof game.dungeonNear !== 'function') return null;
+  // The rules keep an order 30 inside the map's edge before they look for a door.
+  const W = game.map.width, H = game.map.height;
+  const d = game.dungeonNear(clamp(x, 30, W - 30), clamp(y, 30, H - 30), RULES.dungeon.radius);
+  return d ? d.index : null;
 }
 
 // The Wall card on the map: the zone under the cursor, and whether we may wall it. Short of money
@@ -651,7 +698,7 @@ export function hintFor(view, game) {
   if (p.parties.every(empty)) {
     const next = nextCard(view, game, 1);
     if (next) add(['lb', 'rb'], HINT_WORDS.pickNamed(thingName(game, p.id, next.kind, next.key)), 0);
-    if (m.kind !== 'order') add(['rt'], rt, 1);
+    if (m.kind !== 'order' && m.kind !== 'dungeon') add(['rt'], rt, 1);
     where(1.5);
     action(2);
     superHint(2.5);
@@ -664,6 +711,8 @@ export function hintFor(view, game) {
     add(['rt'], rt, 1);
   } else {
     add(['rt'], rt, 0);
+    // Once in a game, on a map with doors: there is loot behind them.
+    if (view.lesson === 'dungeons') add([], HINT_WORDS.dungeonLesson, 0.5);
     add(['b', 'y', 'x'], HINT_WORDS.pickParty, 1);
   }
   where(1.5);
@@ -710,6 +759,13 @@ function rtText(m, view, game, actName) {
     case 'barracks': {
       const b = game.buildingById(m.building);
       return HINT_WORDS.pointBarracks(b ? thingName(game, pid, 'building', b.kind) : 'Barracks');
+    }
+    case 'dungeon': {
+      if (m.state === 'shut') return HINT_WORDS.delveShut(m.opensIn);
+      if (m.state === 'busy') return HINT_WORDS.delveBusy(colorName(game, m.owner) || 'Somebody');
+      const d = game.dungeons[m.dungeon];
+      const name = d ? d.name : 'the dungeon';
+      return m.party !== null ? HINT_WORDS.delveParty(partyLabel(view, m.party), name) : HINT_WORDS.delveAll(name);
     }
     case 'order': {
       if (view.picker && view.picker.kind === 'party') return HINT_WORDS.goCursor;
@@ -764,6 +820,14 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
   // The first-game coach. It stays quiet for a player who already has somebody in a party.
   // said: the lesson showing now, so the next one (or the end of the lessons) can take it down.
   const coach = { step: 0, party: 0, recruited: false, said: '', done: !coaching || game.round > 1 || !me() || !me().parties.every(empty) };
+  // The hint line's one lesson about dungeons (view.lesson): shown, seconds it has shown so far.
+  // Done once it has shown its time, or once a party of ours is sent into a dungeon.
+  const lesson = { shown: 0, done: !coaching || !(game.dungeons && game.dungeons.length) };
+  // Our trips into dungeons: dungeon index -> the parties already said to have gone in, so the news
+  // says each once a trip, and the loot says who found it. The 'enter' news is said once a step.
+  const trips = new Map();
+  const entered = new Set();
+  let landSaid = false;          // the terrain effect's first toast is said once a game
   const word = (button) => buttonWord(glyphKind(view), button);
   const pname = (i) => partyLabel(view, i);
 
@@ -1169,6 +1233,8 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
       case 'action': fireAction(); return;
       case 'super': fireSuper(); return;
       case 'barracks': openBarracksPicker(m.building); return;
+      // An order at a door goes into its dungeon (the rules say so); otherwise it is an order.
+      case 'dungeon':
       case 'order': {
         // Which parties were out on a road: an order turns them round, and that should not be a surprise.
         const p = me();
@@ -1186,6 +1252,12 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
         closePicker(false);
         const turned = [0, 1, 2].filter((i) => was[i] && (m.party === null || m.party === i) && p.parties[i].state !== 'marching');
         if (turned.length) addToast(UI_WORDS.stopped(turned.map(pname), m.party === null));
+        // A door they cannot go in yet: they wait by it, and the news says so, once the hint
+        // line has moved on with the cursor.
+        if (m.kind === 'dungeon' && m.state !== 'open') {
+          const who = m.party === null ? 'Your parties' : `Party ${pname(m.party)}`;
+          addToast(m.state === 'shut' ? UI_WORDS.waitShut(who) : UI_WORDS.waitBusy(who, colorName(game, m.owner)));
+        }
         return;
       }
       default:
@@ -1245,7 +1317,8 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
       mouseLed = false;
       const h = view.hoverHud;
       const onTarget = (h && (h.type === 'card' || h.type === 'party' || h.type === 'action' || h.type === 'super'))
-        || (view.armed && view.armed.kind === 'building' && !isWallCard(view.armed) && view.hoverSpot >= 0 && game.canBuild(view.player, view.hoverSpot));
+        || (view.armed && view.armed.kind === 'building' && !isWallCard(view.armed) && view.hoverSpot >= 0 && game.canBuild(view.player, view.hoverSpot))
+        || (!view.armed && !view.aiming && view.hoverDungeon !== null);
       const speed = CURSOR_SPEED * (0.25 * m + 0.75 * m * m) * (onTarget ? FRICTION : 1);
       const nx = cursor.sx + (ax / Math.hypot(ax, ay)) * speed * dt;
       const ny = cursor.sy + (ay / Math.hypot(ax, ay)) * speed * dt;
@@ -1288,10 +1361,11 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     const c = view.cursor;
     const hov = hudUnder(layout, c.sx, c.sy, intermission);
     view.hoverHud = hov;
-    if (hov || intermission || !me()) { view.hoverSpot = -1; view.hoverBuilding = null; view.hoverZone = null; return; }
+    if (hov || intermission || !me()) { view.hoverSpot = -1; view.hoverBuilding = null; view.hoverZone = null; view.hoverDungeon = null; return; }
     // The Wall card points at a whole zone, so the spots do not reach for it.
     const wall = isWallCard(view.armed);
     view.hoverZone = wall ? zoneUnder(game, c.x, c.y) : null;
+    view.hoverDungeon = dungeonUnder(game, c.x, c.y);
     // Build spots reach out to the cursor a little when a building card is in hand, and they
     // prefer the ones we may build on, so a thumb on a stick can land on them.
     const building = view.armed && view.armed.kind === 'building' && !wall;
@@ -1408,6 +1482,21 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     }
   }
 
+  // The hint line's one lesson about dungeons, on a map with doors: once the coach is done (or a
+  // minute in), while the line is quiet (nothing in hand, no party picked, and somebody in a party
+  // to send), for LESSON.for seconds in all. A party sent into a dungeon ends it for good.
+  function lessonStep(dt) {
+    const p = me();
+    const quiet = !lesson.done && game.phase === 'fight' && p && p.alive
+      && (coach.done || game.time >= LESSON.from) && !coach.said
+      && !view.armed && !view.aiming && !view.picker && (view.party === null || view.party === undefined)
+      && view.time - view.marchedAt >= RECENT.march && !p.parties.every(empty);
+    view.lesson = quiet ? 'dungeons' : null;
+    if (!quiet) return;
+    lesson.shown += dt;
+    if (lesson.shown >= LESSON.for) { lesson.done = true; view.lesson = null; }
+  }
+
   // Every round starts with empty hands: a party picked or a card held two minutes and a round of
   // cards ago is forgotten, and would only make RT do something surprising.
   function emptyHands() {
@@ -1491,6 +1580,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     lastSuperCd = scd;
 
     coachStep();
+    lessonStep(dt);
     view.away = !oursInView();
     const L = getLayout();
     hover(L, false);
@@ -1525,7 +1615,17 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
           addToast(toast(ev.kind));
           break;
         case 'order':
-          if (ev.player === id) view.flags.push({ x: ev.x, y: ev.y, t: 0, party: ev.party ?? null });
+          if (ev.player !== id) break;
+          view.flags.push({ x: ev.x, y: ev.y, t: 0, party: ev.party ?? null });
+          // Sent into a dungeon: the lesson about them has been learned.
+          if (Number.isInteger(ev.dungeon)) { lesson.done = true; view.lesson = null; }
+          break;
+        case 'dungeon': delveNews(ev); break;
+        case 'hazard':
+          // The land's first trick of the game: what it is, and what to do. Once, for everyone.
+          if (landSaid || !p || (ev.phase !== 'warn' && ev.phase !== 'start')) break;
+          landSaid = true;
+          addToast(toast('hazard', { kind: ev.kind }), 'news', LIFE.coach);
           break;
         // The coach follows what really happened, however it came about.
         case 'recruit':
@@ -1617,6 +1717,61 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
         default:
       }
     }
+    // Who went into a dungeon this step: each party once a trip, all in one line.
+    for (const i of entered) {
+      const d = game.dungeons[i];
+      const trip = trips.get(i) || new Set();
+      trips.set(i, trip);
+      const fresh = [];
+      if (d && d.owner === id) for (const r of d.inside) if (!trip.has(r.party) && !fresh.includes(r.party)) fresh.push(r.party);
+      fresh.sort((a, b) => a - b);
+      for (const k of fresh) trip.add(k);
+      if (fresh.length || !trip.size) addToast(toast('delveIn', { ...partyWords(fresh), name: d ? d.name : undefined }));
+    }
+    entered.clear();
+  }
+
+  // The parties of a trip in this view's words: { party: 'B and Y', many: true }, or nothing.
+  const partyWords = (list) => (list.length ? { party: listOf(list.map(pname)), many: list.length > 1 } : {});
+
+  // The news of our trips into dungeons, and a door open again for everyone. A Phoenix getting up
+  // in there is news; a unit sent home in there is not (a long fight would bury the column).
+  function delveNews(ev) {
+    const id = view.player;
+    const p = me();
+    const d = game.dungeons && game.dungeons[ev.dungeon];
+    if (!d || !p) return;
+    if (ev.phase === 'open') { addToast(toast('delveOpen', { name: d.name })); return; }
+    if (ev.player !== id) return;
+    const who = () => partyWords([...(trips.get(d.index) || [])].sort((a, b) => a - b));
+    switch (ev.phase) {
+      case 'enter':
+        entered.add(d.index);
+        lesson.done = true;
+        view.lesson = null;
+        break;
+      case 'rise':
+        addToast(toast('delveRise', { unit: thingName(game, id, 'unit', ev.unit), name: d.name }));
+        break;
+      case 'loot': {
+        const info = { ...who(), name: d.name, amount: ev.amount, faction: p.faction };
+        if (ev.loot === 'armor') addToast(toast('lootArmor', info));
+        else if (ev.loot === 'upgrade') {
+          const up = ev.upgrade ? game.upgradeInfo(id, ev.upgrade) : null;
+          addToast(toast('lootCard', { ...info, card: up ? up.name : undefined }));
+        } else addToast(toast('lootGold', info));
+        trips.delete(d.index);
+        entered.delete(d.index);
+        break;
+      }
+      case 'fail':
+        // Out of the game: the 'eliminated' news says it all.
+        if (p.alive) addToast(toast(ev.out > 0 ? 'delveGaveUp' : 'delveLost', { ...who(), name: d.name }));
+        trips.delete(d.index);
+        entered.delete(d.index);
+        break;
+      default:
+    }
   }
 
   return {
@@ -1642,12 +1797,17 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
 // ------------------------------------------------------------------------------------------------
 // The spectator: nobody at the controls. The camera drifts toward the fight, and never snaps.
 // It looks for, in order: the busiest spot where two teams are close together; the biggest party
-// on the march; a slow tour of the keeps.
+// on the march; a slow tour of the keeps. The land's tricks as they go off (a fireball on its way,
+// geese landing, pigs setting off), and a dungeon with somebody in it, are worth a look too: they
+// beat a small scuffle, a march, and the tour, but never a real fight.
 // ------------------------------------------------------------------------------------------------
 
 const CELL = 320;           // world units: the size of a neighborhood when counting a crowd
 const RETHINK = 1.2;        // seconds between looks for a better place to be
 const TOUR = 9;             // seconds at each keep on the tour
+// How much a sight is worth to the camera, against a fight's score (a fight of five a side is about
+// 12), and how many seconds it stays worth a look. A busy dungeon is worth more the more are in it.
+const SIGHTS = { hazard: { score: 8, life: 6 }, loot: { score: 7, life: 4 }, delving: { score: 4, each: 0.3 } };
 
 export function createSpectator(game, { rect } = {}) {
   const view = makeView(null, null, rect);
@@ -1661,6 +1821,19 @@ export function createSpectator(game, { rect } = {}) {
   let think = 0;
   let tourAt = 0, tourT = 0;
   const heat = [];   // recent hits: { x, y, t }
+  const sights = []; // recent things worth a look: { x, y, t, score, life, why }
+
+  // The best of the land's tricks going off, a dungeon just won, and the dungeons with somebody in.
+  function sight() {
+    let best = null;
+    for (const s of sights) if (!best || s.score > best.score) best = s;
+    for (const d of game.dungeons || []) {
+      if (d.state !== 'busy') continue;
+      const score = SIGHTS.delving.score + SIGHTS.delving.each * d.inside.length;
+      if (!best || score > best.score) best = { x: d.x, y: d.y, score, why: 'dungeon' };
+    }
+    return best ? { x: best.x, y: best.y, score: best.score, spread: 500, why: best.why } : null;
+  }
 
   // Every place where two teams are close, with a score: [{ x, y, score, spread, why }].
   function fights() {
@@ -1731,6 +1904,8 @@ export function createSpectator(game, { rect } = {}) {
     view.time += dt;
     for (const h of heat) h.t += dt;
     while (heat.length && heat[0].t > 4) heat.shift();
+    for (const s of sights) s.t += dt;
+    for (let i = sights.length - 1; i >= 0; i--) if (sights[i].t > sights[i].life) sights.splice(i, 1);
     think -= dt;
     if (think <= 0) {
       think = RETHINK;
@@ -1742,6 +1917,8 @@ export function createSpectator(game, { rect } = {}) {
           // The fight we are watching, if it is still going (it may have shuffled along a bit).
           if (goal.why === 'fight' && Math.hypot(f.x - goal.x, f.y - goal.y) < CELL * 1.5 && (!here || f.score > here.score)) here = f;
         }
+        const look = sight();
+        if (look && (!next || look.score > next.score)) next = look;
         if (!next) next = marching();
       } catch { next = null; }
       if (!next) next = tour(RETHINK);
@@ -1778,8 +1955,16 @@ export function createSpectator(game, { rect } = {}) {
   function onEvents(events) {
     if (!Array.isArray(events)) return;
     for (const ev of events) {
-      if (!ev || (ev.type !== 'hit' && ev.type !== 'death' && ev.type !== 'boom')) continue;
-      if (!Number.isFinite(ev.x) || !Number.isFinite(ev.y)) continue;
+      if (!ev || !Number.isFinite(ev.x) || !Number.isFinite(ev.y)) continue;
+      // The land's tricks, as they start (fog has no place), and a dungeon's winners stepping out.
+      const kind = ev.type === 'hazard' && (ev.phase === 'warn' || ev.phase === 'start') ? 'hazard'
+        : ev.type === 'dungeon' && ev.phase === 'loot' ? 'loot' : null;
+      if (kind) {
+        sights.push({ x: ev.x, y: ev.y, t: 0, score: SIGHTS[kind].score, life: SIGHTS[kind].life, why: kind });
+        if (sights.length > 12) sights.shift();
+        continue;
+      }
+      if (ev.type !== 'hit' && ev.type !== 'death' && ev.type !== 'boom') continue;
       heat.push({ x: ev.x, y: ev.y, t: 0 });
       if (heat.length > 400) heat.shift();
     }

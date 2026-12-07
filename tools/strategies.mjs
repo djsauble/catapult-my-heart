@@ -31,17 +31,23 @@
 //                 knows the Nutria Swarm cannot go inside an enemy wall.
 //   kid           A small child. Looks round every 2 to 4 seconds. Buys whatever is lit, at random.
 //                 Sends parties of 1 to 3 down the same road every time: the one the road picker
-//                 offers first. Once it has its first ten units, it walls home the first time it has
-//                 the money (once: a wall that falls is forgotten). Now and then sets its heart on a
-//                 building (often a tower, rarely a mine), saves up for it, and puts it on a random
-//                 spot. Presses A, and the super's button, whenever they are ready, at wherever the
-//                 cursor happens to be. Never defends. Takes the first card (the super, when it comes).
+//                 offers first. Loves dungeons: from round 3, its biggest party is for the dungeon
+//                 (it marches nowhere else), and in it goes, whatever is in there, the moment it has
+//                 8 and a door is open with nobody at home's door; out again, down its road. Once it
+//                 has its first ten units, it walls home the first time it has the money (once: a
+//                 wall that falls is forgotten). Now and then sets its heart on a building (often a
+//                 tower, rarely a mine), saves up for it, and puts it on a random spot. Presses A,
+//                 and the super's button, whenever they are ready, at wherever the cursor happens to
+//                 be. Never defends. Takes the first card (the super, when it comes).
 //   parent        A sensible first-timer on their second or third game, who has read the tips. Three
 //                 mines over the first five minutes, a tower when attacked, a home guard sent to meet
 //                 trouble (and the other parties called back when it is a crowd), mixed parties of 6
 //                 down each road in turn, the action used on fights, and the super on the biggest
 //                 fight (6 or more of its own in it; The Big Chew once 4 of its own are knocking on
-//                 buildings). Picks the super first, then unlocks.
+//                 buildings). From round 5, a full party goes into an open dungeon first when it has
+//                 half as much health again, all together, as the monster there when it is well (the
+//                 door shows it): it gathers a little short of the door, goes in all together, and
+//                 on down its road when it comes out. Picks the super first, then unlocks.
 //   idle          Has put the controller down to make a sandwich. Does nothing at all.
 //   flood         A cheap trick: one mine, a barracks on every spot it may build (all pointed at the
 //                 nearest enemy keep), a guard of 3, then conscripts and archers sent in lumps of 10,
@@ -56,7 +62,17 @@
 //                 for each; towers in its walled zones (a mine now and then), and three cheap units off
 //                 to take another zone to wall; a few cheap ones for trouble at home. From round 6, one
 //                 big crowd, sent all at once when 30 wait. Action on fights, super on the biggest.
+//   delver        Lives on dungeon loot. One mine (a second at 2:30), a guard of 3, and two parties of
+//                 front line and shooters (a Veteran now and then) that take turns in the nearest open
+//                 dungeon, each sent once it has half as much health again as the monster there when
+//                 it is well (both together once one is not enough), gathered short of the door to go
+//                 in all together, and home again after to fill up. From round 7, one big crowd down
+//                 the shortest road when 24 wait. Action on fights, super on the biggest.
 //   bot:<level>   A bot's brain in a person's seat, so it earns what a person earns. A yardstick.
+//
+// A party's state, as the rules keep it (party.state): 'home', 'marching', 'holding', or 'delving'
+// (some of its units are in a dungeon, off the map: they come out with the party's plan as it is
+// then). An order within RULES.dungeon.radius of a door is an order into that dungeon.
 //
 // Exports: STRATEGIES (name -> driver factory), STRATEGY_ORDER, BLURBS, strategy(name) (which also
 // understands 'mass:<key>' and 'bot:<level>'), massKeys(factionId), and roleOf(unitDef).
@@ -75,14 +91,15 @@ export const BLURBS = {
   towers: 'Towers everywhere it may build, and the special if it shoots.',
   barracks: 'Barracks everywhere it may build, all pointed at one enemy.',
   'spam-action': 'A rusher who presses A the moment it is ready.',
-  kid: 'A small child. Buys at random, walls home, mashes the super, sends 1 to 3 at a time, never defends.',
-  parent: 'A sensible first-timer. Three mines, a tower and the home guard when attacked, mixed parties of 6, the super on the biggest fight.',
+  kid: 'A small child. Buys at random, walls home, mashes the super, sends 1 to 3 at a time, loves a dungeon, never defends.',
+  parent: 'A sensible first-timer. Three mines, a tower and the home guard when attacked, mixed parties of 6 (into a dungeon first when big enough), the super on the biggest fight.',
   idle: 'Has gone to make a sandwich.',
   flood: 'One mine, barracks on every spot at one keep, then lumps of 10 down one road.',
   deathball: 'Two mines, then everything waits at home and goes at once at 34.',
   greed: 'Mines on every home spot, then one huge army at the cap.',
   camp: 'Two mines, then at 2:00 everyone stands at the enemy\'s door, and stays.',
   waller: 'Walls every zone it owns, then towers in them, then one big crowd late.',
+  delver: 'Lives on dungeon loot: two parties take turns in the dungeons, then one big crowd late.',
 };
 
 // What a unit is for. 'front' fights up close, 'ranged' shoots, 'siege' knocks on buildings,
@@ -351,6 +368,61 @@ function superAtFight(k) {
   k.sup(fight.x, fight.y);
 }
 
+// The open dungeon nearest home whose monster a party can take on, by a person's rule of thumb: the
+// door shows the monster's health, and the party has more health all together than `times` that
+// (or than `times` what it has when it is well, with `well`). health: the party's (healthOf), or
+// Infinity for a child, who does no sums at all. Or null.
+function doorFor(k, health, times = 1, well = false) {
+  const g = k.gate();
+  if (!g) return null;
+  let best = null, bestD = Infinity;
+  for (const d of k.game.dungeons) {
+    if (d.state !== 'open' || health < (well ? d.maxHp : d.hp) * times) continue;
+    const dd = Math.hypot(d.x - g.x, d.y - g.y);
+    if (dd < bestD) { bestD = dd; best = d; }
+  }
+  return best;
+}
+
+// The health of a party, all together: its units out on the map, and those waiting at home.
+function healthOf(k, i) {
+  let hp = 0;
+  for (const key of k.p.parties[i].reserve) hp += k.f.units[key].hp * k.p.mods.unitHp;
+  for (const u of k.game.units) if (!u.dead && u.owner === k.id && u.party === i) hp += u.hp;
+  return hp;
+}
+
+// A trip into a dungeon the careful way: the party waits a little short of the door (toward its
+// gate) for everyone, then in they all go together (units that go in one by one are beaten one by
+// one). startTrip(k, i, door) sends party i off and gives the trip, or null. tripStep(k, trip), every
+// look, gives what it is up to: 'gathering', 'in' (going in, in there, or waiting at the door),
+// 'out' (out again, with someone left), 'gone' (everyone went home for snacks), or 'off' (the door
+// would not open for a minute: it gives up, and the party is where it is).
+function startTrip(k, i, door) {
+  const g = k.gate();
+  if (!g) return null;
+  const d = Math.hypot(g.x - door.x, g.y - door.y) || 1;
+  const at = { x: door.x + ((g.x - door.x) / d) * 200, y: door.y + ((g.y - door.y) / d) * 200 };
+  return k.order(i, at.x, at.y) ? { i, door, at, gather: true, t: k.game.time } : null;
+}
+function tripStep(k, tr) {
+  if (!k.size(tr.i)) return 'gone';
+  if (!tr.gather) return inDungeon(k, tr.i) ? 'in' : 'out';
+  const us = k.units().filter((u) => u.party === tr.i);
+  const there = us.filter((u) => Math.hypot(u.x - tr.at.x, u.y - tr.at.y) < 160).length;
+  if (tr.door.state === 'open' && !k.p.parties[tr.i].reserve.length && (there >= us.length || k.game.time - tr.t > 40)) {
+    if (k.order(tr.i, tr.door.x, tr.door.y)) tr.gather = false;
+    return 'in';
+  }
+  return tr.door.state !== 'open' && k.game.time - tr.t > 60 ? 'off' : 'gathering';
+}
+
+// True while party i is sent into a dungeon and has anyone out on the map or in there.
+function inDungeon(k, i) {
+  const q = k.p.parties[i];
+  return !!q.order && q.order.dungeon !== undefined && q.count > 0;
+}
+
 // A spot to hold near home: just up the road from the gate, toward the middle of the map.
 function doorstep(k) {
   const g = k.gate();
@@ -508,7 +580,7 @@ function turtle(game, id) {
       if (at && game.time - st.heldAt >= 8) {
         for (let i = 0; i < 3; i++) {
           const party = p.parties[i];
-          if (party.reserve.length || (party.count && party.state !== 'holding')) k.order(i, at.x, at.y);
+          if (party.reserve.length || (party.count && party.state !== 'holding' && party.state !== 'delving')) k.order(i, at.x, at.y);
         }
         st.heldAt = game.time;
       }
@@ -652,7 +724,7 @@ function mass(key) {
 
 // A small child. Slow, cheerful, and a little random.
 function kid(game, id) {
-  const st = { road: null, want: [1, 2, 3], wish: null, walled: false };
+  const st = { road: null, want: [1, 2, 3], wish: null, walled: false, delve: -1, saving: -1, sulk: -99 };
   return shell(game, id, 'kid', {
     every: [2, 4],
     think(k) {
@@ -687,10 +759,36 @@ function kid(game, id) {
         if (!lit.length) break;
         k.recruit(lit[rng.int(lit.length)], rng.int(3));
       }
+      // A door! From round 3 (before that it is busy finding the buttons), once it has seen a
+      // dungeon open, its biggest party is for the dungeon: it marches nowhere else, and the moment
+      // it has eight (as far as a child counts) and a door is open with nobody at home's door, in it
+      // goes, whatever is in there. One party at a time. Out again with the loot, off they go down
+      // its road to show everyone, and it thinks of other things for a minute and a half. A monster
+      // that sent them all home for snacks is not its friend for two and a half. (Sent in from the
+      // start, at every chance, with whatever it had, often one or two, a child fed the dungeons
+      // thirty units a game, and a parent and a child beat two easy bots one game in eight, not six
+      // in ten. Saving six from the start, two in five.)
+      if (st.delve >= 0 && !inDungeon(k, st.delve)) {
+        const routes = k.routes();
+        if (!st.road || !routes.some((r) => r.id === st.road.id)) st.road = routes[0] || null;
+        if (!p.parties[st.delve].count) st.sulk = game.time + 150;
+        else { st.sulk = game.time + 90; k.march(st.delve, st.road); }
+        st.delve = -1;
+      }
+      if (st.delve < 0 && game.time >= st.sulk && game.round >= 3) {
+        const door = doorFor(k, Infinity);
+        if (st.saving < 0 && door) {
+          for (let i = 0; i < 3; i++) if (k.size(i) > 0 && (st.saving < 0 || k.size(i) > k.size(st.saving))) st.saving = i;
+        }
+        if (st.saving >= 0 && door && k.size(st.saving) >= 8 && !crowdAtHome(k) && k.order(st.saving, door.x, door.y)) {
+          st.delve = st.saving;
+          st.saving = -1;
+        }
+      }
       // Parties of 1 to 3, down the same road every time: the one the road picker offers first,
       // since pressing the party's button twice takes it.
       for (let i = 0; i < 3; i++) {
-        if (p.parties[i].reserve.length < st.want[i]) continue;
+        if (i === st.delve || i === st.saving || p.parties[i].reserve.length < st.want[i]) continue;
         const routes = k.routes();
         if (!routes.length) break;
         if (!st.road || !routes.some((r) => r.id === st.road.id)) st.road = routes[0];
@@ -714,7 +812,7 @@ function kid(game, id) {
 // in trouble. They are not quick, and they do not plan ahead.
 function parent(game, id) {
   const MIX = ['front', 'front', 'ranged', 'ranged', 'extra', 'siege'];
-  const st = { fill: Y, slot: 0, key: null, marches: 0, towerAt: -99, guardAt: -99, guardSpot: null, calledAt: -99 };
+  const st = { fill: Y, slot: 0, key: null, marches: 0, towerAt: -99, guardAt: -99, guardSpot: null, calledAt: -99, trip: null, delveAt: -99 };
   // The unit for one place in the mix. A person saves up for the thing they chose.
   const choose = (k, role) => {
     let pool = role === 'extra'
@@ -799,10 +897,31 @@ function parent(game, id) {
         st.key = null;
         if (!guard) st.slot++;
       }
-      // A full party marches, down each road in turn. Not while the keep is in trouble.
+      // A full party marches, down each road in turn. Not while the keep is in trouble. From round
+      // 5 (by then its first waves have done their work), with a dungeon open and the party plainly
+      // a match for its monster (half as much health again, all together, as the monster has when
+      // it is well: it mends while they walk), into the dungeon first: the party waits a little
+      // short of the door for everyone, then in they all go (startTrip), and once out, on down its
+      // road. A trip that sent them all home
+      // for snacks puts it off dungeons for three minutes. (Going from the start whenever its party
+      // had the monster's health, it lost twenty units a game in there, and a parent and a child
+      // beat two easy bots a third of the time, not six in ten. Every trip, won or lost, is a wave
+      // that does not go: from round 1, even with all of them won, two in five.)
+      const routes = k.routes();
+      const trip = st.trip ? tripStep(k, st.trip) : null;
+      if (trip === 'gone') { st.trip = null; st.delveAt = game.time + 180; }
+      else if (trip === 'out' || trip === 'off') {
+        if (routes.length && k.march(st.trip.i, routes[st.marches % routes.length])) st.marches++;
+        st.trip = null;
+      }
       if (!trouble && p.parties[st.fill].reserve.length >= 6) {
-        const routes = k.routes();
-        if (routes.length && k.march(st.fill, routes[st.marches % routes.length])) {
+        const door = !st.trip && game.time >= st.delveAt && game.round >= 5 ? doorFor(k, healthOf(k, st.fill), 1.5, true) : null;
+        const trip = door ? startTrip(k, st.fill, door) : null;
+        if (trip) {
+          st.trip = trip;
+          st.fill = st.fill === Y ? X : Y;
+          st.slot = 0;
+        } else if (routes.length && k.march(st.fill, routes[st.marches % routes.length])) {
           st.marches++;
           st.fill = st.fill === Y ? X : Y;
           st.slot = 0;
@@ -1188,6 +1307,77 @@ function waller(game, id) {
   });
 }
 
+// Lives on dungeon loot. One mine (a second at 2:30), a guard of 3 at home, and two parties of
+// front line and shooters, two to one, with a Veteran now and then once it has the card. They take
+// turns in the nearest open dungeon: each goes once it has half as much health again as the monster
+// there when it is well (the door shows it), both parties together once one alone is not enough,
+// gathers a little short of the door, goes in all together (startTrip), and comes home after to fill
+// up again. From round 7 it keeps everyone at home until 24 wait, and sends one big
+// crowd down the shortest road. Again and again. Its action goes on fights near its own things, and
+// its super on the biggest fight.
+function delver(game, id) {
+  const st = { n: 0, key: null, defAt: -99, readyAt: null, marchedAt: -99, trips: [null, null, null] };
+  const choose = (k) => {
+    const front = k.ofRole('front'), ranged = k.ofRole('ranged');
+    let pool = st.n % 3 === 2 ? ranged : front;
+    if (st.n % 5 === 4 && k.lit('veteran')) pool = ['veteran'];
+    if (!pool.length) pool = front;
+    const fits = pool.filter((key) => k.f.units[key].pop <= k.popRoom());
+    return fits.length ? fits[k.rng.int(fits.length)] : null;
+  };
+  return shell(game, id, 'delver', {
+    every: [1, 2],
+    think(k) {
+      const p = k.p;
+      actNear(k, st);
+      superAtFight(k);
+      const t = crowdAtHome(k);
+      if (t && t.n >= 3) fillUp(k, st, () => k.cheapest(), 4, B);
+      meetAtHome(k, st, 3);
+      if (minesBy(k, [[0, 1], [150, 2]])) return;
+      if (k.size(B) < 3) fillUp(k, st, () => k.cheapest(), 3, B);
+      // Out with the loot, or everyone gone home for snacks, or the door would not open: home to
+      // fill up again.
+      const home = doorstep(k);
+      for (const i of [Y, X]) {
+        const trip = st.trips[i] ? tripStep(k, st.trips[i]) : null;
+        if (!trip || trip === 'gathering' || trip === 'in') continue;
+        st.trips[i] = null;
+        if (p.parties[i].count && home) k.order(i, home.x, home.y);
+      }
+      if (game.round < 7) {
+        // Fill whichever party is at home and smaller, and send it in when it is big enough.
+        const free = [Y, X].filter((i) => !st.trips[i]);
+        if (!free.length) return;
+        const i = free.length > 1 && k.size(X) < k.size(Y) ? X : free[0];
+        fillUp(k, st, choose, 6, i);
+        if (t) return;
+        for (const j of free) {
+          const door = doorFor(k, healthOf(k, j), 1.5, true);
+          if (door && (st.trips[j] = startTrip(k, j, door))) return;
+        }
+        // Not one alone, but both together, when both are home.
+        if (free.length === 2 && k.size(Y) && k.size(X)) {
+          const door = doorFor(k, healthOf(k, Y) + healthOf(k, X), 1.5, true);
+          if (door) { st.trips[Y] = startTrip(k, Y, door); st.trips[X] = startTrip(k, X, door); }
+        }
+        return;
+      }
+      // Late: one big crowd, everyone at once when 24 wait.
+      fillUp(k, st, choose, 12);
+      const waiting = waitingAtHome(k);
+      const capped = k.popRoom() < 2 || p.parties.every((q) => q.reserve.length >= 12);
+      if ((waiting >= 24 || (capped && waiting >= 12)) && game.time - st.marchedAt > 20) {
+        const route = roadTo(k, nearestFoe(k));
+        let marched = false;
+        for (let i = 0; i < 3; i++) if (k.march(i, route)) marched = true;
+        if (marched) st.marchedAt = game.time;
+      }
+    },
+    pick: (k) => pickFrom(k, ['u_super', 'u_veteran', 'b_blades', 'b_armor', 'b_bulk', 'b_income', 'b_boots', 'b_muster', 'b_mines', 's_action']),
+  });
+}
+
 // A bot's brain in a person's seat. The seat stays a person's, so it earns what a person earns.
 function botSeat(level) {
   return (game, id) => {
@@ -1215,6 +1405,7 @@ export const STRATEGIES = {
   greed,
   camp,
   waller,
+  delver,
 };
 export const STRATEGY_ORDER = Object.keys(STRATEGIES);
 

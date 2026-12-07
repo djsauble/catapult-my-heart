@@ -27,8 +27,8 @@
 //   dwarves     veins (mods), quake (action), Keg Runner (act), Clanker (core splash), Bombard (core shooter),
 //               Mason's Hut (building), gerald (super, and Gerald himself: a core buildingsOnly unit)
 //   men         drill (mods), call (action and area), Pikeman (core reach and bonus), Knight
-//               (unit and outgoing), Bard (unit), Market (mods), Snack Bar (death), lunch (super and
-//               incoming)
+//               (unit and outgoing), Bard (unit), Market (mods), Snack Bar (death and delveHome),
+//               lunch (super, incoming, and delveBlow)
 //   orcs        horde (mods), frenzy (action), Berserker (unit), the Coat (death), Ogre (core splash),
 //               War Drums (building), Rude Totem (building), family (super)
 //   woodland    regrow (unit), tangle (area), Bear (core splash), Skunk (land and area), Old Mossy
@@ -40,13 +40,13 @@
 //               have u.wild, which game.js reads), Wrangler (hit), Mama Nutria (unit), Capybara
 //               (unit), Nutria Hutch (building and razed), Mud Wallow (building), chew (super and
 //               outgoing)
-//   werewolves  snack (mods and hit), howl (action; the fear status is in units.js), Alpha (unit),
-//               Wolf in Sheep's Clothing (hit; u.hidden is read here in findMark and chainOn, and in
-//               units.js and game.js), Big Bad (core splash), Moon Dial (building), Dog Groomer
-//               (mods), moon (super, unit, outgoing, and hit)
-//   mythical    believe (mods and incoming), rainbow (action and area), Phoenix (death), Griffin
-//               (core flies), Baby Dragon (core splash, and hit), Wishing Well (mods and building),
-//               Sphinx (building), mom (super and area)
+//   werewolves  snack (mods, hit, and delveBite), howl (action; the fear status is in units.js),
+//               Alpha (unit), Wolf in Sheep's Clothing (hit; u.hidden is read here in findMark and
+//               chainOn, and in units.js and game.js), Big Bad (core splash), Moon Dial (building),
+//               Dog Groomer (mods), moon (super, unit, outgoing, hit, delveDmg, and delveBite)
+//   mythical    believe (mods, incoming, and delveBlow), rainbow (action and area), Phoenix (death
+//               and delveHome), Griffin (core flies), Baby Dragon (core splash, and hit), Wishing Well
+//               (mods and building), Sphinx (building), mom (super and area)
 import { RULES, FACTIONS } from './config.js';
 import { emit, damage, heal, kill, addArea, addStatus } from './combat.js';
 import { forUnitsNear } from './grid.js';
@@ -264,11 +264,16 @@ export const ACTIONS = {
 // ------------------------------------------------------------------------------------------------
 
 export const SUPERS = {
-  // Elves. Every unit on the side, wherever it is, mended all the way.
+  // Elves. Every unit on the side, wherever it is, mended all the way: in a dungeon too (dungeons.js),
+  // where a unit is a record with no place on the map, so it is mended quietly.
   moonrise: {
     check: null,
     run(game, p) {
       for (const u of game.units) if (!u.dead && u.team === p.team && u.hp < u.maxHp) heal(game, u, u.maxHp - u.hp);
+      for (const d of game.dungeons) {
+        if (d.owner === null || game.players[d.owner].team !== p.team) continue;
+        for (const r of d.inside) r.hp = r.maxHp;
+      }
     },
   },
 
@@ -417,6 +422,8 @@ function toEdge(x, y, ux, uy, W, H) {
 // ------------------------------------------------------------------------------------------------
 // Areas. tick() runs every step while timeLeft > 0, and end() once when it runs out.
 // Areas are plain data: { id, kind, owner, team, x, y, r, timeLeft, duration, ...its own numbers }.
+// The land's own (fireball, geese, sandstorm, snowball, and stampede) belong to nobody, and join
+// this list from effects.js.
 // ------------------------------------------------------------------------------------------------
 
 function volley(game, a) {
@@ -699,18 +706,18 @@ function guardOut(game, b, h, post) {
 // Snack Bar: a beaten unit of a war party (one that was bought, not summoned) may go straight
 // back to its party's reserve, if there is room there. It was counted in the pop while it stood,
 // so going back takes no more room. One working Snack Bar is enough; more do not raise the odds.
-function snack(game, u) {
-  const p = game.players[u.owner];
+// It is the same for one sent home from a dungeon (key is its type, def its config entry).
+function snack(game, p, key, def, partyIndex) {
   const odds = FACTIONS[p.faction].buildings.special2.traits.snack;
-  if (!odds || !(p.done.special2 > 0) || !u.def.buyable || u.def.tags.includes('summon')) return;
+  if (!odds || !(p.done.special2 > 0) || !def.buyable || def.tags.includes('summon')) return;
   let bar = null;
   for (const b of game.buildings) if (b.owner === p.id && b.kind === 'special2' && working(b)) { bar = b; break; }
   if (!bar) return;
-  const party = p.parties[u.party];
+  const party = p.parties[partyIndex];
   if (party.reserve.length >= RULES.reserveMax || p.pop > p.popCap) return;
   if (game.rng() >= odds) return;
-  party.reserve.push(u.type);
-  emit(game, 'recruit', { player: p.id, party: u.party, unit: u.type, building: bar.id });
+  party.reserve.push(key);
+  emit(game, 'recruit', { player: p.id, party: partyIndex, unit: key, building: bar.id });
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -861,11 +868,14 @@ function litter(game, mom, l, dt) {
 }
 
 // The Phoenix is beaten, and comes straight back where it fell, with a share of its health, in its
-// party, on its errand. Only the once: the one that comes back has u.reborn.
+// party, on its errand, and in any armor it won. Only the once: the one that comes back has u.reborn.
+// In a dungeon, it comes back in there (hooks.delveHome).
 function rise(game, u, share) {
   const p = spawnUnit(game, u.owner, u.type, u.x, u.y, { party: u.party, source: u.source, life: u.life, lane: u.lane });
   if (!p) return;
   p.reborn = true;
+  // Armor from a dungeon is for good (dungeons.js): it comes back wearing it.
+  if (u.armored) { p.armored = true; p.maxHp = u.maxHp; }
   p.hp = p.maxHp * share;
   sameErrand(game, u, p, 0, 0);
 }
@@ -1146,7 +1156,51 @@ export const hooks = {
     if (tr.reborn && !u.reborn) rise(game, u, tr.reborn);
     const b = game.players[u.owner].mods.burst;
     if (b) burst(game, u, b);
-    if (u.party !== null) snack(game, u);
+    if (u.party !== null) snack(game, game.players[u.owner], u.type, u.def, u.party);
+  },
+
+  // In a dungeon (dungeons.js) a unit of player p is only a record: { key, hp, maxHp, party, reborn,
+  // ... }. Only what promises to reach every unit of a player, wherever it is, reaches in there; what
+  // works by place, a unit's own dodge, and statuses do not.
+  //
+  // What the party's blows in there are worth, on top of its player's unit harm: a Full Moon's.
+  delveDmg(game, p) {
+    const sp = p.super;
+    return sp.active > 0 && sp.id === 'moon' ? 1 + superOf(p).dmg : 1;
+  },
+
+  // Midnight Snack in there: a unit that bites (not one that shoots, as on the map) gets back its
+  // share of `done`, the harm its own blows just did, twice as much in a Full Moon. Quietly.
+  delveBite(game, p, r, done) {
+    const share = p.mods.biteBack;
+    if (!(share > 0) || !(done > 0) || FACTIONS[p.faction].units[r.key].range > 0) return;
+    const moon = p.super.active > 0 && p.super.id === 'moon' ? superOf(p).snack : 1;
+    r.hp = Math.min(r.maxHp, r.hp + done * share * moon);
+  },
+
+  // The monster's blow lands here. Hard to Believe lets it go right through (one draw a blow, for
+  // the Mythical Creatures' units alone), and Packed Lunch leaves the unit 1 health at the least, as
+  // on the map.
+  delveBlow(game, p, r, amount) {
+    if (p.mods.believe > 0 && game.rng() < p.mods.believe) return 0;
+    const sp = p.super;
+    if (sp.active > 0 && sp.id === 'lunch' && amount > r.hp - 1) return Math.max(0, r.hp - 1);
+    return amount;
+  },
+
+  // One went home for a snack from in there. A Phoenix comes straight back, in there, with its share
+  // of its health, once: gives back true, and its record stays. Else the Snack Bar may put it back
+  // in its reserve. Nobody is near it to burst on, and there is nowhere for goblins to hop out to, so
+  // nothing else happens.
+  delveHome(game, p, r) {
+    const def = FACTIONS[p.faction].units[r.key];
+    if (def.traits.reborn && !r.reborn) {
+      r.reborn = true;
+      r.hp = r.maxHp * def.traits.reborn;
+      return true;
+    }
+    snack(game, p, r.key, def, r.party);
+    return false;
   },
 
   // A building fell. The core has already paid the bounty and freed its spot. A Nutria Hutch's

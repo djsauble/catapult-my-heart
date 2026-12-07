@@ -13,9 +13,11 @@
 //           hit, when the first building falls, the money spent on each unit and building (a wall
 //           too), the cards offered and picked, how long each player sat at the pop cap, how much
 //           gold it sat on, when an enemy first walked into its home zone, when its keep fell, the
-//           walls it put up, finished, lost, and broke, and which supers it set off. A wall counts
-//           once in `built`, when its last gate is up. drivers holds strategy names from
-//           tools/strategies.mjs, or null for a bot.
+//           walls it put up, finished, lost, and broke, which supers it set off, and the world:
+//           its trips into dungeons, won and lost, the loot by kind, and what the land (the map's
+//           terrain effect) sent home and knocked down (match.mjs's worldWatch counts it, the same
+//           way for both). A wall counts once in `built`, when its last gate is up. drivers holds
+//           strategy names from tools/strategies.mjs, or null for a bot.
 //           seatTunes (optional) lays numbers over one bot seat's behaviour, as createBots' tune.
 //   duel    A staged fight on the practice field: about `budget` money's worth of unit a against
 //           the same of unit b, set down on a flat road facing each other, strung out the way a
@@ -37,7 +39,7 @@ import { createBots } from '../src/sim/bots.js';
 import { MAPS } from '../src/sim/maps.js';
 import * as config from '../src/sim/config.js';
 import { strategy } from './strategies.mjs';
-import { wallDone } from './match.mjs';
+import { wallDone, worldWatch } from './match.mjs';
 
 const { FACTIONS, RULES } = config;
 
@@ -136,6 +138,7 @@ export function runMatch({
     try { return make(game, i); } catch (err) { errors.push(`driver ${i}: ${err && err.stack ? err.stack : err}`); return null; }
   });
 
+  const world = worldWatch(game);
   const keeps = new Set(game.slotKeeps.map((k) => k.id));
   let firstKeepHit = null, firstRazed = null, firstKeepFell = null, offersRound = -1;
   // When an enemy unit first stood in each player's home zone, and when each player's keep fell.
@@ -162,7 +165,9 @@ export function runMatch({
       lastError = game.lastError;
       errors.push(`command: ${lastError && lastError.stack ? lastError.stack : lastError}`);
     }
+    world.batch();
     for (const e of game.takeEvents()) {
+      world.see(e);
       switch (e.type) {
         case 'recruit': {
           const r = per[e.player];
@@ -261,6 +266,7 @@ export function runMatch({
         fightT: r.fightT,
         popMax: r.popMax, unitsMax: r.unitsMax, troopsMax: r.troopsMax,
         intrudedAt: intrudedAt[i], keepFellAt: keepFellAt[i],
+        world: world.per[i],
       };
     }),
   };

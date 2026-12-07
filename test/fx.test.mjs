@@ -7,10 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const MAP_IDS = ['meadow', 'desert', 'snow', 'volcano'];
+const MAP_IDS = ['meadow', 'desert', 'snow', 'volcano', 'castle', 'piggy'];
 const DT = 1 / 30;
 // Which faction sits in each seat of a map's bots-only game: seat i gets FACTION_ORDER[i + this].
-// Across the four maps every faction plays, and the three newest play on two maps each at least.
+// Across the first four maps every faction plays, and the three newest play on two maps each at
+// least. The castle and the piggy take a shift of 1.
 const SEAT_SHIFT = { meadow: 6, desert: 1, snow: 2, volcano: 4 };
 
 // A pretend 2D context. Every method is fine, but a number that is not finite is written down,
@@ -49,10 +50,11 @@ async function load() {
   ]);
   return {
     ...fx, ...minimap, ...renderer, MAPS: maps.MAPS, createGame: game.createGame, createBots: bots.createBots, FACTION_ORDER: config.FACTION_ORDER,
-    PROJECTILES: config.PROJECTILES, spawnUnit: game.spawnUnit, raze: game.raze, kill: game.kill, damage: game.damage, launch: game.launch,
+    FACTIONS: config.FACTIONS, RULES: config.RULES, PROJECTILES: config.PROJECTILES, spawnUnit: game.spawnUnit, raze: game.raze, kill: game.kill, damage: game.damage, launch: game.launch,
   };
 }
 
+// The factions go round, map after map (MAP_IDS' order), so all nine play on one map or another.
 function botsGame(L, id, rounds = 3) {
   const map = L.MAPS[id];
   const shift = SEAT_SHIFT[id] ?? 1;
@@ -434,6 +436,182 @@ test('the three newest factions: their shots, marks, actions, supers, and specia
   assert.ok(seen.thinking > 0, 'enemies stopped to think');
   assert.ok(seen.reborn > 0, 'the Phoenix came back');
   assert.ok(seen.unmasked, 'the sheep was found out');
+});
+
+// Bots go into no dungeons, and the land comes only now and then, so both are staged here, on every
+// map. Each door in turn: a party sent in by the rules (busy), the monster beaten (loot, then shut),
+// restocked (open), and left hurt; then every 'dungeon' event at every door, by hand. Then the map's
+// own terrain effect made to come now, with a crowd from both sides moved into its way, drawn from
+// its warning to its end and a little after (the geese fly off, the pigs run on). Three windows (a
+// player's with its cursor on the door, another player's, and nobody's), the overview, and the
+// minimap look at it all. Nothing may complain, and each thing must have been drawn.
+const LAND_AREAS = ['fireball', 'geese', 'sandstorm', 'snowball', 'stampede'];
+for (const id of MAP_IDS) {
+  test(`${id}: its dungeon doors in every state, their loot, and its terrain effect, drawn`, async () => {
+    const L = await load();
+    const map = L.MAPS[id];
+    const g = L.createGame({
+      map, seed: 21,
+      players: map.slots.map((s, i) => ({ slot: i, faction: L.FACTION_ORDER[(i + 3) % L.FACTION_ORDER.length], kind: 'bot' })),
+      options: { rounds: 3, roundTime: 400, pickTime: 1 },
+    });
+    for (const p of g.players) { g.unlock(p.id, 'all'); g.grant(p.id, 5000); }
+    if (g.phase !== 'fight') g.skipTo('fight');
+    assert.ok(g.dungeons.length >= 1, `${id} has doors`);
+    assert.ok(g.effect, `${id} has a terrain effect`);
+    const pc = pretendCanvas();
+    const canvas = { width: 1280, height: 720, getContext: () => pc.ctx, getBoundingClientRect: () => ({ width: 1280, height: 720 }) };
+    const renderer = L.createRenderer(canvas);
+    renderer.setGame(g, { seed: 21, warm: false });
+    renderer.skip.add('ground');
+    const said = [];
+    const warn = console.warn;
+    console.warn = (...args) => { if (!(args[0] === '[renderer]' && /^prop /.test(String(args[1])))) said.push(args.map(String).join(' ')); };
+    const views = [
+      { player: 0, rect: { x: 0, y: 0, w: 638, h: 358 }, cam: { x: 0, y: 0, zoom: 1 }, cursor: { sx: 0, sy: 0, x: 0, y: 0 }, flags: [], alerts: [], toasts: [], picker: null, party: 2 },
+      { player: 1, rect: { x: 642, y: 0, w: 638, h: 358 }, cam: { x: 0, y: 0, zoom: 0.7 }, cursor: { sx: 0, sy: 0, x: 0, y: 0 }, flags: [], alerts: [], toasts: [], picker: null, party: null },
+      { player: null, rect: { x: 0, y: 362, w: 638, h: 358 }, cam: { x: 0, y: 0, zoom: 0.45 }, flags: [], alerts: [] },
+    ];
+    const seen = { doors: 0, critters: 0, fog: 0, frozen: 0, states: new Set(), dungeon: new Set(), hazard: new Set(), areas: new Set(), loot: new Set() };
+    let frame = 0, at = { x: 0, y: 0 };
+    const draw = () => {
+      for (const v of views) { v.cam.x = at.x; v.cam.y = at.y - 40; if (v.cursor) { v.cursor.x = at.x + 30; v.cursor.y = at.y + 30; } }
+      renderer.begin(frame * DT, DT);
+      for (const v of views) renderer.drawWorld(v, g, views);
+      renderer.drawOverview({ x: 642, y: 362, w: 638, h: 358 }, g, views);
+      renderer.end();
+      renderer.minimap.draw(pc.ctx, { x: 500, y: 10, w: 120, h: 100 }, g, views[0], { views, time: frame * DT });
+      const s = renderer.stats;
+      seen.doors = Math.max(seen.doors, s.doors); seen.critters = Math.max(seen.critters, s.critters); seen.fog = Math.max(seen.fog, s.fog);
+      seen.frozen = Math.max(seen.frozen, renderer.fx.debug().frozen);
+      for (const d of g.dungeons) seen.states.add(d.state);
+      for (const a of g.areas) seen.areas.add(a.kind);
+      frame++;
+    };
+    const step = (n = 1) => {
+      for (let i = 0; i < n; i++) {
+        g.step(DT);
+        const ev = g.takeEvents();
+        for (const e of ev) {
+          if (e.type === 'dungeon') { seen.dungeon.add(e.phase); if (e.loot) seen.loot.add(e.loot); }
+          if (e.type === 'hazard') seen.hazard.add(`${e.kind} ${e.phase}`);
+        }
+        renderer.addEvents(ev);
+      }
+    };
+    const run = (seconds, every = 1) => { for (let t = 0; t < seconds; t += DT * every) { step(every); draw(); } };
+    try {
+      const p0 = g.players[0], f = L.FACTIONS[p0.faction];
+      const key = f.unitOrder.find((k) => f.units[k].buyable !== false && !f.units[k].traits.healer && f.units[k].range === 0 && f.units[k].dmg > 0);
+      for (const d of g.dungeons) {
+        at = d;
+        // In they go, by the rules: busy.
+        for (let k = 0; k < 4; k++) L.spawnUnit(g, 0, key, d.x + (k - 1.5) * 26, d.y + 60, { party: 2 });
+        const res = g.command(0, { type: 'order', party: 2, x: d.x, y: d.y });
+        assert.ok(res.ok, `an order into ${d.name}: ${res.reason}`);
+        for (let t = 0; t < 4 && d.state !== 'busy'; t += DT) { step(); if (frame % 3 === 0) draw(); else frame++; }
+        assert.equal(d.state, 'busy', `${d.name} is busy`);
+        run(1);
+        // Beaten: loot, and out they come, in armor if that was the loot; the door shuts.
+        d.hp = 0.5;
+        for (let t = 0; t < 2 && d.state !== 'shut'; t += DT) { step(); draw(); }
+        assert.equal(d.state, 'shut', `${d.name} shut`);
+        for (const u of g.units) if (!u.dead && u.owner === 0 && u.party === 2) u.armored = true;
+        run(0.6);
+        // Restocked, and open again; then left hurt by somebody who lost.
+        d.shutLeft = 0.1;
+        run(0.4);
+        assert.equal(d.state, 'open', `${d.name} opened again`);
+        d.hp = d.maxHp * 0.4;
+        run(0.3);
+        // Every 'dungeon' event there is, at this door, by hand.
+        const base = { type: 'dungeon', dungeon: d.index, player: 0, x: d.x, y: d.y };
+        renderer.addEvents([
+          { ...base, phase: 'enter', unit: key, id: -1 }, { ...base, phase: 'snack', unit: key }, { ...base, phase: 'rise', unit: 'phoenix' },
+          { ...base, phase: 'loot', loot: 'gold', amount: 280, upgrade: null }, { ...base, phase: 'loot', loot: 'armor', amount: 3, upgrade: null },
+          { ...base, phase: 'loot', loot: 'upgrade', amount: 1, upgrade: 'b_boots' }, { ...base, phase: 'fail', out: 0 }, { ...base, phase: 'open', player: null },
+        ]);
+        run(0.5);
+      }
+      // A door shut and one busy at once, if there are two.
+      if (g.dungeons.length > 1) {
+        const [a, b] = g.dungeons;
+        a.state = 'shut'; a.shutLeft = 40; a.owner = null; a.inside = [];
+        b.state = 'busy'; b.owner = 1; b.fightT = 0;
+        b.inside = [{ key: 'conscript', hp: 100, maxHp: 100, party: 0, armored: false, lane: 0, reborn: false, pups: null, litterT: 0 }];
+        at = b;
+        run(0.4);
+      }
+      // The land, now. A crowd from both sides is put where it comes.
+      g.effect.next = g.time;
+      step();
+      const land = g.areas.filter((a) => LAND_AREAS.includes(a.kind));
+      if (g.effect.kind === 'fog') assert.ok(g.fog > 0, 'fog rolled in');
+      else assert.ok(land.length > 0, `${g.effect.kind} came`);
+      const crowd = g.units.filter((u) => !u.dead && u.def.buyable).slice(0, 24);
+      crowd.forEach((u, i) => {
+        const a = land[i % Math.max(1, land.length)];
+        if (!a) return;
+        const ang = i * 2.4, r = Math.sqrt((i % 8) / 8) * (a.kind === 'stampede' ? 40 : a.r * 0.7);
+        u.x = a.x + Math.cos(ang) * r; u.y = a.y + Math.sin(ang) * r;
+      });
+      at = land.length ? { x: land[0].x, y: land[0].y } : g.dungeons[0];
+      for (let t = 0; t < 30 && (g.fog > 0 || g.areas.some((a) => LAND_AREAS.includes(a.kind))); t += DT * 2) {
+        const a = g.areas.find((o) => LAND_AREAS.includes(o.kind));
+        if (a) at = { x: a.x, y: a.y };
+        step(2); draw();
+      }
+      run(1.5, 2);   // after: the geese fly off, the pigs run on, the fog has lifted
+    } finally {
+      console.warn = warn;
+    }
+    const problems = renderer.problems.filter((p) => !/^prop /.test(p));
+    assert.deepEqual(problems, [], 'every layer drew');
+    assert.deepEqual(said.filter((s) => /\[fx\]|\[renderer\]/.test(s)), [], 'no event or picture complained');
+    assert.deepEqual(pc.bad.slice(0, 10), [], `${pc.bad.length} numbers a canvas would choke on`);
+    const small = pc.fonts.filter((f) => !(f.px >= 11));
+    assert.deepEqual(small.slice(0, 5), [], 'no word on the world under 11 px');
+    assert.ok(seen.doors >= 1, 'a door was drawn');
+    for (const s of ['open', 'busy', 'shut']) assert.ok(seen.states.has(s), `a door was ${s}`);
+    for (const ph of ['enter', 'loot', 'open']) assert.ok(seen.dungeon.has(ph), `the rules said '${ph}'`);
+    assert.ok(pc.fonts.some((f) => g.dungeons.some((d) => f.text === d.name)), 'a door\'s sign was drawn');
+    const kind = g.effect.kind;
+    assert.ok([...seen.hazard].some((h) => h.startsWith(kind)), `the land said so (${[...seen.hazard].join(', ')})`);
+    if (kind === 'fog') assert.ok(seen.fog > 0.9, `the fog rolled in (${seen.fog})`);
+    if (kind === 'geese' || kind === 'stampede') assert.ok(seen.critters > 0, `${kind === 'geese' ? 'geese' : 'pigs'} were drawn`);
+    if (kind === 'snowballs') assert.ok(seen.frozen > 0, 'somebody was frozen stiff');
+    if (kind !== 'fog') assert.ok([...seen.areas].some((k) => LAND_AREAS.includes(k)), 'its area was drawn');
+    assert.equal(renderer.stats.fog, 0, 'and the fog, if any, has lifted');
+  });
+}
+
+test('fog comes and goes over a second, and the dungeon and land events make no fuss with no game', async () => {
+  const L = await load();
+  const D = L.RULES.effects.fog.duration;
+  assert.equal(L.fogLevel(null), 0);
+  assert.equal(L.fogLevel({ fog: 0 }), 0);
+  assert.equal(L.fogLevel({ fog: D }), 0, 'it has only just begun to roll in');
+  assert.equal(L.fogLevel({ fog: D / 2 }), 1);
+  assert.ok(Math.abs(L.fogLevel({ fog: 0.5 }) - 0.5) < 1e-9, 'it is lifting');
+  const fx = L.createFx({ seed: 2, theme: 'piggy' });
+  const said = [];
+  const warn = console.warn;
+  console.warn = (...args) => said.push(args.map(String).join(' '));
+  try {
+    const events = [];
+    for (const phase of ['enter', 'snack', 'rise', 'loot', 'fail', 'open']) events.push({ type: 'dungeon', phase, dungeon: 0, player: 0, x: 100, y: 100, loot: 'upgrade', upgrade: 'b_boots', amount: 1 });
+    for (const [kind, phases] of Object.entries({ fireballs: ['warn', 'strike'], geese: ['start', 'end'], sandstorm: ['start', 'end'], snowballs: ['warn', 'strike'], fog: ['start', 'end'], stampede: ['warn', 'start', 'end'] })) {
+      for (const phase of phases) events.push({ type: 'hazard', kind, phase, x: 300, y: 300, r: 100 });
+    }
+    for (const kind of ['fireball', 'snowball']) events.push({ type: 'boom', kind, x: 200, y: 200, r: 100 });
+    for (const kind of ['fireball', 'snowball', 'peck', 'trample']) events.push({ type: 'hit', kind, x: 200, y: 200, target: 9, building: false, dmg: 5 });
+    fx.add(events, null);
+    for (let i = 0; i < 20; i++) fx.step(0.05, null);
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual(said, []);
+  assert.ok(fx.debug().frozen === 1, 'the snowball\'s mark is remembered');
 });
 
 test('words on the world are at least 13 px in a 960-wide window, and bubbles grow with the window', async () => {

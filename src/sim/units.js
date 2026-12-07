@@ -113,6 +113,7 @@ export function spawnUnit(game, ownerId, key, x, y, opts = {}) {
     aura: null,                              // the Alpha: its friends near it, looked for now and then
     pups: null, litterT: 0, born: 0,         // Mama Nutria: her pups about, seconds to the next, and how many so far
     reborn: false,                           // the Phoenix: it has come back once already
+    armored: false,                          // it won armor in a dungeon, for good (dungeons.js)
   };
   refreshUnit(game, u);
   game.units.push(u);

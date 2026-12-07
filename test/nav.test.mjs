@@ -2,12 +2,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { prepareMap, validateMap, polylineLength, pointAlong, nearestOnPolyline, dist, ringCrossings } from '../src/sim/nav.js';
-import { TINY } from './helpers/tinymap.mjs';
+import { TINY, LONG } from './helpers/tinymap.mjs';
 
 const near = (a, b, slack = 1) => Math.abs(a - b) <= slack;
 
 test('the tiny map is a good map', () => {
   assert.deepEqual(validateMap(TINY), []);
+});
+
+test('the long test map is a good map: one straight road through the middle, and one round the side', () => {
+  assert.deepEqual(validateMap(LONG), []);
+  const nav = prepareMap(LONG);
+  assert.deepEqual(nav.routes[0].map((r) => r.name), ['the Middle', 'the Long Way']);
+  assert.ok(near(nav.routes[0][0].length, 2600), `${nav.routes[0][0].length}`);
+  // The middle road is straight up the middle, x = 700, for the terrain effects' tests.
+  assert.ok(nav.routes[0][0].points.every((p) => near(p.x, 700, 1e-6)));
 });
 
 test('a bad map is told what is wrong with it', () => {
@@ -89,6 +98,20 @@ test('every slot gets routes to its enemy, the short way first', () => {
       assert.ok(near(r.length, polylineLength(r.points), 2));
     }
   }
+});
+
+test('a map may ask for more or fewer ways to each enemy than three (waysEach)', () => {
+  // A third road round the far side of TINY: three ways in all.
+  const three = structuredClone(TINY);
+  three.nodes.e = { x: 1260, y: 900 };
+  three.edges.push({ a: 'k0', b: 'e', via: [{ x: 1180, y: 1500 }], name: 'the Far Side' }, { a: 'e', b: 'k1', via: [{ x: 1180, y: 300 }] });
+  const ways = (map) => prepareMap(map).routes[0].map((r) => r.name);
+  assert.deepEqual(ways(three), ['the Middle', 'the Long Way', 'the Far Side']);
+  assert.deepEqual(ways({ ...three, waysEach: 2 }), ['the Middle', 'the Long Way']);
+  assert.deepEqual(ways({ ...three, waysEach: 1 }), ['the Middle']);
+  // More than there are is all there are; and an option given to prepareMap wins over the map's own.
+  assert.deepEqual(ways({ ...three, waysEach: 4 }), ways(three));
+  assert.deepEqual(prepareMap({ ...three, waysEach: 1 }, { perTarget: 3 }).routes[0].length, 3);
 });
 
 test('a unit can join a route from where it stands', () => {

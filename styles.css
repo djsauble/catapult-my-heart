@@ -111,25 +111,36 @@ body { line-height: 1.3; -webkit-font-smoothing: antialiased; }
 .lobby { position: absolute; inset: 0; pointer-events: auto; cursor: default; background: var(--sheet); overflow: hidden; }
 .lobby .step { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 0.9rem; padding: 1.1rem 2.2rem 1.1rem; }
 
-/* Step 1: where */
+/* Step 1: where. Six maps in a row take most of a 16 by 9 page, so its parts sit a little closer. */
 
-.masthead { align-self: flex-start; display: flex; align-items: center; gap: 1rem; padding: 0.55rem 1.3rem 0.65rem 0.9rem;
+.lobby .step.where { gap: 0.7rem; }
+
+.masthead { align-self: flex-start; display: flex; align-items: center; gap: 1rem; padding: 0.45rem 1.3rem 0.55rem 0.9rem;
   border-bottom: 0.45rem solid var(--lime); }
-.masthead svg { width: 4.8rem; height: 4.8rem; flex: none; }
-.masthead h1 { font-size: 3.6rem; letter-spacing: -0.01em; }
-.masthead .tease { font-size: 1.25rem; margin-top: 0.3rem; }
+.masthead svg { width: 4.4rem; height: 4.4rem; flex: none; }
+.masthead h1 { font-size: 3.3rem; letter-spacing: -0.01em; }
+.masthead .tease { font-size: 1.2rem; margin-top: 0.25rem; }
 
-/* On a very wide screen the cards keep their 16 by 9 width, and more of the world shows. */
-.maps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.2rem; max-width: 77rem; }
-.map-card { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.55rem 0.55rem 0.7rem; background: var(--paper); color: var(--ink);
+/* Six maps in one row, so left and right reach every one. On a very wide screen the cards keep
+   their 16 by 9 width, and more of the world shows. Each card's parts sit in the rows of the grid
+   (subgrid), so every name, mode, and blurb starts level with its neighbors' however many lines
+   they take. A browser without subgrid stacks them as a column. */
+.maps { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); column-gap: 1rem; max-width: 77rem; }
+.map-card { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.5rem 0.5rem 0.6rem; background: var(--paper); color: var(--ink);
   border: var(--thick) solid var(--ink); min-width: 0; }
+@supports (grid-template-rows: subgrid) {
+  .map-card { display: grid; grid-row: span 6; grid-template-rows: subgrid; row-gap: 0.25rem; align-content: start; }
+}
 #ui .map-card:hover { background: var(--paper-2); }
 #ui .map-card.is-focus { background: var(--ink); color: var(--paper); outline: 0.35rem solid var(--lime); outline-offset: 0; }
-.map-card .thumb { display: block; width: 100%; aspect-ratio: 4 / 3; margin-bottom: 0.2rem; }
-.map-name { font-size: 1.45rem; font-weight: bold; line-height: 1.1; }
-.map-mode { font-size: 1.1rem; font-weight: bold; }
-.map-blurb { font-size: 1rem; line-height: 1.3; min-height: 2.6em; }
-.map-choose { font-size: 1rem; font-weight: bold; color: var(--lime); visibility: hidden; }
+.map-card .thumb { display: block; width: 100%; aspect-ratio: 5 / 4; }
+.map-name { font-size: 1.3rem; font-weight: bold; line-height: 1.1; }
+.map-mode { font-size: 0.95rem; font-weight: bold; line-height: 1.2; }
+.map-blurb { font-size: 0.9rem; line-height: 1.28; }
+/* The terrain effect and the dungeons, as little tags. */
+.map-tags { display: flex; flex-wrap: wrap; gap: 0.25rem 0.3rem; align-content: flex-start; }
+.map-tag { font-size: 0.82rem; font-weight: bold; line-height: 1.1; padding: 0.1rem 0.35rem 0.12rem; border: var(--line) solid currentColor; white-space: nowrap; }
+.map-choose { font-size: 0.92rem; font-weight: bold; line-height: 1.25; color: var(--lime); visibility: hidden; }
 .map-card.is-focus .map-choose { visibility: visible; }
 
 .where .lower { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 1.2rem; align-items: stretch; max-width: 77rem; }
@@ -167,6 +178,8 @@ body { line-height: 1.3; -webkit-font-smoothing: antialiased; }
 .seat-top { display: flex; align-items: flex-start; gap: 0.6rem; min-width: 0; }
 .seat-id { min-width: 0; }
 .seat-who { font-size: 0.95rem; }
+/* Who the seat is, on the maps where the seats are not alike: 'The castle'. */
+.seat-role { display: inline-block; font-size: 0.88em; line-height: 1.1; padding: 0 0.3rem 0.05rem; border: 0.1rem solid currentColor; }
 .seat-name { display: flex; align-items: center; gap: 0.35rem; font-size: 1.4rem; font-weight: bold; line-height: 1.15; }
 #ui .seat-name .arrow { font-size: 1.05rem; line-height: 1; padding: 0.05rem 0.4rem 0.12rem; border: var(--line) solid currentColor; font-weight: bold; }
 #ui .seat-name .arrow:hover { background: var(--paper-2); }
@@ -244,12 +257,13 @@ body { line-height: 1.3; -webkit-font-smoothing: antialiased; }
 .settings { padding: 0.7rem 0.9rem 0.8rem; display: flex; flex-direction: column; gap: 0.6rem; }
 .settings h3, .credits h3 { font-size: 1.3rem; }
 .settings .row { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+/* Ten songs: in two columns, so the last of them is not under the bottom of the page. */
 .credits { padding: 0.6rem 0.9rem 0.65rem; }
-.credits ol { list-style: none; padding: 0; margin-top: 0.2rem; font-size: 0.82rem; line-height: 1.2; }
-.credits li { margin-top: 0.22rem; }
-.credits li b { font-size: 0.88rem; }
-.credits .by { font-size: 0.82rem; margin-top: 0.35rem; font-style: italic; }
-.credits .premise { font-size: 0.86rem; margin-top: 0.2rem; line-height: 1.22; }
+.credits ol { list-style: none; padding: 0; margin-top: 0.1rem; font-size: 0.78rem; line-height: 1.16; columns: 2; column-gap: 1rem; }
+.credits li { margin-top: 0.2rem; break-inside: avoid; }
+.credits li b { font-size: 0.86rem; }
+.credits .by { font-size: 0.8rem; margin-top: 0.3rem; font-style: italic; }
+.credits .premise { font-size: 0.82rem; margin-top: 0.15rem; line-height: 1.2; }
 
 /* ---------------------------------------------------------------------------------------------
    Pause and the ending

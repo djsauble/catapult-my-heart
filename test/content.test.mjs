@@ -1,14 +1,18 @@
 // Tests for the special rules: every special unit's trait, the Veteran and the Mage, every special
 // building (both of each faction's), the nine static abilities, the nine actions, and their
-// "stronger" cards, the nine supers, and how they all meet a wall. Then long soaks of random play on
-// the real maps with everything unlocked, and a look at how fast a big crowd of specials runs.
+// "stronger" cards, the nine supers, and how they all meet a wall, a dungeon, and the land. Then long
+// soaks of random play on the real maps with everything unlocked, terrain effects and all, and a look
+// at how fast a big crowd of specials runs.
 // Run with: node --test test/content.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame, spawnUnit, damage, kill, raze, addStatus, splash, refreshMods, refreshUnit, holdAt, speedOf } from '../src/sim/game.js';
 import { RULES, FACTIONS, FACTION_ORDER, BUILD_KINDS, DIFFICULTY, UPGRADES } from '../src/sim/config.js';
 import { makeRng } from '../src/sim/rng.js';
-import { TINY } from './helpers/tinymap.mjs';
+import { TINY, TINY_DEN, LONG } from './helpers/tinymap.mjs';
+import { dungeonsHold, insidePop } from './helpers/dungeons.mjs';
+import { effectsHold, intoHomes, HAZARD_HITS } from './helpers/effects.mjs';
+import { placesFor } from '../src/sim/effects.js';
 
 // ------------------------------------------------------------------------------------------------
 // Helpers
@@ -137,6 +141,43 @@ test('Keen Eyes: elf archers, Longshots, and towers shoot farther, but not the k
   assert.ok(near(archer.range, 180 * 1.35));
   assert.ok(near(longshot.range, 320 * 1.35));
   assert.ok(near(guard(g, 0, 'archer', 420, 1000).range, 180 * 1.35), 'new ones too');
+});
+
+test('fog: Keen Eyes and Taller Towers still carry an elf\'s shots farther, and the fog cuts them all alike', () => {
+  const F = RULES.effects.fog;
+  const g = make({ map: { ...LONG, effect: 'fog' }, factions: ['elves', 'men'], kinds: ['human', 'human'] });
+  g.applyUpgrade(0, 'b_towers');
+  const archer = guard(g, 0, 'archer', 700, 2000);
+  const longshot = guard(g, 0, 'longshot', 740, 2000);
+  const man = guard(g, 1, 'archer', 700, 1200);
+  // An elf tower in the middle reaches 230 x 1.2 (Keen Eyes) x 1.2 (Taller Towers) from its middle,
+  // and a foe stands a little past where it will reach in the fog.
+  g.zones[2].owner = 0;
+  const tower = buildNow(g, 0, 'tower', g.spotNear(860, 1600, 5));
+  const fogged = 230 * 1.2 * 1.2 * F.range;
+  const at = (k, a) => [tower.x + Math.sin(a) * (12 + fogged * k), tower.y - Math.cos(a) * (12 + fogged * k)];
+  const far = dummy(g, 1, 'conscript', ...at(1.03, 0.5));
+  const shot = (u, seconds) => hitsOn(run(g, seconds), u).length > 0;
+  assert.ok(shot(far, 2), 'in reach before the fog');
+  // The fog comes: everything shoots 0.6 as far, on top of the rest.
+  run(g, g.effect.next - g.time + 0.05);
+  assert.ok(g.fog > 0);
+  assert.ok(near(archer.range, 180 * 1.2 * F.range) && near(longshot.range, 320 * 1.2 * F.range) && near(man.range, 180 * F.range));
+  assert.ok(near(archer.notice, archer.range + RULES.noticeRanged));
+  run(g, 1);   // the arrows already on their way land
+  assert.ok(!shot(far, 3), 'just out of reach in the fog');
+  const foe = dummy(g, 1, 'conscript', ...at(0.97, -0.5));
+  assert.ok(shot(foe, 2), 'and one just in reach is shot');
+  // Keener Eyes, taken in the fog: farther, and still foggy.
+  g.applyUpgrade(0, 's_static');
+  assert.ok(near(archer.range, 180 * 1.35 * F.range));
+  run(g, g.fog + 0.1);
+  assert.equal(g.fog, 0);
+  assert.ok(near(archer.range, 180 * 1.35) && near(man.range, 180));
+  kill(g, foe);
+  run(g, 0.5);
+  assert.ok(shot(far, 2), 'in reach once it lifts');
+  invariants(g);
 });
 
 test('Deep Veins: dwarf mines dig more, and stack with Shinier Mines', () => {
@@ -2649,6 +2690,597 @@ test('a Nutria Swarm cannot be called inside an enemy wall, and its nutria pop u
 });
 
 // ------------------------------------------------------------------------------------------------
+// Dungeons and the special rules
+// ------------------------------------------------------------------------------------------------
+
+// Units of a party made round a dungeon's door and sent in. They go in at the next zone tick.
+function delve(g, owner, keys, d = g.dungeons[0]) {
+  const us = keys.map((k, i) => {
+    const x = d.x + ((i % 4) - 1.5) * 26, y = d.y + 40 + Math.floor(i / 4) * 26;
+    return spawnUnit(g, owner, k, x, y, { party: 0, post: { x, y } });
+  });
+  assert.ok(g.command(owner, { type: 'order', party: 0, x: d.x, y: d.y }).ok);
+  return us;
+}
+
+test('going into a dungeon sets nothing off, and nor does going home from one but the Snack Bar: no burst, no goblins, no draws', () => {
+  for (const faction of ['elementals', 'orcs', 'men']) {
+    const g = make({ map: TINY_DEN, factions: [faction, 'men'], kinds: ['human', 'human'] });
+    const d = g.dungeons[0];
+    // Unstable is the elementals' own; orcs bring a Coat; men put up a Snack Bar.
+    const bar = faction === 'men' ? buildNow(g, 0, 'special2', 1) : null;
+    delve(g, 0, [faction === 'orcs' ? 'goblinstack' : 'conscript', 'conscript']);
+    g.takeEvents();
+    const draws = drawsOf(g);
+    const events = run(g, 0.3);
+    assert.equal(d.inside.length, 2, faction);
+    for (const t of ['boom', 'death', 'spawn', 'recruit', 'hit']) assert.equal(ofType(events, t).length, 0, `${faction}: no ${t} going in`);
+    assert.equal(draws.count(), 0, `${faction}: not one draw going in`);
+    // Home for a snack, the two of them, one blow after another. A Snack Bar has a go at each (one
+    // draw apiece): the first grabs a snack and pops back into the reserve, the second does not.
+    const odds = FACTIONS.men.buildings.special2.traits.snack;
+    if (bar) draws.load(odds / 2, (1 + odds) / 2);
+    for (const r of d.inside) r.hp = 1;
+    const home = run(g, 1.5);
+    const said = ofType(home, 'dungeon').map((e) => e.phase);
+    assert.deepEqual(said, ['snack', 'snack', 'fail'], faction);
+    for (const t of ['boom', 'death', 'spawn', 'hit']) assert.equal(ofType(home, t).length, 0, `${faction}: no ${t} coming home`);
+    assert.equal(draws.count(), bar ? 2 : 0, `${faction}: draws`);
+    const back = ofType(home, 'recruit');
+    if (bar) {
+      assert.deepEqual(back.map((e) => [e.player, e.party, e.unit, e.building]), [[0, 0, 'conscript', bar.id]]);
+      assert.deepEqual(g.players[0].parties[0].reserve, ['conscript'], 'back in the reserve');
+    } else {
+      assert.equal(back.length, 0, `${faction}: no recruit coming home`);
+      assert.deepEqual(g.players[0].parties[0].reserve, [], `${faction}: nobody back in the reserve`);
+    }
+    assert.equal(g.players[0].stats.lost, 2);
+    invariants(g);
+  }
+});
+
+test('Packed Lunch keeps the units in a dungeon from going home while it lasts, and only while it lasts', () => {
+  const D = RULES.dungeon;
+  const g = make({ map: TINY_DEN, factions: ['men', 'orcs'], kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  d.hp = d.maxHp = 1e9;
+  delve(g, 0, ['conscript', 'conscript']);
+  run(g, 0.3);
+  assert.equal(d.inside.length, 2);
+  d.inside[0].hp = 5;   // one blow from home
+  zap(g, 0, 700, 900);
+  const lunch = FACTIONS.men.super.duration;
+  assert.equal(g.players[0].super.active, lunch);
+  let events = run(g, lunch - 0.5);
+  assert.equal(ofType(events, 'dungeon').length, 0, 'nobody goes home');
+  assert.ok(d.inside.length === 2 && near(d.inside[0].hp, 1, 1e-9), `the front holds on at ${d.inside[0].hp}`);
+  invariants(g);
+  // Lunch is over: the next blow sends it home.
+  events = run(g, 0.5 + D.tick + 0.05);
+  assert.deepEqual(ofType(events, 'dungeon').map((e) => [e.phase, e.unit]), [['snack', 'conscript']]);
+  assert.equal(d.inside.length, 1);
+  invariants(g);
+});
+
+test('statuses stay outside a dungeon: a unit comes out with none, and its burn hurts nobody in there', () => {
+  const g = make({ map: TINY_DEN, factions: ['men', 'elementals'], kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  const [u] = delve(g, 0, ['veteran']);
+  addStatus(u, 'burn', 8, 1);
+  addStatus(u, 'slow', 8);
+  addStatus(u, 'weak', 8);
+  run(g, 0.3);
+  assert.equal(d.inside.length, 1);
+  const hp = d.inside[0].hp;
+  d.hp = 1;
+  drawsOf(g).load(0);   // money, not armor
+  const events = run(g, 0.5);
+  assert.ok(ofType(events, 'dungeon').some((e) => e.phase === 'loot'));
+  assert.equal(d.inside.length, 0);
+  const [out] = g.units.filter((x) => x.owner === 0);
+  assert.ok(out && out !== u);
+  assert.equal(out.hp, hp, 'no burn while in there, and no blow from the monster before it was beaten');
+  assert.ok(Object.values(out.status).every((v) => v === 0), JSON.stringify(out.status));
+  assert.equal(out.burnBy, null);
+  invariants(g);
+});
+
+test('in a dungeon a Treesinger mends the unit at the front by her rate, and does no harm herself', () => {
+  const D = RULES.dungeon, f = FACTIONS.elves.units;
+  const g = make({ map: TINY_DEN, factions: ['elves', 'men'], kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  d.hp = d.maxHp = 1e9;
+  delve(g, 0, ['treesinger', 'conscript']);
+  run(g, 0.3);
+  assert.deepEqual(d.inside.map((r) => r.key), ['conscript', 'treesinger'], 'she stands behind');
+  const front = d.inside[0], singer = d.inside[1];
+  front.hp = 50;
+  run(g, 2);
+  // Four blows: each time she mends, and then the monster hits.
+  const rate = f.treesinger.traits.healer.rate;
+  assert.ok(near(front.hp, 50 + 4 * (rate - D.dmg) * D.tick, 1e-6), `${front.hp}`);
+  assert.equal(singer.hp, f.treesinger.hp);
+  assert.ok(near(1e9 - d.hp, 4 * (f.conscript.dmg / f.conscript.cd) * D.tick, 1e-6), 'only the Glade Guard hits');
+  // She mends the front up to its health, and no further.
+  run(g, 10);
+  assert.ok(front.hp <= front.maxHp && front.hp > front.maxHp - D.dmg * D.tick - 1e-6);
+});
+
+test('Static Shock and Frenzy reach units on the map, not units in a dungeon', () => {
+  for (const [faction, what] of [['elementals', 'super'], ['orcs', 'action']]) {
+    const g = make({ map: TINY_DEN, factions: ['men', faction], kinds: ['human', 'human'] });
+    const d = g.dungeons[0];
+    d.hp = d.maxHp = 1e9;
+    // Blue's in for a Shock ("every enemy unit on the map"); Red's are in for its own Frenzy.
+    const who = faction === 'elementals' ? 0 : 1;
+    delve(g, who, ['conscript']);
+    run(g, 0.3);
+    assert.equal(d.inside.length, 1);
+    d.inside[0].hp = 40;
+    const before = JSON.stringify(d.inside);
+    if (what === 'super') zap(g, 1, 700, 900); else act(g, 1, 700, 900);
+    assert.equal(JSON.stringify(d.inside), before, `${faction}'s ${what}`);
+  }
+});
+
+test('Moonrise mends every unit on its side wherever it is, in a dungeon too, and nobody else\'s', () => {
+  for (const [who, mended] of [[1, true], [0, false]]) {
+    const g = make({ map: TINY_DEN, factions: ['men', 'elves'], kinds: ['human', 'human'] });
+    const d = g.dungeons[0];
+    d.hp = d.maxHp = 1e9;
+    delve(g, who, ['conscript', 'archer']);
+    run(g, 0.3);
+    assert.equal(d.inside.length, 2);
+    for (const r of d.inside) r.hp = 20;
+    g.takeEvents();
+    zap(g, 1, 700, 900);
+    if (mended) assert.ok(d.inside.every((r) => r.hp === r.maxHp), JSON.stringify(d.inside));
+    else assert.ok(d.inside.every((r) => r.hp === 20), 'not the other side\'s');
+    assert.equal(ofType(g.takeEvents(), 'heal').length, 0, 'quietly: nothing in there to see');
+    invariants(g);
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// The newest factions in a dungeon
+// ------------------------------------------------------------------------------------------------
+
+// Keeps the fight in a dungeon from going on, for a look at what else reaches in there.
+const still = (d) => () => { d.fightT = 0; };
+
+test('wild nutria, Hutch guards, and pups never go into a dungeon: pups wait at the door, none hop out while Mama is in there, and hers are still hers when she comes out', () => {
+  const L = FACTIONS.nutria.units.mama.traits.litter;
+  const g = make({ map: TINY_DEN, factions: ['nutria', 'men'], kinds: ['human', 'human'] });
+  const p = g.players[0], d = g.dungeons[0];
+  d.hp = d.maxHp = 1e9;
+  // Mama a little way off the door, in party 0, with her three pups about.
+  const mama = spawnUnit(g, 0, 'mama', d.x - 120, d.y + 60, { party: 0, post: { x: d.x - 120, y: d.y + 60 } });
+  run(g, L.max * L.every + 0.1);
+  const pups = g.units.filter((u) => u.type === 'pup');
+  assert.equal(pups.length, L.max);
+  // A Hutch in the middle, one of its guards sent to stand on the door, and a swarm round it.
+  g.zones[2].owner = 0;
+  const hutch = buildNow(g, 0, 'special', 9);
+  run(g, 0.1);
+  const guards = hutch.guards.map((post) => post.unit);
+  assert.equal(guards.length, 4);
+  holdAt(g, guards[0], d.x, d.y + 30);
+  assert.ok(act(g, 0, d.x, d.y).ok);
+  const wild = g.units.filter((u) => u.wild);
+  assert.equal(wild.length, FACTIONS.nutria.action.count);
+  // One pup goes home, so her clock is running. The party goes in, and only Mama of it.
+  kill(g, pups[0], null);
+  assert.ok(g.command(0, { type: 'order', party: 0, x: d.x, y: d.y }).ok);
+  let events = run(g, 6);
+  assert.ok(mama.dead && d.state === 'busy');
+  assert.deepEqual(d.inside.map((r) => r.key), ['mama']);
+  assert.deepEqual(ofType(events, 'dungeon').map((e) => [e.phase, e.unit]), [['enter', 'mama']]);
+  const left = pups.slice(1);
+  for (const u of [...left, ...guards, ...wild]) assert.ok(!u.dead, `${u.type} ${u.id} is still out`);
+  for (const u of left) assert.ok(Math.hypot(u.x - d.x, u.y - d.y) < 120, `pup ${u.id} waits at the door`);
+  assert.ok(Math.hypot(guards[0].x - d.x, guards[0].y - d.y) < 40, 'the guard stands on the door, and stays out');
+  assert.deepEqual([p.parties[0].count, p.parties[0].inside, p.parties[0].state], [1 + left.length, 1, 'delving'], 'the pups are in her party');
+  const rec = d.inside[0];
+  assert.deepEqual(rec.pups, left.map((u) => u.id), 'her record knows her pups');
+  assert.ok(rec.litterT > 0 && rec.litterT < L.every, `and her clock: ${rec.litterT}`);
+  invariants(g);
+  // In there, no pup hops out, however long she stays.
+  events = run(g, 3 * L.every, 1 / 60, still(d));
+  assert.equal(ofType(events, 'spawn').filter((e) => g.unitById(e.unit)?.type === 'pup').length, 0, 'no pups from in there');
+  // She wins, and comes out with the two pups still about, and her clock where it stopped.
+  d.hp = 1;
+  drawsOf(g).load(0);   // money
+  events = run(g, 0.6);
+  const out = g.units.find((u) => u.type === 'mama');
+  assert.ok(out && out !== mama);
+  assert.deepEqual(out.pups.map((u) => u.id), left.map((u) => u.id), 'her pups');
+  // So the next pup comes when her clock says, and only one, for three about.
+  const outAt = g.time, born = [];
+  run(g, 2 * L.every, 1 / 60, () => { for (const u of g.units) if (u.type === 'pup' && !pups.includes(u) && !born.some((b) => b.u === u)) born.push({ u, t: g.time }); });
+  assert.equal(born.length, 1, 'three about, and no more');
+  assert.ok(near(born[0].t - outAt, L.every - rec.litterT, 0.6), `the next one ${(born[0].t - outAt).toFixed(2)} s after she came out`);
+  invariants(g);
+});
+
+test('a Phoenix beaten in a dungeon comes straight back in there, at the front, once; out again, it keeps its one comeback, and any armor it won', () => {
+  const share = FACTIONS.mythical.units.phoenix.traits.reborn;
+  const g = make({ map: TINY_DEN, factions: ['mythical', 'men'], kinds: ['human', 'human'] });
+  const p = g.players[0], d = g.dungeons[0];
+  d.hp = d.maxHp = 1e9;
+  const [used, fresh] = delve(g, 0, ['phoenix', 'phoenix']);
+  used.reborn = true;   // this one has come back once already, on the map
+  run(g, 0.3);
+  assert.equal(d.inside.length, 2);
+  assert.deepEqual(d.inside.map((r) => r.reborn), [false, true], 'the fresh one is nearer the door, so in front');
+  const front = d.inside[0];
+  // The monster's next blow sends the fresh one home. (No blow goes right through: Hard to Believe draws high.)
+  const draws = drawsOf(g);
+  let loaded = 0;
+  const blowUntil = (phase) => {
+    const out = [];
+    for (let i = 0; i < 120 && !out.some((e) => e.type === 'dungeon' && e.phase === phase); i++) {
+      if (draws.count() >= loaded) { draws.load(0.99); loaded++; }   // one at a time, so none is left over
+      out.push(...run(g, 1 / 60));
+    }
+    return ofType(out, 'dungeon');
+  };
+  front.hp = 1;
+  assert.deepEqual(blowUntil('snack').map((e) => [e.phase, e.unit]), [['snack', 'phoenix'], ['rise', 'phoenix']]);
+  assert.equal(d.inside.length, 2);
+  assert.ok(d.inside[0] === front && front.reborn && near(front.hp, front.maxHp * share), 'back at the front, with its share of its health');
+  assert.equal(p.stats.lost, 1, 'it was beaten, all the same');
+  // Again: home for good this time, and the one behind is at the front. It came back once already.
+  front.hp = 1;
+  assert.deepEqual(blowUntil('snack').map((e) => e.phase), ['snack']);
+  assert.equal(d.inside.length, 1);
+  assert.ok(d.inside[0].reborn);
+  invariants(g);
+  // It wins armor, and comes out wearing it, its comeback used.
+  d.hp = 1;
+  draws.load((RULES.dungeon.loot.gold + RULES.dungeon.loot.armor / 2));   // armor
+  const events = run(g, 0.6);
+  assert.ok(ofType(events, 'dungeon').some((e) => e.phase === 'loot' && e.loot === 'armor'));
+  const [bird] = g.units.filter((u) => u.owner === 0 && u.type === 'phoenix');
+  assert.ok(bird && bird.reborn && bird.armored);
+  g.takeEvents();
+  kill(g, bird, 1);
+  assert.equal(ofType(g.takeEvents(), 'spawn').length, 0, 'no second comeback');
+  // One with armor and its comeback still to come, beaten on the map, comes back in its armor.
+  const armored = guard(g, 0, 'phoenix', 300, 1200);
+  armored.armored = true;
+  armored.maxHp *= 1 + RULES.dungeon.armor;
+  armored.hp = armored.maxHp;
+  g.takeEvents();
+  kill(g, armored, 1);
+  const back = g.unitById(ofType(g.takeEvents(), 'spawn')[0].unit);
+  assert.ok(back.reborn && back.armored && near(back.maxHp, armored.maxHp) && near(back.hp, armored.maxHp * share));
+  run(g, 0.1);
+  invariants(g);
+});
+
+test('in a dungeon Hard to Believe lets 12% of the monster\'s blows go right through, one draw a blow, and only for the Mythical Creatures', () => {
+  const D = RULES.dungeon, st = FACTIONS.mythical.static;
+  for (const faction of ['mythical', 'men']) {
+    const g = make({ map: TINY_DEN, factions: [faction, 'orcs'], kinds: ['human', 'human'] });
+    const d = g.dungeons[0];
+    d.hp = d.maxHp = 1e9;
+    delve(g, 0, ['veteran']);
+    run(g, 0.3);
+    assert.equal(d.inside.length, 1);
+    const r = d.inside[0], hp = r.hp;
+    const draws = drawsOf(g);
+    // Four blows: the first and third go right through (for the Mythical Creatures).
+    draws.load(st.chance / 2, 0.99, st.chance / 2, 0.99);
+    const events = run(g, 2);
+    const landed = faction === 'mythical' ? 2 : 4;
+    assert.ok(near(hp - r.hp, landed * D.dmg * D.tick, 1e-9), `${faction}: ${hp - r.hp}`);
+    assert.equal(draws.count(), faction === 'mythical' ? 4 : 0, `${faction}: draws`);
+    assert.equal(ofType(events, 'dodge').length, 0, 'quietly: nothing in there to see');
+  }
+});
+
+test('Midnight Snack and a Full Moon reach werewolves in a dungeon: biters get their share back, shooters do not, and in a Full Moon they hit half again as hard and snack twice as much', () => {
+  const D = RULES.dungeon, f = FACTIONS.werewolves, U = f.units;
+  const g = make({ map: TINY_DEN, factions: ['werewolves', 'men'], kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  d.hp = d.maxHp = 1e9;
+  delve(g, 0, ['archer', 'conscript']);
+  run(g, 0.3);
+  assert.deepEqual(d.inside.map((r) => r.key), ['conscript', 'archer'], 'the Scruff in front, the Stick Flinger behind');
+  const [scruff, flinger] = d.inside;
+  const bite = U.conscript.dmg / U.conscript.cd, shot = U.archer.dmg / U.archer.cd;
+  const heals = [];
+  const four = (moon) => {
+    scruff.hp = flinger.hp = 50;
+    const was = d.hp;
+    heals.push(...ofType(run(g, 2), 'heal'));
+    const hit = (1 + (moon ? f.super.dmg : 0)) * D.tick;
+    assert.ok(near(was - d.hp, 4 * (bite + shot) * hit, 1e-6), `the monster took ${was - d.hp}`);
+    const snack = bite * hit * f.static.share * (moon ? f.super.snack : 1);
+    assert.ok(near(scruff.hp, 50 + 4 * (snack - D.dmg * D.tick), 1e-6), `the Scruff is at ${scruff.hp}`);
+    assert.equal(flinger.hp, 50, 'a shot is no snack');
+  };
+  four(false);
+  zap(g, 0, 700, 900);
+  assert.equal(g.players[0].super.active, f.super.duration);
+  four(true);
+  // Never past full health, and none for what the monster did not have left.
+  scruff.hp = scruff.maxHp;
+  heals.push(...ofType(run(g, 0.5), 'heal'));
+  assert.ok(scruff.hp < scruff.maxHp);
+  const before = scruff.hp;
+  d.hp = 0.001;
+  drawsOf(g).load(0);
+  heals.push(...ofType(run(g, 0.5), 'heal'));
+  assert.equal(d.inside.length, 0);
+  const out = g.units.find((u) => u.owner === 0 && u.type === 'conscript');
+  assert.ok(near(out.hp, before + 0.001 * (bite / (bite + shot)) * f.static.share * f.super.snack, 1e-9), `${out.hp - before}`);
+  assert.equal(heals.length, 0, 'quietly: nothing in there to see');
+});
+
+test('Howl, Rainbow, Call Mom, and the Sphinx reach units at a dungeon\'s door, never the units in it', () => {
+  // Blue's in, and Red's things go off right on the door.
+  for (const red of ['werewolves', 'mythical']) {
+    const g = make({ map: TINY_DEN, factions: ['men', red], kinds: ['human', 'human'] });
+    const d = g.dungeons[0];
+    d.hp = d.maxHp = 1e9;
+    let sphinx = null;
+    if (red === 'mythical') {
+      g.zones[2].owner = 1;
+      sphinx = buildNow(g, 1, 'special2', 8);
+    }
+    delve(g, 0, ['conscript', 'archer']);
+    run(g, 0.3);
+    assert.equal(d.inside.length, 2, red);
+    // Moved up by the door once they are in, or they would stop to knock it down first.
+    if (sphinx) { sphinx.x = d.x - 120; sphinx.y = d.y; }
+    for (const r of d.inside) r.hp = 40;
+    const outside = dummy(g, 0, 'veteran', d.x - 30, d.y + 30);
+    const before = JSON.stringify(d.inside);
+    let events;
+    if (red === 'werewolves') {
+      assert.ok(act(g, 1, d.x, d.y).ok);
+      assert.ok(outside.status.fear > 0, 'the one outside runs');
+      events = run(g, 3, 1 / 60, still(d));
+    } else {
+      assert.ok(act(g, 1, d.x, d.y).ok);
+      assert.ok(zap(g, 1, d.x, d.y).ok);
+      let riddled = false, dazzled = false;
+      events = run(g, 9, 1 / 60, () => { still(d)(); if (outside.status.stun > 0) riddled = true; if (outside.status.weak > 0) dazzled = true; });
+      assert.ok(dazzled, 'the Rainbow dazzles the one outside');
+      assert.ok(hitsOn(events, outside).some((e) => e.kind === 'dragon'), 'Mom scorches the one outside');
+      assert.ok(riddled && sphinx.def.traits.riddle, 'the Sphinx riddles the one outside');
+    }
+    assert.equal(JSON.stringify(d.inside), before, `${red}: nobody in there felt a thing`);
+    assert.ok(events.length > 0);
+  }
+  // A Rainbow mends friends under it, but not friends in there.
+  const g = make({ map: TINY_DEN, factions: ['mythical', 'men'], kinds: ['human', 'human'] });
+  const d = g.dungeons[0];
+  d.hp = d.maxHp = 1e9;
+  delve(g, 0, ['conscript', 'archer']);
+  run(g, 0.3);
+  for (const r of d.inside) r.hp = 20;
+  const friend = dummy(g, 0, 'conscript', d.x - 30, d.y + 30);
+  friend.hp = 100;
+  assert.ok(act(g, 0, d.x, d.y).ok);
+  run(g, 5, 1 / 60, still(d));
+  assert.ok(friend.hp > 100, 'the one outside mends');
+  assert.ok(d.inside.every((r) => r.hp === 20), 'the ones in there do not');
+});
+
+test('through a dungeon and out again: a Griffin still flies, a Wolf in Sheep\'s Clothing has been seen, and nobody comes out wild or on a short leash', () => {
+  for (const [faction, keys] of [['mythical', ['griffin', 'conscript']], ['werewolves', ['sheep', 'conscript']]]) {
+    const g = make({ map: TINY_DEN, factions: [faction, 'men'], kinds: ['human', 'human'] });
+    const d = g.dungeons[0];
+    const went = delve(g, 0, keys);
+    if (faction === 'werewolves') assert.ok(went[0].hidden, 'a sheep, as far as anyone knows');
+    run(g, 0.3);
+    assert.equal(d.inside.length, 2);
+    run(g, 0.5);   // a blow each way
+    d.hp = 1;
+    drawsOf(g).load(0);
+    run(g, 0.6);
+    assert.equal(d.inside.length, 0);
+    const out = g.units.filter((u) => u.owner === 0);
+    assert.equal(out.length, 2);
+    for (const u of out) {
+      assert.deepEqual([u.hidden, u.wild, u.leash, u.flies], [false, false, RULES.leash, !!u.def.traits.flies], `${faction} ${u.type}`);
+    }
+    assert.ok(out.some((u) => u.flies) === (faction === 'mythical'));
+    invariants(g);
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// The newest factions and the land
+// ------------------------------------------------------------------------------------------------
+
+// The harm of a fireball at a distance from its middle (to the edge of what it hits).
+const fireHarm = (d) => {
+  const E = RULES.effects.fireballs;
+  return E.dmg - (E.dmg - E.edgeDmg) * Math.min(1, Math.max(0, d / E.radius));
+};
+
+// Steps to just before the map's effect comes round, in its own time.
+const toLand = (g) => run(g, Math.max(0, g.effect.next - g.time - 2 / 60));
+
+// Steps until the map's effect has come round once more, a step or two from now (see toLand).
+// Gives back the events of those steps.
+function landNow(g) {
+  const times = g.effect.times;
+  const out = [];
+  for (let i = 0; i < 4 && g.effect.times === times; i++) out.push(...run(g, 1 / 60));
+  assert.equal(g.effect.times, times + 1, 'the effect came');
+  return out;
+}
+
+// Fireballs, all of them, when they come next (after toLand): n of them at (x, y), and the rest well
+// up the road from there.
+function fireballsAt(g, x, y, n = RULES.effects.fireballs.count) {
+  landNow(g);
+  const balls = g.areas.filter((a) => a.kind === 'fireball');
+  assert.equal(balls.length, RULES.effects.fireballs.count);
+  balls.forEach((a, i) => { a.x = x; a.y = i < n ? y : y - 600; });
+  return run(g, RULES.effects.fireballs.warn + 0.1);
+}
+
+test('the land harms the newest factions like anyone, with credit to nobody: no Snack, no Full Moon, no dodge, a sheep shown, a Phoenix back', () => {
+  const E = RULES.effects.fireballs;
+  const g = make({ map: { ...LONG, effect: 'fireballs' }, factions: ['werewolves', 'mythical'], kinds: ['human', 'human'] });
+  // Round where the fireballs come down: a Scruff in a Full Moon, a Gnome (Hard to Believe), a sheep,
+  // a Phoenix, and a Scruff that is frightened but rooted to the spot. All the same way from the middle.
+  const X = 700, Y = 1600, R = 40;
+  const at = (k) => [X + Math.cos(k) * R, Y + Math.sin(k) * R];
+  const scruff = dummy(g, 0, 'conscript', ...at(0));
+  const gnome = dummy(g, 1, 'conscript', ...at(1.2));
+  const sheep = dummy(g, 0, 'sheep', ...at(2.4));
+  const bird = dummy(g, 1, 'phoenix', ...at(3.6));
+  const scared = dummy(g, 0, 'conscript', ...at(4.8));
+  addStatus(scared, 'fear', 99);
+  addStatus(scared, 'root', 99);
+  scared.fearX = X; scared.fearY = Y;
+  assert.ok(sheep.hidden);
+  for (const u of [scruff, gnome, sheep, bird, scared]) u.hp = u.maxHp = 1e4;
+  toLand(g);
+  addStatus(scared, 'root', 30);
+  zap(g, 0, X, Y);
+  assert.equal(g.players[0].super.active, FACTIONS.werewolves.super.duration);
+  const draws = drawsOf(g);
+  const events = fireballsAt(g, X, Y);
+  assert.equal(draws.count(), E.count, 'one draw a fireball for its place, and no more: nothing dodges the land');
+  for (const u of [scruff, gnome, sheep, bird, scared]) {
+    const harm = E.count * fireHarm(R - u.radius);
+    assert.ok(near(hitsOn(events, u).reduce((s, e) => s + e.dmg, 0), harm, 1e-6), `${u.type} took ${hitsOn(events, u).map((e) => e.dmg)}`);
+  }
+  assert.equal(ofType(events, 'heal').length + ofType(events, 'dodge').length, 0, 'no snack, and no dodge');
+  assert.equal(sheep.hidden, false, 'a sheep that is hit is a sheep no more');
+  assert.ok(scared.status.fear > 0, 'still frightened');
+  // The Phoenix is beaten by the next lot, and comes back. Nobody gets the credit.
+  bird.hp = 1;
+  toLand(g);
+  const next = fireballsAt(g, X, Y, 1);
+  const died = ofType(next, 'death').filter((e) => e.unit === bird.id);
+  assert.deepEqual(died.map((e) => [e.by, e.retired]), [[null, false]]);
+  const back = ofType(next, 'spawn').map((e) => g.unitById(e.unit)).find((u) => u && u.type === 'phoenix');
+  assert.ok(back && back.reborn);
+  assert.deepEqual(g.players.map((p) => p.stats.kills), [0, 0]);
+  assert.equal(g.players[1].stats.lost, 1);
+  invariants(g);
+});
+
+test('the land and the nutria: Orange Teeth and The Big Chew add nothing to it, and Hutch guards and pups it sends home come back as usual', () => {
+  const E = RULES.effects.fireballs, H = FACTIONS.nutria.buildings.special.traits.guards, L = FACTIONS.nutria.units.mama.traits.litter;
+  const g = make({ map: { ...LONG, effect: 'fireballs' }, factions: ['nutria', 'men'], kinds: ['human', 'human'] });
+  g.zones[2].owner = 0;
+  const hutch = buildNow(g, 0, 'special', g.spotNear(860, 1600, 5));
+  run(g, 0.1);
+  const guards = hutch.guards.map((post) => post.unit);
+  const mama = spawnUnit(g, 0, 'mama', hutch.x - 40, hutch.y + 70, { post: { x: hutch.x - 40, y: hutch.y + 70 } });
+  mama.maxHp = mama.hp = 1e4;
+  toLand(g);
+  const pups = g.units.filter((u) => u.type === 'pup');
+  assert.equal(pups.length, L.max);
+  zap(g, 0, hutch.x, hutch.y);   // The Big Chew
+  const hp = hutch.hp, hurt = g.buildings.filter((b) => b.kind !== 'keep').map((b) => [b, b.hp]);
+  const events = fireballsAt(g, hutch.x, hutch.y);
+  assert.ok(near(hp - hutch.hp, E.count * E.dmg * E.buildingShare, 1e-6), `the hutch took ${hp - hutch.hp}`);
+  for (const [b, was] of hurt) assert.ok(b.hp >= was - E.count * E.dmg * E.buildingShare - 1e-6, `${b.kind}`);
+  const gone = [...guards, ...pups].filter((u) => u.dead);
+  assert.ok(guards.every((u) => u.dead) && pups.some((u) => u.dead), 'guards and pups home for a snack');
+  for (const u of gone) assert.deepEqual(ofType(events, 'death').filter((e) => e.unit === u.id).map((e) => [e.by, e.retired]), [[null, false]]);
+  assert.deepEqual(g.players.map((p) => p.stats.kills), [0, 0]);
+  assert.equal(g.players[0].stats.lost, gone.length);
+  // New guards in their time, and new pups in hers.
+  run(g, Math.max(H.every, L.every * L.max) + 0.2);
+  assert.ok(hutch.guards.every((post) => post.unit && !post.unit.dead), 'the hutch has its guards back');
+  assert.equal(g.units.filter((u) => u.type === 'pup').length, L.max, 'and Mama her pups');
+  invariants(g);
+});
+
+test('the pigs run under a Griffin, and trample a frightened unit beside it, which stands stunned, then runs on', () => {
+  const E = RULES.effects.stampede;
+  const g = make({ map: { ...LONG, effect: 'stampede' }, factions: ['mythical', 'men'], kinds: ['human', 'human'] });
+  const { runs } = placesFor(g);
+  const k = runs.findIndex((r) => r.points[0].x === 700 && r.points[0].y > 1600);
+  assert.ok(k >= 0);
+  const griffin = dummy(g, 0, 'griffin', 700, 1700);
+  const gnome = dummy(g, 0, 'conscript', 700, 2300);
+  const scared = dummy(g, 1, 'conscript', 700, 1900);
+  toLand(g);
+  // Frightened by something up the road, it runs down the road, toward the pigs.
+  addStatus(scared, 'fear', 30);
+  scared.fearX = 700; scared.fearY = 1500;
+  drawsOf(g).load((2 * k + 0.5) / (2 * runs.length));
+  const events = [];
+  let stunnedAt = null, stunnedX = 0, stunnedY = 0;
+  for (let i = 0; i < 60 * 12 && (g.effect.times === 0 || g.areas.some((a) => a.kind === 'stampede')); i++) {
+    const ev = run(g, 1 / 60);
+    events.push(...ev, { type: 'tick' });
+    if (stunnedAt === null && hitsOn(ev, scared).length) { stunnedAt = g.time; stunnedX = scared.x; stunnedY = scared.y; }
+    if (stunnedAt !== null && g.time < stunnedAt + E.stun - 0.05) assert.deepEqual([scared.x, scared.y], [stunnedX, stunnedY], 'the stun holds it');
+  }
+  assert.equal(g.effect.times, 1);
+  assert.equal(hitsOn(events, griffin).length, 0, 'not the Griffin');
+  assert.deepEqual(hitsOn(events, gnome).map((e) => e.kind), ['trample'], 'the Gnome, once');
+  assert.deepEqual(hitsOn(events, scared).map((e) => e.kind), ['trample'], 'the frightened one, once');
+  assert.ok(scared.status.fear > 0 && scared.status.stun === 0);
+  const [x, y] = [scared.x, scared.y];
+  run(g, 1);
+  assert.ok(Math.hypot(scared.x - x, scared.y - y) > 20, 'and off it runs again');
+  invariants(g);
+});
+
+test('a Wolf in Sheep\'s Clothing is no secret from the geese: they land on it like anyone, and their first peck shows it', () => {
+  const g = make({ map: { ...LONG, effect: 'geese' }, factions: ['werewolves', 'men'], kinds: ['human', 'human'] });
+  const sheep = dummy(g, 0, 'sheep', 700, 2000);
+  assert.ok(sheep.hidden);
+  toLand(g);
+  const draws = drawsOf(g);
+  const came = landNow(g);
+  assert.equal(draws.count(), 1, 'one draw, for who');
+  assert.deepEqual(ofType(came, 'hazard').map((e) => [e.kind, e.phase, e.x, e.y]), [['geese', 'start', sheep.x, sheep.y]], 'the only one out');
+  const events = run(g, 1);
+  assert.ok(hitsOn(events, sheep).every((e) => e.kind === 'peck') && hitsOn(events, sheep).length > 0);
+  assert.equal(sheep.hidden, false);
+});
+
+test('fog: every shooter of all nine factions, unit or tower, sees only so far in it, frightened or not, and all the way again once it lifts', () => {
+  const F = RULES.effects.fog;
+  for (const faction of FACTION_ORDER) {
+    const g = make({ map: { ...LONG, effect: 'fog' }, factions: [faction, faction === 'men' ? 'orcs' : 'men'], kinds: ['human', 'human'] });
+    const keys = FACTIONS[faction].unitOrder.filter((key) => FACTIONS[faction].units[key].range > 0);
+    assert.ok(keys.length >= 2, faction);
+    const shooters = keys.map((key, i) => dummy(g, 0, key, 300 + (i % 6) * 40, 2300 + Math.floor(i / 6) * 40));
+    const clear = shooters.map((u) => u.range);
+    assert.ok(clear.every((r) => r > 0));
+    // The tower, with a foe four fifths of the way to the edge of its reach.
+    g.zones[2].owner = 0;
+    const tower = buildNow(g, 0, 'tower', g.spotNear(860, 1600, 5));
+    const reach = tower.def.shoots.range * (g.players[0].mods.rangeBy.tower ?? 1);
+    const foe = dummy(g, 1, 'conscript', tower.x, tower.y - 12 - reach * 0.8);
+    const shot = (s) => hitsOn(run(g, s), foe).length > 0;
+    assert.ok(shot(2), `${faction}: the tower shoots before the fog`);
+    toLand(g);
+    // One runs from a Howl all through the fog.
+    addStatus(shooters[0], 'fear', F.duration + 10);
+    landNow(g);
+    assert.ok(g.fog > 0);
+    shooters.forEach((u, i) => {
+      assert.ok(near(u.range, clear[i] * F.range, 1e-9) && near(u.notice, u.range + RULES.noticeRanged, 1e-9), `${faction} ${u.type} in the fog: ${u.range}`);
+    });
+    run(g, 1);   // what was on its way lands
+    assert.ok(!shot(3), `${faction}: the tower cannot see that far in the fog`);
+    run(g, g.fog + 0.1);
+    assert.equal(g.fog, 0);
+    assert.deepEqual(shooters.map((u) => u.range), clear, `${faction}: all as it was`);
+    assert.ok(shooters[0].status.fear > 0, 'still running');
+    assert.ok(shot(2), `${faction}: the tower shoots again`);
+    invariants(g);
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
 // Soaks: random play on the real maps, every faction, everything unlocked
 // ------------------------------------------------------------------------------------------------
 
@@ -2667,7 +3299,14 @@ function randomCommand(g, p, r) {
     const routes = g.routesFor(p.id);
     return routes.length ? { type: 'march', party: r.int(3), route: r.pick(routes).id } : null;
   }
-  if (roll < 0.8) return { type: 'order', party: r.chance(0.3) ? null : r.int(3), x: r() * g.map.width, y: r() * g.map.height };
+  if (roll < 0.8) {
+    // On a map with dungeons, often an order into one, somewhere within reach of its door.
+    if (g.dungeons.length && r.chance(0.5)) {
+      const d = r.pick(g.dungeons), a = r() * Math.PI * 2, far = r() * RULES.dungeon.radius;
+      return { type: 'order', party: r.chance(0.2) ? null : r.int(3), x: d.x + Math.cos(a) * far, y: d.y + Math.sin(a) * far };
+    }
+    return { type: 'order', party: r.chance(0.3) ? null : r.int(3), x: r() * g.map.width, y: r() * g.map.height };
+  }
   if (roll < 0.86) {
     const mine = g.buildings.filter((b) => b.owner === p.id && b.kind === 'barracks');
     if (!mine.length) return null;
@@ -2729,11 +3368,14 @@ function invariants(g) {
       for (const key of party.reserve) pop += units[key].pop;
     }
     for (const u of g.units) if (u.owner === p.id && u.party !== null) pop += u.def.pop;
+    pop += insidePop(g, p); // units in a dungeon take room too
     assert.equal(p.pop, pop, `player ${p.id} pop ${p.pop}, but it counts ${pop} ${at}`);
     assert.ok(p.pop <= p.popCap, `player ${p.id} pop ${p.pop} over ${p.popCap} ${at}`);
   }
   for (const z of g.zones) assert.ok(z.capture.progress >= 0 && z.capture.progress <= 1);
   assert.equal(g.lastError, null, `a command threw: ${g.lastError && g.lastError.stack}`);
+  dungeonsHold(g, at);
+  effectsHold(g, at);
   // The walls are in order, and nobody stepped into an enemy one from outside.
   for (const w of g.walls) {
     assert.ok(!w.dead && g.zones[w.zone].wall === w.id && g.zones[w.zone].owner === w.owner, `wall ${w.id} ${at}`);
@@ -2753,7 +3395,12 @@ function invariants(g) {
 // command that comes back 'bad' fails the test.
 // Everyone gets a top-up now and then, so the dear things get bought too and the map gets crowded.
 function soak(g, r, seconds, dt, { rate = 1.5, topUp = 600, every = 30 } = {}) {
-  const seen = { actions: new Set(), supers: new Set(), units: new Set(), kinds: new Set(), booms: new Set(), areas: new Set(), reborn: new Set(), most: 0, breaches: 0, scared: 0, guards: 0 };
+  const seen = {
+    actions: new Set(), supers: new Set(), units: new Set(), kinds: new Set(), booms: new Set(), areas: new Set(), reborn: new Set(),
+    most: 0, breaches: 0, scared: 0, guards: 0,
+    dungeons: { enter: 0, snack: 0, rise: 0, loot: 0, fail: 0, open: 0 }, loot: new Set(), hazards: new Set(), hurt: 0,
+  };
+  const keeps = new Set(g.slotKeeps.map((k) => k.id));
   let steps = 0, paid = 0;
   while (g.time < seconds && g.phase !== 'over' && steps < seconds / dt * 3) {
     if (g.time - paid >= every) {
@@ -2774,6 +3421,15 @@ function soak(g, r, seconds, dt, { rate = 1.5, topUp = 600, every = 30 } = {}) {
       if (e.type === 'boom') seen.booms.add(e.kind);
       if (e.type === 'built') seen.kinds.add(`${g.players[e.owner].faction}:${e.kind}`);
       if (e.type === 'breach') seen.breaches++;
+      if (e.type === 'dungeon') seen.dungeons[e.phase]++;
+      if (e.type === 'dungeon' && e.phase === 'loot') seen.loot.add(e.loot);
+      if (e.type === 'hazard') seen.hazards.add(`${e.kind}:${e.phase}`);
+      // The land never harms a keep, or anything inside a home's wall ring.
+      if (e.type === 'hit' && HAZARD_HITS.includes(e.kind)) {
+        seen.hurt++;
+        assert.ok(!keeps.has(e.target), `a ${e.kind} hit a keep on ${g.map.id}`);
+        assert.ok(intoHomes(g.map, e.x, e.y, -RULES.wall.gateRadius) <= 0, `a ${e.kind} hit something in a home on ${g.map.id}`);
+      }
     }
     for (const u of g.units) {
       seen.units.add(`${u.faction}:${u.type}`);
@@ -2795,7 +3451,9 @@ test('soak: twelve minutes of random play on every real map, with every faction,
   try { maps = await import('../src/sim/maps.js'); } catch { t.skip('src/sim/maps.js is not there yet'); return; }
   const dt = 1 / 30;
   const covered = new Map(); // map id -> factions seen there
-  const actions = new Set(), supers = new Set(), units = new Set(), booms = new Set(), built = new Set(), areas = new Set();
+  const actions = new Set(), supers = new Set(), units = new Set(), booms = new Set(), built = new Set(), areas = new Set(), loot = new Set();
+  const delves = { enter: 0, snack: 0, loot: 0, fail: 0, open: 0 }, delvedOn = new Set(), hazards = new Set();
+  let hurt = 0;
   let game = 0, most = 0, breaches = 0, reborn = 0, scared = 0, hutchGuards = 0;
   for (const id of maps.MAP_ORDER) {
     const map = maps.MAPS[id];
@@ -2826,13 +3484,18 @@ test('soak: twelve minutes of random play on every real map, with every faction,
       reborn += seen.reborn.size;
       scared += seen.scared;
       hutchGuards += seen.guards;
+      for (const k of Object.keys(delves)) delves[k] += seen.dungeons[k];
+      for (const k of seen.loot) loot.add(k);
+      if (seen.dungeons.enter) delvedOn.add(id);
+      for (const k of seen.hazards) hazards.add(`${id} ${k}`);
+      hurt += seen.hurt;
     }
     assert.equal(covered.get(id).size, FACTION_ORDER.length, `every faction played on ${id}`);
   }
   // The soak really did use the special stuff.
   assert.deepEqual([...actions].sort(), FACTION_ORDER.map((f) => FACTIONS[f].action.id).sort(), 'every action went off');
   assert.deepEqual([...supers].sort(), FACTION_ORDER.map((f) => FACTIONS[f].super.id).sort(), 'every super went off');
-  for (const kind of ['keg', 'meteor', 'quake', 'burst', 'cannon', 'rock', 'hex', 'puff']) assert.ok(booms.has(kind), `a ${kind} went off`);
+  for (const kind of ['keg', 'meteor', 'quake', 'burst', 'cannon', 'rock', 'hex', 'puff', 'fireball', 'snowball']) assert.ok(booms.has(kind), `a ${kind} went off`);
   for (const kind of ['swarm', 'rainbow', 'dragon']) assert.ok(areas.has(kind), `a ${kind} was on the map`);
   for (const f of FACTION_ORDER) {
     for (const key of FACTIONS[f].unitOrder) assert.ok(units.has(`${f}:${key}`), `${f} ${key} took the field`);
@@ -2850,7 +3513,36 @@ test('soak: twelve minutes of random play on every real map, with every faction,
   assert.ok(reborn > 0, 'a Phoenix came back');
   assert.ok(scared > 0, 'someone ran from a Howl');
   assert.ok(breaches > 0, 'a wall came down');
-  console.log(`# soaked ${game} games of 12 minutes; at most ${most} units on one map; ${breaches} walls came down`);
+  // Parties went into dungeons on every map, won some, and came home from some for snacks.
+  assert.deepEqual([...delvedOn].sort(), [...maps.MAP_ORDER].sort(), 'someone went into a dungeon on every map');
+  assert.ok(delves.loot > 0 && delves.snack > 0 && delves.fail > 0 && delves.open > 0, JSON.stringify(delves));
+  // Every map's terrain effect came and went, and did some harm.
+  const OPENS = { fireballs: ['warn', 'strike'], geese: ['start', 'end'], sandstorm: ['start', 'end'], snowballs: ['warn', 'strike'], fog: ['start', 'end'], stampede: ['warn', 'start', 'end'] };
+  for (const id of maps.MAP_ORDER) {
+    const kind = maps.MAPS[id].effect;
+    for (const phase of OPENS[kind]) assert.ok(hazards.has(`${id} ${kind}:${phase}`), `${id}: ${kind} ${phase}`);
+  }
+  assert.ok(hurt > 0, 'the land did some harm');
+  console.log(`# soaked ${game} games of 12 minutes; at most ${most} units on one map; ${breaches} walls came down; ` +
+    `dungeons: ${JSON.stringify(delves)}, loot ${[...loot].join(', ')}; ${hurt} hits from the land`);
+});
+
+test('soak: the effects on maps not made for them, fog on the desert and pigs on the meadow, keep every promise too', async (t) => {
+  let maps;
+  try { maps = await import('../src/sim/maps.js'); } catch { t.skip('src/sim/maps.js is not there yet'); return; }
+  const want = { fog: ['fog:start', 'fog:end'], stampede: ['stampede:warn', 'stampede:start', 'stampede:end'] };
+  for (const [id, kind, seed] of [['desert', 'fog', 7], ['meadow', 'stampede', 8]]) {
+    const map = { ...maps.MAPS[id], effect: kind };
+    const g = createGame({
+      map, seed, players: map.slots.map((s, i) => ({ faction: FACTION_ORDER[(seed + i) % FACTION_ORDER.length], kind: i % 2 ? 'bot' : 'human' })),
+      options: { rounds: 3, roundTime: 120, pickTime: 5 },
+    });
+    for (const p of g.players) g.unlock(p.id, 'all');
+    const seen = soak(g, makeRng(seed), 6 * 60 + 1, 1 / 30);
+    assert.equal(g.phase, 'over', `${id} with ${kind} came to an end`);
+    for (const k of want[kind]) assert.ok(seen.hazards.has(k), `${id}: ${k}`);
+    if (kind === 'stampede') assert.ok(seen.hurt > 0, 'the pigs trampled somebody');
+  }
 });
 
 test('with every special in play, the same seed and the same commands give the same game', async (t) => {

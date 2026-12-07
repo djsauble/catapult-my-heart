@@ -2,7 +2,7 @@
 // the game itself. It presses real keys, clicks a real mouse, and pushes fake gamepads.
 //
 //   npm run smoke
-//   node tools/smoke.mjs [--out shots] [--only title,seats,keys,pad,four,three,cards,super,couch,newest,demos] [--speed 20] [--at-once 3]
+//   node tools/smoke.mjs [--out shots] [--only title,seats,keys,pad,four,three,cards,super,couch,newest,dungeon,land,castle,piggy,demos] [--speed 20] [--at-once 3]
 //
 // Each check prints one line, ok or FAIL. A screenshot of each step goes in --out (shots/ by
 // default, which git ignores). The exit code is 1 if any check failed or any page had an error.
@@ -13,8 +13,10 @@
 // not hidden or covered. The title walk runs with sound on, and the band must be playing.
 //
 // What it walks:
-//   title    the title page, with a game going on behind it; the keyboard goes from the maps to
-//            the seats, sits down, readies up, waits out the count of three, and plays. Sound on.
+//   title    the title page, with a game going on behind it, and a card for every map, none cut
+//            off; the right arrow goes round every map and back to the first, and the keyboard goes
+//            from the maps to the seats, sits down, readies up, waits out the count of three, and
+//            plays. Sound on.
 //   seats    the seats on Mount Kaboom at 720p, three people on one team, every faction trio (729):
 //            every word of every seat shows, and no seat runs under the footer
 //   keys     ?play=meadow&humans=1&rich=1: the keyboard builds a mine and the second special
@@ -39,13 +41,24 @@
 //            marched, Space sets off the action and R the super (its card given by hand), and each
 //            does what it says: wild nutria, a Howl, a rainbow, The Big Chew, a Full Moon over the
 //            window, and Mom flying over some enemies
-//   demos    ?demo=<map>&speed=20 on all four maps, to the ending, and then play again; and one
+//   dungeon  ?play=meadow&humans=2: the keyboard clicks a door and a gamepad steers onto the other
+//            and presses RT, each with eight in party B. Both parties walk there and go in, off the
+//            map, fight the monster, and come out by the door with loot, and a toast says what
+//   land     once for each map in MAP_ORDER, from a few seconds before its terrain effect is due:
+//            it comes on time, a toast says what to do, and it is on screen a moment later
+//   castle   ?play=castle: the castle starts walled, with a gate on each road in, the besiegers
+//            own the flank fields, the band plays its own song, and it plays a minute and a half
+//   piggy    ?play=piggy&humans=3: three windows, each at its own keep, the whole map in the spare
+//            quarter, every card fits, and the band plays its own song
+//   demos   ?demo=<map>&speed=20 on every map in MAP_ORDER, to the ending, and then play again; and one
 //            more on Three Cold Corners with the three newest factions in it
 import { mkdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openPage } from './browser.mjs';
-import { FACTIONS, FACTION_ORDER } from '../src/sim/config.js';
+import { FACTIONS, FACTION_ORDER, RULES } from '../src/sim/config.js';
+import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
+import { HAZARDS } from '../src/words.js';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -309,14 +322,32 @@ await section('title', async (open) => {
   check(t1 > t0 && t0 > 60, `a bots-only game is running behind it (${t0.toFixed(1)} s, then ${t1.toFixed(1)} s)`);
   check(await g.ev('return app.game.players.every((p) => p.kind === "bot") && app.views.length === 1 && app.views[0].player === null'), 'its window is a spectator\'s');
   await g.shot('01-title');
+  const cards = await g.ev('return [...document.querySelectorAll(".lobby .map-card")].map((c) => c.querySelector(".map-name").textContent)');
+  check(cards.length === MAP_ORDER.length && cards.every((n, i) => n === MAPS[MAP_ORDER[i]].name), `a card for each of the ${MAP_ORDER.length} maps (${cards.join(', ')})`);
   await g.key('ArrowRight');
-  check(await g.ev('return app.lobby.mapInFocus') === 'desert', 'the right arrow looks at the next map');
+  check(await g.ev('return app.lobby.mapInFocus') === MAP_ORDER[1], 'the right arrow looks at the next map');
   await checkBand(g, 'title', 'a key press wakes the band');
   check(await g.ev('return app.soundWaiting === false'), 'and the band is no longer waiting for a key');
-  check(await g.until('return app.game.map.id === "desert"'), 'and the game behind the page moves to it');
+  check(await g.until(`return app.game.map.id === ${JSON.stringify(MAP_ORDER[1])}`), 'and the game behind the page moves to it');
   await g.page.wait(300);
   await checkLooks(g, 'the game behind the title page', { hud: false });
-  await g.key('ArrowLeft');
+  // On to the last map, and round again to the first. Every card is whole on the page.
+  const focus = [];
+  for (let i = 2; i <= MAP_ORDER.length; i++) {
+    await g.key('ArrowRight');
+    focus.push(await g.ev('return app.lobby.mapInFocus'));
+    if (i === MAP_ORDER.length - 1) {
+      check(await g.until(`return app.game.map.id === ${JSON.stringify(MAP_ORDER[i])}`), `the game behind the page moves to ${MAPS[MAP_ORDER[i]].name}`);
+      await g.page.wait(300);
+      await g.shot('01-title-last-map');
+    }
+  }
+  check(focus.join(',') === [...MAP_ORDER.slice(2), MAP_ORDER[0]].join(','), `the right arrow reaches every map, and comes round to the first (${focus.join(', ')})`);
+  const clipped = await g.ev(`const box = document.querySelector('.lobby').getBoundingClientRect();
+    return [...document.querySelectorAll('.lobby .map-card')].filter((c) => { const r = c.getBoundingClientRect();
+      return r.left < box.left - 0.5 || r.right > box.right + 0.5 || r.bottom > innerHeight + 0.5 || [...c.children].some((k) => k.scrollWidth > k.clientWidth + 1); })
+      .map((c) => c.querySelector('.map-name').textContent)`);
+  check(clipped.length === 0, `no map card is cut off at 1600 x 900${clipped.length ? ` (${clipped.join(', ')})` : ''}`);
   await g.key('Enter');
   check(await g.ev('return app.lobby.step') === 'who', 'Enter chooses the map and goes to the seats');
   await g.key('Space');
@@ -832,12 +863,170 @@ for (const [k, faction] of ['nutria', 'werewolves', 'mythical'].entries()) {
   }, `newest: ${faction}`);
 }
 
+// ---- the world: dungeons, the land, and the two newest maps ---------------------------------------
+
+// Plays ahead in steps until js is true, taking the first cards if a round ends on the way. Gives up
+// after most seconds of game time.
+async function playUntil(g, js, most = 90, step = 0.5) {
+  for (let t = 0; t < most; t += step) {
+    if (await g.ev(js)) return true;
+    await g.ev(`if (app.game.phase === "intermission") app.game.skipTo("fight"); app.advance(${step});`);
+  }
+  return g.ev(js);
+}
+
+// A dungeon as the rules have it, and how many of a party are on the map, in there, and in all.
+const doorOf = (g, i) => g.ev(`const d = app.game.dungeons[${i}]; return { name: d.name, x: d.x, y: d.y, state: d.state, owner: d.owner, inside: d.inside.length, hp: d.hp, maxHp: d.maxHp, cleared: d.cleared };`);
+const partyOf = (g, pid, q) => g.ev(`const p = app.game.players[${pid}], q = p.parties[${q}];
+  return { state: q.state, count: q.count, order: q.order, out: app.game.units.filter((u) => u.owner === ${pid} && u.party === ${q} && !u.dead).length };`);
+
+await section('dungeon', async (open) => {
+  // The keyboard (Men) and a gamepad (Orcs) each send party B into the door on their side.
+  const g = await open('/index.html?play=meadow&humans=2&rich=1&mute=1&factions=men,orcs,elves,dwarves&seed=3', { pads: 1 });
+  await g.until('return window.app && app.frames > 10');
+  check(await g.ev('return app.game.dungeons.length') === MAPS.meadow.dungeons.length, `${MAPS.meadow.name} has its ${MAPS.meadow.dungeons.length} dungeons`);
+  check(await stepTo(g, 0, 'conscript', () => g.key('KeyE')), 'E steps to the Militia');
+  for (let i = 0; i < 8; i++) await g.key('Digit1');
+  await g.key('Backspace');
+  check(await stepTo(g, 1, 'conscript', () => g.pad(0, 'rb')), 'RB steps to the Grunt');
+  for (let i = 0; i < 8; i++) await g.pad(0, 'b');
+  await g.pad(0, 'lt');
+  const counts = await g.ev('return [0, 1].map((p) => app.game.players[p].parties[0].reserve.length)');
+  check(counts[0] === 8 && counts[1] === 8, `eight in each party B (${counts.join(' and ')})`);
+  // The keyboard: the mouse on the door, with nothing in hand, and a click.
+  const door0 = await doorOf(g, 0), door1 = await doorOf(g, 1);
+  await g.ev(`app.controllers[0].jumpTo(${door0.x}, ${door0.y + 100});`);
+  await g.frames(3);
+  let p = await g.screenOf(0, door0.x, door0.y);
+  await g.move(p.x, p.y);
+  check(await g.ev('const m = app.views[0].rtWill; return app.views[0].hoverDungeon === 0 && !!m && m.kind === "dungeon" && m.state === "open"'), `the mouse on ${door0.name}: RT would send the party in`);
+  await g.page.wait(300);
+  await g.shot('90-dungeon-aim-keys');
+  await g.click(p.x, p.y);
+  check((await partyOf(g, 0, 0)).order?.dungeon === 0, 'a click sends party B into it');
+  // The gamepad: the right stick steers onto the other door, and RT.
+  await g.ev(`app.controllers[1].jumpTo(${door1.x}, ${door1.y + 100});`);
+  await g.frames(3);
+  check(await g.steer(0, 1, door1.x, door1.y, 'return app.views[1].hoverDungeon === 1 && !app.views[1].hoverHud'), `the right stick steers onto ${door1.name}`);
+  await g.page.wait(300);
+  await g.shot('90-dungeon-aim-pad');
+  await g.pad(0, 'rt');
+  check((await partyOf(g, 1, 0)).order?.dungeon === 1, 'RT sends party B into it');
+  // They walk there, and go in: off the map, and the door is busy.
+  const inside = (pid, i) => `const d = app.game.dungeons[${i}]; return d.state === 'busy' && d.owner === ${pid} && d.inside.length > 0
+    && !app.game.units.some((u) => u.owner === ${pid} && u.party === 0 && !u.dead)`;
+  check(await playUntil(g, `return (() => { ${inside(0, 0)} })() && (() => { ${inside(1, 1)} })()`, 60), 'both parties walk to their doors and go in');
+  for (const [pid, i] of [[0, 0], [1, 1]]) {
+    const q = await partyOf(g, pid, 0), d = await doorOf(g, i);
+    check(q.state === 'delving' && q.out === 0 && d.inside === q.count, `player ${pid + 1}'s party is off the map, all ${d.inside} in ${d.name}, and delving`);
+  }
+  const hp0 = (await doorOf(g, 0)).hp;
+  await g.ev('app.advance(2)');
+  const hp1 = (await doorOf(g, 0)).hp;
+  check(hp1 < hp0, `they fight the monster (${Math.round(hp0)}, then ${Math.round(hp1)})`);
+  await g.ev(`app.controllers[0].jumpTo(${door0.x}, ${door0.y + 60});`);
+  await g.page.wait(400);
+  await g.shot('91-dungeon-busy');
+  // They win, and come out with loot, and a toast says what.
+  check(await playUntil(g, 'return app.game.dungeons.every((d) => d.cleared > 0 && d.state === "shut")', 60), 'both monsters are beaten, and both doors shut to restock');
+  for (const [pid, i] of [[0, 0], [1, 1]]) {
+    const q = await partyOf(g, pid, 0), d = await doorOf(g, i);
+    check(q.out > 0 && q.state !== 'delving' && await g.ev(`return app.game.players[${pid}].stats.dungeons`) === 1, `player ${pid + 1}'s party steps back out (${q.out} of them), and the win is counted`);
+    const said = await g.ev(`return app.views[${pid}].toasts.map((t) => t.text).filter((t) => / found /.test(t)).join(' ')`);
+    check(!!said, `and a toast in window ${pid + 1} says what they found (${said || 'nothing'})`);
+    check(Math.hypot(...await g.ev(`const us = app.game.units.filter((u) => u.owner === ${pid} && u.party === 0 && !u.dead); return [us.reduce((s, u) => s + u.x, 0) / us.length - ${d.x}, us.reduce((s, u) => s + u.y, 0) / us.length - ${d.y}];`)) < 250, 'by the door');
+  }
+  await g.page.wait(500);
+  await g.shot('92-dungeon-loot');
+  await checkLooks(g, 'after the dungeons');
+  return g;
+});
+
+// Each map's own trick: when it comes, what it puts down, and how far into it to look.
+const LAND = {
+  fireballs: { area: 'fireball', look: RULES.effects.fireballs.warn - 0.6 },
+  geese: { area: 'geese', look: 2, critters: true },
+  sandstorm: { area: 'sandstorm', look: 3 },
+  snowballs: { area: 'snowball', look: RULES.effects.snowballs.flight - 0.6 },
+  fog: { area: null, look: 3 },
+  stampede: { area: 'stampede', look: RULES.effects.stampede.warn + 0.8, critters: true },
+};
+
+for (const map of MAP_ORDER) {
+  const M = MAPS[map], kind = M.effect, E = RULES.effects[kind], L = LAND[kind];
+  await section('land', async (open) => {
+    const g = await open(`/index.html?play=${map}&humans=1&mute=1&seed=7&t=${E.first - 4}`);
+    await g.until('return window.app && app.frames > 10');
+    const come = L.area ? `return app.game.areas.some((a) => a.kind === ${JSON.stringify(L.area)})` : 'return app.game.fog > 0';
+    check(await g.ev('return app.game.effect && app.game.effect.kind') === kind && !(await g.ev(come)), `${M.name} has ${kind}, and none before ${E.first} s`);
+    const came = await playUntil(g, come, 8, 0.25);
+    const at = await g.ev('return app.game.time');
+    check(came && at >= E.first, `they come at ${at.toFixed(1)} s`);
+    check(await g.until(`return app.views[0].toasts.some((t) => t.text === ${JSON.stringify(HAZARDS[kind].first)})`, 1500), `and a toast says what to do ("${HAZARDS[kind].first}")`);
+    // A little way into it, and the window on it: on the pigs' heads, as they run.
+    await g.ev(`app.advance(${L.look})`);
+    if (L.area) {
+      const a = await g.ev(`const a = app.game.areas.find((a) => a.kind === ${JSON.stringify(L.area)}); return a ? { x: a.x, y: a.y } : null;`);
+      if (a) await g.ev(`app.controllers[0].jumpTo(${a.x}, ${a.y});`);
+    }
+    await g.page.wait(kind === 'fog' ? 1300 : 250);
+    const st = await g.ev('const s = app.renderer.stats; return { critters: s.critters, fog: s.fog, still: app.game.areas.filter((a) => a.owner === null).map((a) => a.kind).join(",") }');
+    if (L.critters) check(st.critters > 0, `and the screen draws them (${st.critters})`);
+    if (kind === 'fog') check(st.fog > 0.9 && await g.ev('return app.game.fog > 0'), `and the fog is thick on screen (${st.fog.toFixed(2)})`);
+    else check(L.area && st.still.includes(L.area), `still going ${L.look} s on (${st.still || 'nothing'})`);
+    await g.shot(`93-land-${map}`);
+    await checkLooks(g, `${kind} on ${M.name}`);
+    return g;
+  }, `land: ${map}`);
+}
+
+await section('castle', async (open) => {
+  // Sound on: the castle has its own song.
+  const g = await open('/index.html?play=castle&humans=1&seed=5&difficulty=normal');
+  await g.until('return window.app && app.frames > 10');
+  const home = await homeZone(g, 0);
+  const wall = await wallOf(g, home.zone);
+  check(!!wall && wall.owner === 0 && wall.built >= 1 && wall.ok && wall.gates === home.gates && wall.all === 1,
+    `${MAPS.castle.name}: the castle starts walled, with a gate on each road in (${wall ? `${wall.gates} gates of ${home.gates}` : 'no wall'})`);
+  const fields = await g.ev('return app.game.zones.filter((z) => z.home === null || z.home === undefined).map((z) => z.owner)');
+  check(fields.length > 0 && fields.every((o) => o === 1), `the besiegers start with the flank fields (${fields.join(', ')})`);
+  await g.page.wait(400);
+  await g.shot('94-castle-walled');
+  await checkLooks(g, 'the castle');
+  await g.key('KeyH');   // the browser lets the band in after a key press
+  await checkBand(g, 'castle', 'on the castle');
+  await g.ev('app.advance(90)');
+  check(await g.ev('return app.state === "play" && app.game.time >= 90 && app.game.phase === "fight"'), 'it plays a minute and a half');
+  await g.ev(`app.controllers[0].jumpTo(${home.x}, ${home.y - 500});`);
+  await g.page.wait(500);
+  await g.shot('94-castle-play');
+  await checkLooks(g, 'the castle, later');
+  return g;
+});
+
+await section('piggy', async (open) => {
+  // Sound on: the piggy has its own song too.
+  const g = await open('/index.html?play=piggy&humans=3&seed=4&t=30', { pads: 2 });
+  await g.until('return window.app && app.frames > 10');
+  check(await g.ev('return app.views.length === 3 && app.views.every((v, i) => v.player === i)'), `${MAPS.piggy.name}: three windows for three people`);
+  check(await g.ev('return app.views.every((v) => { const k = app.game.buildingById(app.game.players[v.player].keep); return Math.hypot(v.cam.x - k.x, v.cam.y - k.y) < 500; })'), 'each window starts at its own keep');
+  const ov = await g.ev('return app.match.overview');
+  check(!!ov && ov.w > 300 && ov.h > 200, `the spare quarter shows the whole map (${ov ? `${ov.x},${ov.y} ${ov.w}x${ov.h}` : 'none'})`);
+  await checkCards(g, 'three windows at 1600 x 900');
+  await g.page.wait(300);
+  await g.shot('95-piggy-three');
+  await checkLooks(g, 'three windows on the piggy');
+  await g.key('KeyH');   // the browser lets the band in after a key press
+  await checkBand(g, 'piggy', 'on the piggy');
+  return g;
+});
+
 // ---- bots on their own, to the end, on every map ---------------------------------------------------
 
 if (!ONLY.length || ONLY.includes('demos')) {
   console.log(`\n-- demos (${AT_ONCE} at once; this takes a minute or two)`);
   // Every map, and then the three newest factions each for themselves on Three Cold Corners.
-  const maps = [...['meadow', 'desert', 'snow', 'volcano'].map((map) => ({ map, name: map, factions: [] })),
+  const maps = [...MAP_ORDER.map((map) => ({ map, name: map, factions: [] })),
     { map: 'snow', name: 'snow-newest', factions: ['nutria', 'werewolves', 'mythical'] }];
   // A few at a time: each worker takes the next map until none are left.
   const results = [];

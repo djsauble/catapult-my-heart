@@ -1,23 +1,40 @@
 // The little map in the corner: the whole map at a glance, with zones tinted by owner (a walled zone
-// gets a second ring, where its wall stands), buildings as squares (a wall's gates as small ones),
-// units as dots, Mom on the wing (a line of fire the way she came, and a dot where she is), trouble
-// blinking, and a frame for every window looking at it. For the view's own player it also shows the
-// road being picked, the roads its parties are marching, and its war parties as bigger dots in the
-// party colors. A Wolf in Sheep's Clothing nobody has noticed yet (u.hidden) is a dot only on its
-// own side's map: to everyone else, and on the big map, it is just a sheep.
+// gets a second ring, where its wall stands), dungeon doors (gold while open, pulsing in the color
+// of whoever is in there while busy, grey while shut), buildings as squares (a wall's gates as small
+// ones), units as dots, Mom on the wing (a line of fire the way she came, and a dot where she is),
+// trouble blinking, and a frame for every window looking at it. In fog (game.fog) a light veil lies
+// over the ground, under the dots. For the view's own player it also shows the road being picked,
+// the roads its parties are marching, and its war parties as bigger dots in the party colors. A Wolf
+// in Sheep's Clothing nobody has noticed yet (u.hidden) is a dot only on its own side's map: to
+// everyone else, and on the big map, it is just a sheep.
 //
-//   import { createMinimap } from './gfx/minimap.js';
+//   import { createMinimap, fogLevel, FOG } from './gfx/minimap.js';
 //   const minimap = createMinimap(terrain);                  // terrain: the renderer's
 //   minimap.draw(ctx, rect, game, view, { views, time, big })   // rect in CSS px. view may be null or a spectator.
 //   minimap.toWorld(rect, sx, sy)                             // the world point under (sx, sy), or null
 //   minimap.toMini(rect, x, y)                                // and the other way round
+//   fogLevel(game)                                            // how thick the fog is, 0 to 1 (the renderer's too)
 //
 // big: true draws keeps as little pictures and units a bit larger. The renderer's overview uses it.
-// The ground comes from terrain.thumbnail(), made at the screen's real pixel size and remade only
-// when the rect changes size. Nothing here touches the page until draw() is called.
+// The ground comes from terrain.thumbnail() with no walls (the walls standing now are drawn here),
+// made at the screen's real pixel size and remade only when the rect changes size. Nothing here
+// touches the page until draw() is called.
 
 import { drawIcon } from './sprites.js';
 import { PLAYER_COLORS, PARTIES, RULES } from '../sim/config.js';
+
+// Fog's color, and how long it takes to roll in and to lift.
+export const FOG = '#eef0ee';
+const FOG_FADE = 1;
+
+// How thick the fog is: 0 with none, 1 once it has rolled in, and back to 0 as it lifts. It comes
+// and goes over FOG_FADE seconds at each end of RULES.effects.fog.duration.
+export function fogLevel(game) {
+  const left = game && typeof game.fog === 'number' && game.fog > 0 ? game.fog : 0;
+  if (!left) return 0;
+  const D = RULES.effects && RULES.effects.fog ? RULES.effects.fog.duration : left;
+  return Math.max(0, Math.min(1, left / FOG_FADE, (D - left) / FOG_FADE));
+}
 
 const OUTLINE = '#2b2420';
 const OFF_WHITE = '#faf9f6';
@@ -53,7 +70,7 @@ export function createMinimap(terrain) {
     made = made.filter((t) => now - t < 1 && t <= now);
     if (made.length >= 4 && thumbs.size) return [...thumbs.values()].pop();
     let c = null;
-    try { c = terrain.thumbnail(pw, ph); } catch { c = null; }
+    try { c = terrain.thumbnail(pw, ph, { walls: false }); } catch { c = null; }
     if (!c) return thumbs.size ? [...thumbs.values()].pop() : null;
     made.push(now);
     thumbs.set(key, c);
@@ -115,6 +132,38 @@ export function createMinimap(terrain) {
         }
       }
       ctx.globalAlpha = 1;
+
+      // Fog: a light veil over the ground. The dots go on top.
+      const fog = fogLevel(game);
+      if (fog > 0) {
+        ctx.globalAlpha = 0.32 * fog;
+        ctx.fillStyle = FOG;
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+        ctx.globalAlpha = 1;
+      }
+
+      // Dungeon doors, as little arches: gold while open, pulsing in the owner's color while busy,
+      // grey while shut.
+      for (const d of game.dungeons || []) {
+        if (!d || !finite(d.x) || !finite(d.y)) continue;
+        const x = X(d.x), y = Y(d.y), w = big ? 6.5 : 4.4, h = w * 1.5;
+        let fill = '#f2c230';
+        if (d.state === 'busy') {
+          const c = colorAt(colorIndexOf(game, d.owner));
+          const ph = (time * 1.6 + d.index * 0.37) % 1;
+          ctx.globalAlpha = 1 - ph;
+          ctx.lineWidth = 2; ctx.strokeStyle = c.main;
+          ctx.beginPath(); ctx.arc(x, y - h * 0.4, w + ph * (big ? 14 : 9), 0, TAU); ctx.stroke();
+          ctx.globalAlpha = 1;
+          fill = c.main;
+        } else if (d.state === 'shut') fill = '#9a948c';
+        ctx.beginPath();
+        ctx.moveTo(x - w, y + h * 0.35); ctx.lineTo(x - w, y - h * 0.4); ctx.arc(x, y - h * 0.4, w, Math.PI, 0); ctx.lineTo(x + w, y + h * 0.35); ctx.closePath();
+        ctx.fillStyle = fill; ctx.fill();
+        ctx.lineWidth = big ? 2 : 1.5; ctx.strokeStyle = OUTLINE; ctx.stroke();
+        ctx.fillStyle = OUTLINE;
+        ctx.fillRect(x - w * 0.35, y - h * 0.3, w * 0.7, h * 0.65);
+      }
 
       // The road being picked, when this view's route picker is open: the minimap is the only
       // place a whole road can be seen at once.

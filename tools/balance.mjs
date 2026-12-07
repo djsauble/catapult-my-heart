@@ -21,13 +21,17 @@
 //   couch     Scripted people side by side on the team maps, against bots: a parent and a child, two
 //             children, a parent and two children, and one person or two with a bot friend. The game
 //             is made for this. --strategies narrows the lineups (parent+kid, kid+kid, ...).
-//   pacing    Bots on every map: how long games last, how they end, when the first keep is hit,
-//             when the first building falls, money, the pop cap, and how often actions and supers
-//             are used.
+//   pacing    Bots on every map (the castle and the piggy too): how long games last, how they end,
+//             when the first keep is hit, when the first building falls, money, the pop cap, how
+//             often actions and supers are used, and on each map how often parties go into its
+//             dungeons and what they bring out, and how many units the land (its terrain effect)
+//             sends home.
 //   usage     Over the factions probe's games: what is bought, built (walls and the second special
 //             building too), and picked, per faction; walls put up, lost, and broken, and supers
-//             set off; and how the winners' cards differ from the losers'. Flags anything never
-//             used, and a super whose card was taken but never set off.
+//             set off; trips into the desert's dungeons, won and lost, the loot by kind, and the
+//             units its sandstorms sent home; and how the winners' cards differ from the losers'.
+//             Flags anything never used, a super whose card was taken but never set off, and a
+//             faction that never won a dungeon.
 //   units     Staged fights on a flat road, equal money's worth of one unit against another, for
 //             every pair of the units a faction can buy (the Veteran and the Mage too): bare, and
 //             (for any pair with a shooter, a thrower, or a helper in it) with a front line of
@@ -747,7 +751,7 @@ async function pacingProbe(ctx) {
   lines.push(`PACING: how games go, ${ctx.difficulty} bots, random factions, on every map.`);
   lines.push(`${N} games a map. ${ctx.setup()}.`);
   lines.push(standsOn(t));
-  const rows1 = [], rows2 = [], rows3 = [], rows4 = [], data = { size: N, maps: {} };
+  const rows1 = [], rows2 = [], rows3 = [], rows4 = [], rows5 = [], data = { size: N, maps: {} };
   const actionUse = {};   // action id -> { uses, minutes }
   const superUse = {};    // super id -> { uses, minutes, players }, over the players who took its card
   for (const map of maps) {
@@ -784,6 +788,15 @@ async function pacingProbe(ctx) {
       pct(players.filter((p) => p.goldMean > 600).length / (players.length || 1)), pct(capShare)]);
     const peak = (f) => { const xs = players.map(f).filter(Number.isFinite); return xs.length ? `${num(median(xs), 0)} (${num(Math.max(...xs), 0)})` : '-'; };
     rows4.push([map, peak((p) => p.popMax), peak((p) => p.unitsMax), peak((p) => p.troopsMax)]);
+    // The world: dungeons and the land, per player per 10 minutes of fighting.
+    const all = (k) => sum(players.map((p) => p.world[k]));
+    const tenMin = fightSum / 600 || 1;
+    const loot = (k) => sum(players.map((p) => p.world.loot[k]));
+    const won = all('won'), lost = all('lost');
+    const effect = MAPS[map].effect || '-';
+    rows5.push([map, num(all('runs') / tenMin), pct(won + lost ? won / (won + lost) : null), num(all('snacks') / tenMin),
+      won ? `${pct(loot('gold') / won)} / ${pct(loot('armor') / won)} / ${pct(loot('upgrade') / won)}` : '-',
+      effect, num(all('landLost') / tenMin), num(all('landRazed') / tenMin)]);
     data.maps[map] = {
       games: mine.length, lengths: { min: Math.min(...lens), q1: quantile(lens, 0.25), median: median(lens), q3: quantile(lens, 0.75), max: Math.max(...lens) },
       ends: { conquest: k('conquest'), time: k('time'), draw: k('draw'), unfinished: k('unfinished') }, rounds,
@@ -792,6 +805,10 @@ async function pacingProbe(ctx) {
       goldAtEnd: median(players.map((p) => p.goldAtEnd)), goldHeld: median(players.map((p) => p.goldMean)), goldHeldMean: mean(players.map((p) => p.goldMean)),
       richShare: players.filter((p) => p.goldMean > 600).length / (players.length || 1), capShare,
       popMax: players.map((p) => p.popMax), unitsMax: players.map((p) => p.unitsMax), troopsMax: players.map((p) => p.troopsMax),
+      world: {
+        perTenMinutes: { trips: all('runs') / tenMin, snacks: all('snacks') / tenMin, landLost: all('landLost') / tenMin, landRazed: all('landRazed') / tenMin },
+        won, lost, loot: { gold: loot('gold'), armor: loot('armor'), upgrade: loot('upgrade') }, effect,
+      },
     };
   }
   lines.push('');
@@ -809,6 +826,11 @@ async function pacingProbe(ctx) {
   lines.push('The most each player ever had at once, as the median of players (and the most of all): pop (party units, as the');
   lines.push('cap counts them), units on the map (barracks troops and summons too), and barracks troops alone.');
   lines.push(grid(['map', 'pop', 'units on the map', 'barracks troops'], rows4));
+  lines.push('');
+  lines.push('The world, per player per 10 minutes of fighting: trips into dungeons, the share of them won, units that went');
+  lines.push('home for a snack in there, the loot of those won (gold / armor / a card), and the map\'s terrain effect: the');
+  lines.push('units it sent home, and the buildings it knocked down.');
+  lines.push(grid(['map', 'trips', 'won', 'snacks in there', 'loot', 'the land', 'sent home', 'knocked down'], rows5));
   lines.push('');
   lines.push('How often each action is used, per player who has it, per 10 minutes of fighting:');
   lines.push(grid(['action', 'uses', 'per 10 min'], Object.entries(actionUse).map(([id, a]) => [`${a.name} (${id})`, a.uses, num((a.uses / (a.minutes || 1)) * 10)])));
@@ -832,7 +854,12 @@ async function usageProbe(ctx) {
   const fs = ctx.factions;
   const t = tally(games);
   const U = {};
-  for (const f of fs) U[f] = { players: 0, unitMoney: {}, units: {}, free: {}, buildMoney: {}, built: {}, cards: {}, walls: { up: 0, lost: 0, broke: 0 }, supers: 0, superCards: 0 };
+  for (const f of fs) {
+    U[f] = {
+      players: 0, unitMoney: {}, units: {}, free: {}, buildMoney: {}, built: {}, cards: {}, walls: { up: 0, lost: 0, broke: 0 }, supers: 0, superCards: 0,
+      world: { runs: 0, won: 0, lost: 0, snacks: 0, gold: 0, armored: 0, loot: { gold: 0, armor: 0, upgrade: 0 }, landLost: 0, landRazed: 0 },
+    };
+  }
   for (const g of games) {
     if (!done(g)) continue;
     for (const p of g.players) {
@@ -840,6 +867,8 @@ async function usageProbe(ctx) {
       if (!u) continue;
       u.players++;
       for (const k of ['up', 'lost', 'broke']) u.walls[k] += p.walls[k];
+      for (const k of ['runs', 'won', 'lost', 'snacks', 'gold', 'armored', 'landLost', 'landRazed']) u.world[k] += p.world[k];
+      for (const k of ['gold', 'armor', 'upgrade']) u.world.loot[k] += p.world.loot[k];
       u.supers += p.stats.supers;
       if (p.upgrades.u_super) u.superCards++;
       for (const [k, v] of Object.entries(p.spentUnits)) u.unitMoney[k] = (u.unitMoney[k] || 0) + v;
@@ -895,6 +924,22 @@ async function usageProbe(ctx) {
     ['the super', ...fs.map((f) => FACTIONS[f].super.id)],
   ]));
   lines.push('');
+  lines.push('Dungeons and the land, per player per game. Trips into a dungeon (one starts with the first unit in), won, and');
+  lines.push('lost; units that went home for a snack in there; each kind of loot, the money it brought, and the units it');
+  lines.push('armored. Then the units the land (the desert\'s sandstorms) sent home, and the buildings it knocked down.');
+  const W = (f, k) => per(f, U[f].world[k]);
+  lines.push(grid(['', ...fs], [
+    ['trips', ...fs.map((f) => W(f, 'runs'))],
+    ['  won', ...fs.map((f) => W(f, 'won'))],
+    ['  lost', ...fs.map((f) => W(f, 'lost'))],
+    ['snacks in there', ...fs.map((f) => W(f, 'snacks'))],
+    ['loot: gold', ...fs.map((f) => `${per(f, U[f].world.loot.gold)} (${num(U[f].world.gold / (U[f].players || 1), 0)})`)],
+    ['  armor', ...fs.map((f) => `${per(f, U[f].world.loot.armor)} (${per(f, U[f].world.armored)})`)],
+    ['  a card', ...fs.map((f) => per(f, U[f].world.loot.upgrade))],
+    ['sent home by the land', ...fs.map((f) => W(f, 'landLost'))],
+    ['knocked down by it', ...fs.map((f) => W(f, 'landRazed'))],
+  ]));
+  lines.push('');
   lines.push('Upgrade cards, all factions together. "Won when picked" against "won when offered and passed over" is a hint, not proof:');
   lines.push('bots pick by the situation they are in, and a player who is winning may simply pick differently.');
   const all = {};
@@ -929,6 +974,7 @@ async function usageProbe(ctx) {
     const neverB = KINDS.filter((k) => !U[f].built[k]);
     if (neverB.length) flags.push(`${f} never built: ${neverB.join(', ')}.`);
     if (U[f].superCards && !U[f].supers) flags.push(`${f} took the super's card ${U[f].superCards} times, and never set it off.`);
+    if (U[f].players && !U[f].world.won) flags.push(`${f} never won a dungeon${U[f].world.runs ? `, in ${U[f].world.runs} trips` : ', and never went into one'}.`);
     const neverC = UPGRADE_ORDER.filter((id) => U[f].cards[id] && U[f].cards[id].timesOffered > 0 && U[f].cards[id].timesPicked === 0);
     if (neverC.length) flags.push(`${f} never picked, though offered: ${neverC.map((id) => `${id} (${U[f].cards[id].timesOffered} times)`).join(', ')}.`);
     const scarce = keys(f).filter((k) => U[f].units[k] && (U[f].unitMoney[k] || 0) / totalU(f) < 0.02);

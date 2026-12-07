@@ -18,7 +18,7 @@
 <script type="module">
 // A page to see the HUD and try the controls, with a small game loop to play in.
 //
-//   ?map=meadow        which map (meadow, desert, snow, volcano)
+//   ?map=meadow        which map (meadow, desert, snow, volcano, castle, piggy)
 //   &humans=1..4       how many people. The keyboard and mouse is human 1; gamepads are the rest.
 //                      Windows: 1 whole, 2 side by side, 3 and 4 a 2 x 2 grid.
 //   &factions=men,orcs factions in seat order (the rest cycle)
@@ -31,6 +31,11 @@
 //   &ready=1           every human's action and super are ready (with &rich=1, the super is)
 //   &party=1           human 1 starts with that party picked (0 is B)
 //   &picker=party      human 1 starts with a picker open: 'party' or 'barracks'
+//   &door=open         human 1's cursor on the map's first dungeon door, with somebody in party B
+//                      to send: open, busy (the next player's units are in it), or shut (restocking)
+//   &news=dungeon      human 1's news column as a trip into a dungeon makes it (who went in, and
+//                      the loot), or as the land does: news=land, the map's terrain effect's first toast
+//   &fog=1             the fog is up (it says so by the clock), whatever the map
 //   &watch=1           no humans: one spectator window
 //   &sound=1           the real sounds and music (after a key or click)
 //   &paused=1          the world stands still (the controls still work)
@@ -40,7 +45,7 @@
 // The renderer (src/gfx/renderer.js) and the bots (src/sim/bots.js) are loaded if they work. If
 // not, this page draws the ground itself, with plain dots for units, and the bots stay home.
 import { MAPS } from '../src/sim/maps.js';
-import { createGame } from '../src/sim/game.js';
+import { createGame, spawnUnit } from '../src/sim/game.js';
 import { FACTION_ORDER, FACTIONS, PLAYER_COLORS } from '../src/sim/config.js';
 import { Input } from '../src/input.js';
 import { createController, createSpectator, toWorld } from '../src/ui/controller.js';
@@ -162,7 +167,33 @@ if (c0) {
       if (b) { game.step(4.2); game.takeEvents(); c0.jumpTo(b.x, b.y - 120); c0.openBarracksPicker(b.id); }
     }
   }
+  const door = q.get('door');
+  const d = game.dungeons[0];
+  if (door && d) {
+    game.grant(0, 200);
+    game.command(0, { type: 'recruit', unit: FACTIONS[game.players[0].faction].unitOrder[0], party: 0 });
+    const them = game.players.find((p) => p.team !== game.players[0].team);
+    if (door === 'busy' && them) {
+      // Three of theirs at the door, sent in: in they go at the next zone tick.
+      const key = FACTIONS[them.faction].unitOrder[0];
+      for (let i = 0; i < 3; i++) spawnUnit(game, them.id, key, d.x - 30 + i * 30, d.y + 40, { party: 0, post: { x: d.x - 30 + i * 30, y: d.y + 40 } });
+      game.command(them.id, { type: 'order', party: 0, x: d.x, y: d.y });
+      d.hp = d.maxHp = 1e9;
+      stepSim(0.5);
+    }
+    if (door === 'shut') { d.state = 'shut'; d.shutLeft = 40; d.hp = 0; }
+    c0.jumpTo(d.x, d.y + 60);
+    c0.pointAt(d.x + 10, d.y - 10);
+  }
+  const news = q.get('news');
+  const at = d ? { x: d.x, y: d.y, dungeon: 0 } : { x: 0, y: 0, dungeon: 0 };
+  if (news === 'dungeon' && d) {
+    c0.onEvents([{ type: 'dungeon', phase: 'loot', player: 0, loot: 'gold', amount: 220, ...at }, { type: 'dungeon', phase: 'loot', player: 0, loot: 'armor', amount: 4, ...at },
+      { type: 'dungeon', phase: 'open', player: null, ...at }]);
+  }
+  if (news === 'land') c0.onEvents([{ type: 'hazard', kind: game.map.effect || 'geese', phase: 'start', x: map.width / 2, y: map.height / 2, r: 100 }]);
 }
+if (q.get('fog') === '1') game.fog = 600;
 
 // ---- drawing without the renderer: the ground, buildings, and plain dots ------------------------
 
@@ -193,6 +224,19 @@ function plainWorld(ctx, view, time) {
     ctx.arc(z.x, z.y, plan ? plan.r : z.r, 0, Math.PI * 2);
     ctx.lineWidth = 9;
     ctx.strokeStyle = me !== null && game.canWall(me, z.index).ok ? '#32cd32' : '#e0453a';
+    ctx.stroke();
+  }
+  // Dungeon doors: an arch, lit while the cursor is on one.
+  for (const dd of game.dungeons) {
+    ctx.beginPath();
+    ctx.arc(dd.x, dd.y, 34, Math.PI, 0);
+    ctx.lineTo(dd.x + 34, dd.y + 20);
+    ctx.lineTo(dd.x - 34, dd.y + 20);
+    ctx.closePath();
+    ctx.fillStyle = dd.state === 'shut' ? '#5b4636' : '#8a5a35';
+    ctx.fill();
+    ctx.lineWidth = view.hoverDungeon === dd.index ? 9 : 4;
+    ctx.strokeStyle = view.hoverDungeon === dd.index ? '#32cd32' : '#2b2420';
     ctx.stroke();
   }
   const armed = view.armed && view.armed.kind === 'building' && view.armed.key !== 'wall';

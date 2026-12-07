@@ -999,9 +999,8 @@ test('the band says when it is waiting for a key or a click, and sleeps while th
 // Tamers, the Werewolves, and the Mythical Creatures.
 // ---------------------------------------------------------------------------------------------------
 
-// The names the rules use for them, copied here on purpose. When the rules have them too, the tests
-// that read the rules check the sound's lists against them as well. Until then, these are the only
-// names the sound may know that the rules do not.
+// The names the rules use for them, copied here on purpose, so these tests say what they expect. The
+// tests at the end of the file read the rules themselves, and check the sound's lists against them.
 const WORLD = {
   events: ['dungeon', 'hazard'],
   hazards: ['fireballs', 'geese', 'sandstorm', 'snowballs', 'fog', 'stampede'],
@@ -1035,16 +1034,23 @@ test('a trip into a dungeon is one creak and one scuffle, however many go in, an
   const snack = trip(0, 'snack', { unit: 7 })[0];
   assert.equal(snack.name, 'poof');
   assert.ok(snack.volume < soundsFor({ type: 'death', unit: 7, owner: 0, unitType: 'conscript', x: 1, y: 1, by: 1 })[0].volume);
+  // A Phoenix sent home in there is straight back in there, behind the door, and its owner hears it.
+  assert.deepEqual(trip(0, 'rise', { unit: 'phoenix' }).map((s) => [s.name, s.where, s.who]), [['reborn_inside', 'ui', 0]]);
+  assert.deepEqual(trip(1, 'rise', { unit: 'phoenix' }).map((s) => [s.name, s.where]), [['reborn_inside', 'world']]);
+  const muffled = pretendAudio().play('reborn_inside'), bright = pretendAudio().play('reborn');
+  assert.ok(muffled.seconds > bright.seconds, 'and the monster has something to say about it');
   // Loot: three kinds, three sounds. A kind nobody told us about is treasure.
   const loot = ['gold', 'armor', 'upgrade'].map((kind) => trip(0, 'loot', { loot: kind, amount: 220, upgrade: 'b_armor' })[0].name);
   assert.equal(new Set(loot).size, 3);
   assert.equal(trip(0, 'loot', { loot: 'socks' })[0].name, loot[0]);
   assert.equal(trip(1, 'loot', { loot: 'gold' })[0].where, 'near', "a bot's loot is hushed off screen, not skipped");
-  // Everybody home early. Then the door is open again.
-  assert.equal(trip(0, 'fail')[0].name, 'dungeon_fail');
+  // Everybody home early, or the healers left in there gave up and walked out: nothing to show for
+  // it either way. Then the door is open again.
+  assert.equal(trip(0, 'fail', { out: 0 })[0].name, 'dungeon_fail');
+  assert.equal(trip(0, 'fail', { out: 2 })[0].name, 'dungeon_fail');
   assert.equal(soundsFor({ type: 'dungeon', phase: 'open', dungeon: 1, player: null, x: 1, y: 1 }, look)[0].name, 'door_open');
   assert.deepEqual(trip(0, 'polka'), [], 'a phase with no sound is quiet');
-  for (const name of ['door_in', 'scuffle', ...loot, 'dungeon_fail', 'door_open']) {
+  for (const name of ['door_in', 'scuffle', 'reborn_inside', ...loot, 'dungeon_fail', 'door_open']) {
     assert.ok(SFX_NAMES.includes(name), name);
     assert.ok(SFX_RULES[name] && SFX_RULES[name].level >= 1, `${name} is news, not chatter`);
     const got = pretendAudio().play(name);
@@ -1094,7 +1100,8 @@ test('the weather and the wildlife are news, heard once each time, and the pecks
         assert.ok(SFX_NAMES.includes(s.name), `${kind} ${phase}: ${s.name}`);
         assert.ok(['world', 'near', 'ui'].includes(s.where));
         assert.ok(SFX_RULES[s.name] && SFX_RULES[s.name] !== SFX_RULES.default, `${s.name} has a rule of its own`);
-        if (phase !== 'end' || kind !== 'geese') assert.ok(SFX_RULES[s.name].level >= 1, `${kind} ${phase}: ${s.name} is news`);
+        // The last honk or oink as they go is chatter. Everything else is news.
+        if (phase !== 'end' || !['geese', 'stampede'].includes(kind)) assert.ok(SFX_RULES[s.name].level >= 1, `${kind} ${phase}: ${s.name} is news`);
       }
     }
   }
@@ -1142,10 +1149,11 @@ test('the weather and the wildlife are news, heard once each time, and the pecks
   assert.deepEqual(names(soundsFor({ type: 'hazard', kind: 'fog', phase: 'end' })), ['foghorn_lift']);
   const horn = pretendAudio().play('foghorn'), lift = pretendAudio().play('foghorn_lift');
   assert.ok(lift.loudness < horn.loudness && lift.seconds < horn.seconds);
-  // The pigs: a squeal and trotters on the warning, trotters as they go, and an oink or two as they
-  // run people over. They leave buildings alone.
+  // The pigs: a squeal and trotters on the warning, trotters as they go, an oink or two as they
+  // run people over, and one more from the back as they run off the end. They leave buildings alone.
   assert.deepEqual(names(hazard('stampede', 'warn')), ['stampede']);
   assert.deepEqual(names(hazard('stampede', 'start')), ['trotters']);
+  assert.deepEqual(hazard('stampede', 'end').map((s) => [s.name, s.where]), [['oink', 'world']]);
   assert.equal(soundsFor({ type: 'hit', x: 1, y: 1, kind: 'trample', target: 3, building: false, dmg: 20 })[0].name, 'oink');
   assert.deepEqual(soundsFor({ type: 'hit', x: 1, y: 1, kind: 'trample', target: 30, building: true, dmg: 20 }), []);
   assert.equal(SFX_RULES.oink.level, 0);
@@ -1254,28 +1262,29 @@ test('everything the rules have, the sound has too, and nothing the rules do not
   const booms = new Set([...namesIn(code, /emit\(game, 'boom', \{[^}]*kind: '([a-z_]+)'/g), ...namesIn(code, /\bboom: [^,}\n]*'([a-z_]+)'/g)]);
   for (const u of units) if (u.traits.splash && u.range > 0) booms.add(u.traits.boom || 'rock');
   for (const b of buildings) if (b.shoots && b.shoots.splash) booms.add('cannon');
-  for (const kind of ['quake', 'meteor', 'keg', 'burst', 'cannon', 'rock', 'hex', 'puff']) assert.ok(booms.has(kind), `the scan finds the ${kind} blast`);
+  for (const kind of ['quake', 'meteor', 'keg', 'burst', 'cannon', 'rock', 'hex', 'puff', ...WORLD.booms]) assert.ok(booms.has(kind), `the scan finds the ${kind} blast`);
   for (const kind of booms) assert.ok(BOOM_KINDS.includes(kind) && SFX_NAMES.includes(BOOM_SOUND[kind]), `a ${kind} blast has its sound`);
-  for (const kind of BOOM_KINDS) assert.ok(booms.has(kind) || WORLD.booms.includes(kind), `the rules make no ${kind} blast`);
+  for (const kind of BOOM_KINDS) assert.ok(booms.has(kind), `the rules make no ${kind} blast`);
   assert.deepEqual(sorted(Object.keys(BOOM_SOUND)), sorted(BOOM_KINDS));
-  // Every kind of harm: a blow, every shot, and every kind the special rules name. Each is decided,
-  // on a unit and on a building: a sound, or null for quiet on purpose. Not decided, a unit would
-  // be quiet by chance, and a building would thud.
-  const hits = new Set(['melee', ...PROJECTILES, ...namesIn(code, /\bkind: '([a-z_]+)', via:/g)]);
-  for (const kind of ['quake', 'tangle', 'meteor', 'dragon', 'bees', 'keg', 'burst', 'burn', 'spark', 'arrow']) assert.ok(hits.has(kind), `the scan finds ${kind} harm`);
+  // Every kind of harm: a blow, every shot, every kind the special rules name, and every kind the
+  // land does (src/sim/effects.js names its harm with harmFrom). Each is decided, on a unit and on a
+  // building: a sound, or null for quiet on purpose. Not decided, a unit would be quiet by chance,
+  // and a building would thud.
+  const hits = new Set(['melee', ...PROJECTILES, ...namesIn(code, /\bkind: '([a-z_]+)', via:/g), ...namesIn(code, /\bharmFrom\('([a-z_]+)'/g)]);
+  for (const kind of ['quake', 'tangle', 'meteor', 'dragon', 'bees', 'keg', 'burst', 'burn', 'spark', 'arrow', ...WORLD.hits]) assert.ok(hits.has(kind), `the scan finds ${kind} harm`);
   for (const kind of hits) {
     assert.ok(kind === 'melee' || kind in LANDING_SOUND, `${kind} landing on a unit is decided`);
     assert.ok(kind in BUILDING_HIT, `${kind} landing on a building is decided`);
     for (const name of [LANDING_SOUND[kind], BUILDING_HIT[kind]]) if (name) assert.ok(SFX_NAMES.includes(name), `${kind}: ${name}`);
   }
   for (const kind of new Set([...Object.keys(LANDING_SOUND), ...Object.keys(BUILDING_HIT)])) {
-    assert.ok(hits.has(kind) || WORLD.hits.includes(kind), `the rules do no ${kind} harm`);
+    assert.ok(hits.has(kind), `the rules do no ${kind} harm`);
   }
   // Every event the rules send has a sound, or a reason to be quiet (the test near the top).
   const events = namesIn(code, /\bemit\(game, '([a-z_]+)'/g);
-  for (const type of ['hit', 'boom', 'death', 'super', 'dodge', 'zap']) assert.ok(events.has(type), `the scan finds the ${type} event`);
+  for (const type of ['hit', 'boom', 'death', 'super', 'dodge', 'zap', ...WORLD.events]) assert.ok(events.has(type), `the scan finds the ${type} event`);
   for (const type of events) assert.ok(EVENT_TYPES.includes(type), `the rules send ${type}, so it is in EVENT_TYPES`);
-  for (const type of EVENT_TYPES) assert.ok(events.has(type) || WORLD.events.includes(type), `the rules send no ${type}`);
+  for (const type of EVENT_TYPES) assert.ok(events.has(type), `the rules send no ${type}`);
   // Big folk: everyone who takes two places in a party, or more, goes home with the big poof. And
   // every big one is somebody.
   const keys = new Set(units.map((u) => u.key));
@@ -1288,6 +1297,94 @@ test('everything the rules have, the sound has too, and nothing the rules do not
     const [f, key] = skin.split('/');
     assert.ok(FACTIONS[f] && FACTIONS[f].units[key], `${skin} is a unit`);
   }
+});
+
+// [first, second] for each match of a pattern with two groups, as 'first/second'.
+const pairsIn = (code, re) => new Set(code.flatMap((text) => [...text.matchAll(re)].map((m) => `${m[1]}/${m[2]}`)));
+
+test('the world the rules have, the sound has too: every dungeon phase and loot, and every hazard, phase by phase', async () => {
+  const { RULES } = await import('../src/sim/config.js');
+  const { DUNGEON_PHASES, LOOT_SOUND, HAZARD_SOUND, HAZARD_KINDS } = await import('../src/audio/events.js');
+  const sorted = (list) => [...new Set(list)].sort();
+  const code = simCode();
+  const own = (name) => SFX_NAMES.includes(name) && SFX_RULES[name] && SFX_RULES[name] !== SFX_RULES.default;
+  // Dungeons: every phase the rules send, and every kind of loot they give, has its sound, yours or
+  // a bot's. A phase with no sound would be a trip nobody hears the end of.
+  const phases = namesIn(code, /\bemit\(game, 'dungeon', \{ phase: '([a-z_]+)'/g);
+  for (const phase of ['enter', 'snack', 'rise', 'loot', 'fail', 'open']) assert.ok(phases.has(phase), `the scan finds the dungeon's ${phase}`);
+  assert.deepEqual(sorted(DUNGEON_PHASES), sorted(phases));
+  assert.deepEqual(sorted(Object.keys(LOOT_SOUND)), sorted(Object.keys(RULES.dungeon.loot)));
+  const look = lookups({ players: [{ faction: 'mythical', kind: 'human' }, { faction: 'men', kind: 'bot' }] });
+  for (const phase of DUNGEON_PHASES) {
+    for (const player of phase === 'open' ? [null] : [0, 1]) {
+      for (const loot of phase === 'loot' ? Object.keys(RULES.dungeon.loot) : [undefined]) {
+        const sounds = soundsFor({ type: 'dungeon', phase, dungeon: 0, player, x: 1, y: 1, unit: 'phoenix', loot, amount: 1, out: 0 }, look);
+        assert.ok(sounds.length >= 1, `a dungeon's ${phase} is heard (player ${player}${loot ? `, ${loot}` : ''})`);
+        for (const s of sounds) assert.ok(own(s.name), `${phase}: ${s.name} exists, with a rule of its own`);
+      }
+    }
+  }
+  for (const loot of Object.keys(RULES.dungeon.loot)) {
+    assert.equal(soundsFor({ type: 'dungeon', phase: 'loot', player: 0, loot, x: 1, y: 1 }, look)[0].name, LOOT_SOUND[loot]);
+  }
+  // Hazards: one for each terrain effect, and every phase the rules send for it is decided: a sound,
+  // or an empty list for quiet on purpose. And no phase decided that the rules never send.
+  assert.deepEqual(sorted(HAZARD_KINDS), sorted(Object.keys(RULES.effects)));
+  const sent = new Set([
+    ...pairsIn(code, /\bhazard\(game, '([a-z_]+)', '([a-z_]+)'/g),
+    ...pairsIn(code, /\bemit\(game, 'hazard', \{ kind: '([a-z_]+)', phase: '([a-z_]+)'/g),
+  ]);
+  for (const pair of ['fireballs/warn', 'fireballs/strike', 'fog/start', 'fog/end', 'stampede/end']) assert.ok(sent.has(pair), `the scan finds ${pair}`);
+  const decided = new Set(HAZARD_KINDS.flatMap((kind) => Object.keys(HAZARD_SOUND[kind]).map((phase) => `${kind}/${phase}`)));
+  assert.deepEqual(sorted(decided), sorted(sent));
+  for (const kind of HAZARD_KINDS) {
+    assert.ok(Object.values(HAZARD_SOUND[kind]).some((list) => list.length), `${kind} makes a sound at all`);
+    for (const list of Object.values(HAZARD_SOUND[kind])) for (const [name] of list) assert.ok(own(name), `${kind}: ${name}`);
+  }
+  // And played for real, on every map with its effect, by people who do nothing: every hazard is
+  // decided, every area the land puts down starts with a sound, every blast has one, and every phase
+  // decided above comes up.
+  const { createGame } = await import('../src/sim/game.js');
+  const { MAPS, MAP_ORDER } = await import('../src/sim/maps.js');
+  const seen = new Set();
+  for (const id of MAP_ORDER) {
+    const map = MAPS[id], E = RULES.effects[map.effect];
+    assert.ok(E, `${id} has an effect the sound knows`);
+    const g = createGame({ map, seed: 3, players: map.slots.map(() => ({ faction: 'men', kind: 'human' })) });
+    const areas = new Set();
+    while (g.time < E.first + 25) {
+      g.step(0.05);
+      const evs = g.takeEvents();
+      for (const ev of evs) {
+        if (ev.type === 'boom') assert.ok(BOOM_KINDS.includes(ev.kind), `${id}: a ${ev.kind} blast has its sound`);
+        if (ev.type !== 'hazard') continue;
+        seen.add(`${ev.kind}/${ev.phase}`);
+        assert.ok(decided.has(`${ev.kind}/${ev.phase}`), `${id}: ${ev.kind} ${ev.phase} is decided`);
+      }
+      for (const a of g.areas) {
+        if (a.owner !== null || areas.has(a)) continue;
+        areas.add(a);
+        assert.ok(evs.some((ev) => ev.type === 'hazard' && soundsFor(ev).length), `${id}: a ${a.kind} comes with a sound`);
+      }
+    }
+    assert.ok(g.effect.times >= 1, `${id}'s ${map.effect} came`);
+  }
+  assert.deepEqual(sorted(seen), sorted(decided));
+});
+
+test('every map in the game has a song of its own, picked by its theme, that picks up where it left off', async () => {
+  const { MAPS, MAP_ORDER } = await import('../src/sim/maps.js');
+  const { picksUp } = await import('../src/audio/audio.js');
+  // As main.js picks it: the map's theme, else its id.
+  const songs = MAP_ORDER.map((id) => (TRACKS[MAPS[id].theme] ? MAPS[id].theme : id));
+  assert.deepEqual([...songs].sort(), [...MAP_SONGS].sort());
+  for (const id of songs) {
+    assert.ok(TRACKS[id] && TRACKS[id].followsIntensity, `${id} has a battle song`);
+    assert.ok(picksUp(id), `${id}'s song picks up where it left off after the cards`);
+  }
+  assert.equal(new Set(songs.map((id) => TRACKS[id].title)).size, songs.length, 'no two maps share a song');
+  assert.equal(TRACKS.castle.title, 'Siege the Day');
+  assert.equal(TRACKS.piggy.title, 'Mud About You');
 });
 
 test("Call Mom sounds like a whoosh of flame that follows her across the map, and it never drowns the fight", async () => {

@@ -12,7 +12,7 @@ import { TINY } from './helpers/tinymap.mjs';
 
 const {
   refusal, bark, toast, floater, listOf, tip, TIPS, CONTROLS, LOBBY, PAUSE, ENDINGS, AWARDS, TURNED_UP,
-  TOASTS, REFUSALS, BARKS, FACTION_BARKS, FLOATERS, CREDITS,
+  TOASTS, REFUSALS, BARKS, FACTION_BARKS, FLOATERS, CREDITS, HAZARDS, SEAT_ROLES, placeWords,
 } = W;
 
 // Every string in a value, walking arrays and objects. Functions are left out: the tests below
@@ -31,6 +31,14 @@ function made() {
   for (const k of Object.keys(REFUSALS)) for (const f of FACTION_ORDER) say(`refusal ${k}`, refusal(k, { faction: f, party: 1, key: 'archer' }));
   for (const k of Object.keys(TOASTS)) say(`toast ${k}`, toast(k, { zone: 'the Hay Bales', name: 'Mine', amount: 12, faction: 'men', round: 2, rounds: RULES.rounds, device: 'Gamepad 2', color: 'Blue' }));
   for (const k of Object.keys(TOASTS)) say(`toast ${k} (empty)`, toast(k, {}));
+  // The dungeons' and the land's toasts, with what the controller gives them.
+  for (const k of ['delveIn', 'lootGold', 'lootArmor', 'lootCard', 'delveLost', 'delveGaveUp']) {
+    say(`toast ${k} one party`, toast(k, { party: 'B', name: 'the Rabbit Hole', amount: 1, faction: 'men', card: 'Sharp Sticks' }));
+    say(`toast ${k} two parties`, toast(k, { party: 'B and Y', many: true, name: "the Dragon's Spare Room", amount: 5, faction: 'nutria', card: 'Big Boots' }));
+  }
+  say('toast delveRise', toast('delveRise', { unit: 'Phoenix', name: 'the Piggy Bank' }));
+  for (const kind of Object.keys(HAZARDS)) say(`toast hazard ${kind}`, toast('hazard', { kind }));
+  for (let n = 1; n <= 3; n++) say(`LOBBY.dungeons ${n}`, LOBBY.dungeons(n));
   for (const k of Object.keys(BARKS)) for (const f of FACTION_ORDER) for (let n = 0; n < 1; n += 0.05) say(`bark ${k} ${f}`, bark(k, f, n));
   for (const k of Object.keys(FLOATERS)) say(`floater ${k}`, floater(k, 0.5));
   say('LOBBY.by', LOBBY.by('The Catapults'));
@@ -56,7 +64,7 @@ function made() {
   return out;
 }
 
-const ALL = [...strings({ LOBBY, PAUSE, ENDINGS, TIPS, CONTROLS, AWARDS, TURNED_UP, CREDITS, BARKS, FACTION_BARKS, FLOATERS, TITLE: W.TITLE, TEASE: W.TEASE, PREMISE: W.PREMISE }), ...made()];
+const ALL = [...strings({ LOBBY, PAUSE, ENDINGS, TIPS, CONTROLS, AWARDS, TURNED_UP, CREDITS, BARKS, FACTION_BARKS, FLOATERS, HAZARDS, SEAT_ROLES, TITLE: W.TITLE, TEASE: W.TEASE, PREMISE: W.PREMISE }), ...made()];
 
 // The buttons a [mark] may name: a gamepad's, then the keyboard's.
 const PAD_MARKS = ['A', 'B', 'X', 'Y', 'RT', 'LT', 'LB', 'RB', 'L3', 'R3', 'Start', 'Back'];
@@ -207,6 +215,66 @@ test('the super has its row, on the buttons src/input.js gives it, and the new r
   assert.equal(toast('wallDown', { zone: 'the Hay Bales' }), 'Your wall around the Hay Bales fell over.');
 });
 
+test('the dungeons and the land have their words: a toast for each, a tip for each, and a name on each map card', () => {
+  // Every map's terrain effect, and every kind the rules have, is named and gets a first toast.
+  const kinds = new Set([...Object.keys(RULES.effects), ...MAP_ORDER.map((id) => MAPS[id].effect).filter(Boolean)]);
+  for (const kind of kinds) {
+    assert.ok(HAZARDS[kind], `HAZARDS.${kind}`);
+    assert.ok(HAZARDS[kind].name && !/\./.test(HAZARDS[kind].name), `HAZARDS.${kind}.name is a name: ${HAZARDS[kind].name}`);
+    // The first toast hangs in a narrow column: two people side by side on a 720p screen.
+    assert.ok(toast('hazard', { kind }).length <= 50, `the ${kind} toast is short: ${toast('hazard', { kind })}`);
+    assert.equal(toast('hazard', { kind }), HAZARDS[kind].first);
+  }
+  assert.ok(toast('hazard', {}).length > 0, 'an unknown kind still says something');
+  // A tip for dungeons, and one for each map's effect that names its map.
+  assert.ok(TIPS.some((t) => /dungeon/i.test(t) && /\[RT\]/.test(t) && /click/.test(t)), 'a tip says how to send a party into a dungeon');
+  assert.ok(TIPS.some((t) => /loot/i.test(t) && /armor/.test(t) && /card/.test(t)), 'a tip says what the loot is');
+  for (const id of MAP_ORDER) assert.ok(TIPS.some((t) => t.startsWith(`On ${MAPS[id].name},`)), `a tip for ${id}'s ${MAPS[id].effect}`);
+  // The dungeon toasts name the party, and the dungeon or the amount or the card. They fit the news
+  // column of two people side by side on a 720p screen, with the longest names there are.
+  assert.equal(toast('delveIn', { party: 'B', name: 'the Rabbit Hole' }), 'Party B went into the Rabbit Hole.');
+  assert.equal(toast('lootGold', { party: 'B and Y', many: true, amount: 220, faction: 'elves' }), 'Parties B and Y found 220 Moonpetals.');
+  assert.equal(toast('lootArmor', { party: '1', amount: 3 }), 'Party 1 found 3 suits of armor.');
+  assert.equal(toast('lootArmor', { party: 'X', amount: 1 }), 'Party X found a suit of armor.');
+  assert.equal(toast('lootCard', { party: 'Y', card: 'Big Boots' }), 'Party Y found a card: Big Boots.');
+  assert.equal(toast('delveOpen', { name: "the Dragon's Spare Room" }), "The Dragon's Spare Room is open again.");
+  const longest = MAP_ORDER.flatMap((id) => MAPS[id].dungeons || []).reduce((a, d) => (d.name.length > a.length ? d.name : a), '');
+  // A dungeon gives a boost card (dungeons.js), by the name its player's faction calls it.
+  let card = '';
+  for (const f of FACTION_ORDER) {
+    const g = createGame({ map: TINY, seed: 1, players: [{ slot: 0, faction: f, kind: 'human' }, { slot: 1, faction: 'men', kind: 'bot' }] });
+    for (const id of UPGRADE_ORDER) {
+      const name = UPGRADES[id].kind === 'boost' ? (g.upgradeInfo(0, id) || {}).name || '' : '';
+      if (name.length > card.length) card = name;
+    }
+  }
+  const money = FACTION_ORDER.reduce((a, f) => (FACTIONS[f].currency.name.length > FACTIONS[a].currency.name.length ? f : a));
+  for (const k of ['delveIn', 'lootGold', 'lootArmor', 'lootCard', 'delveLost', 'delveGaveUp', 'delveRise', 'delveOpen']) {
+    const line = toast(k, { party: 'Circle', name: longest, amount: 999, faction: money, card, unit: 'Phoenix' });
+    assert.ok(line.length <= 52, `${k} is short: ${line} (${line.length})`);
+  }
+  assert.equal(LOBBY.dungeons(1), 'A dungeon');
+  assert.equal(LOBBY.dungeons(3), 'Three dungeons');
+});
+
+test('the seats say who they are on the maps where that matters, one line for each seat', () => {
+  for (const [id, roles] of Object.entries(SEAT_ROLES)) {
+    assert.ok(MAPS[id], `SEAT_ROLES.${id} is a map`);
+    assert.equal(roles.length, MAPS[id].slots.length, `one role, or null, for each of ${id}'s seats`);
+  }
+  // Siege the Castle: the castle at the bottom is seat 0, and the besiegers come from the top.
+  assert.match(SEAT_ROLES.castle[0], /castle/i);
+  assert.match(SEAT_ROLES.castle[1], /besieg/i);
+  assert.ok(MAPS.castle.zones.some((z) => z.home === 0 && z.startWall), 'seat 0 of the castle map starts walled');
+  // Piggy in the Middle: seat 1 is the middle, and the piggy. Its place says middle too.
+  assert.match(SEAT_ROLES.piggy[1], /piggy/i);
+  assert.deepEqual(SEAT_ROLES.piggy.map(Boolean), [false, true, false]);
+  const ys = MAPS.piggy.slots.map((s) => s.keep.y);
+  assert.ok(ys[1] > ys[2] && ys[1] < ys[0], 'seat 1 of the piggy map is the middle keep');
+  const k = MAPS.piggy.slots[1].keep;
+  assert.equal(placeWords(k.x, k.y, MAPS.piggy.width, MAPS.piggy.height), 'Middle');
+});
+
 test('prizes have one name each, and the ending says whose keeps stand', () => {
   const names = new Set();
   for (const a of [...AWARDS, TURNED_UP]) {
@@ -252,6 +320,21 @@ function configLines() {
     if (u.desc) out.push([`${u.name} (${id})`, u.desc], [`${u.name} (${id} flavor)`, u.flavor]);
   }
   for (const id of DIFFICULTY_ORDER) out.push([`${DIFFICULTY[id].name} (difficulty)`, DIFFICULTY[id].desc]);
+  return out;
+}
+// Every name a player can read on a map: its name and blurb, its zones, junctions, roads, landmarks,
+// and dungeons.
+function mapLines() {
+  const out = [];
+  for (const id of MAP_ORDER) {
+    const m = MAPS[id];
+    out.push([`${id} name`, m.name], [`${id} blurb`, m.blurb]);
+    for (const z of m.zones) out.push([`${id} zone ${z.id}`, z.name]);
+    for (const [k, n] of Object.entries(m.nodes)) if (n.name) out.push([`${id} junction ${k}`, n.name]);
+    for (const e of m.edges) if (e.name) out.push([`${id} road ${e.a}-${e.b}`, e.name]);
+    for (const f of m.features) if (f.name) out.push([`${id} landmark`, f.name]);
+    for (const d of m.dungeons || []) out.push([`${id} dungeon ${d.id}`, d.name]);
+  }
   return out;
 }
 
@@ -670,10 +753,11 @@ test("a faction's words name only its own units, and the shared cards name nobod
 // Werewolves may have theirs (it is their money, and they shout about it), and nobody else may say it.
 const BRITISH = /\b(grey\w*|colour|favour|armour|honour|defence|behaviour|centre|metre|mum|jumpers?|plasters?|sweets|trousers|lorry|rubbish|fortnight|oi|oven gloves|all round|off bang|gone to ground|tastes of)\b/i;
 const BISCUIT = /\bbiscuits?\b/i;
-const GRIM = /\b(dead|death|die|dies|died|dying|kill|kills|killed|killing|blood|bloody|bleed|skulls?|corpses?|graves?|murder|bones|gore|slain|slay)\b/i;
+// A dungeon is a cellar, a cave, or a burrow, never a tomb.
+const GRIM = /\b(dead|death|die|dies|died|dying|kill|kills|killed|killing|blood|bloody|bleed|skulls?|corpses?|graves?|murder|bones|gore|slain|slay|tombs?|crypts?|coffins?)\b/i;
 
 test('every word a player reads is American, and kind', () => {
-  const lines = [...configLines(), ...ALL.filter(([where]) => !/\.(id|get)$/.test(where))];
+  const lines = [...configLines(), ...mapLines(), ...ALL.filter(([where]) => !/\.(id|get)$/.test(where))];
   const problems = [];
   const dogs = new Set(factionLines('werewolves').map(([, line]) => line));
   dogs.add(refusal('gold', { faction: 'werewolves' }));

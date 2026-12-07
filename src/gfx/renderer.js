@@ -18,28 +18,43 @@
 //   layoutViews(count, width, height)          // { rects, overview }. A thin gap between windows is the divider.
 //
 // What drawWorld draws, in order, clipped to view.rect:
-//   the ground and its glow; zone rings and capture arcs; scorch marks and cracks; build spots
-//   (a For Sale sign, or a glow and a ghost when a building card is armed); route lines, and the
-//   roads this player's parties are marching; areas; ground shadows and owner rings; props,
-//   buildings, and units sorted by y (units standing behind a building are drawn again over it,
-//   see-through); projectiles; puffs and sparks. Then, in screen pixels so they stay readable at
-//   any zoom: zone names, party pennants, health bars (a building going up gets a progress bar),
-//   status marks, order flags, floating words and speech bubbles, a sign on the edge for each
-//   party out of sight, alerts, other humans' cursors, and the action ring at this player's
-//   cursor. Signs that must be seen keep clear of the HUD (see safeArea).
+//   the ground and its glow; zone rings, capture arcs, and the footing of each wall; scorch marks,
+//   cracks, and molehills; build spots (a For Sale sign, or a glow and a ghost when a building card
+//   is armed); with the Wall card in hand, the rings this player could wall and where their gates
+//   would go; route lines, and the roads this player's parties are marching; areas (vines for
+//   Overgrowth among them); ground shadows and owner rings; props, buildings, units, and the pieces
+//   of every wall, sorted by y (units standing behind a building or a wall piece are drawn again
+//   over it, see-through; a frog is drawn in a unit's place; a building in vines has vines on);
+//   projectiles; puffs and sparks; the bolts and sparkles of supers. Then, in screen pixels so they
+//   stay readable at any zoom: a moonlit or lightning wash, zone names, party pennants, health bars
+//   (a building going up gets a progress bar), status marks (and a lunch box over every unit of a
+//   player whose Packed Lunch is out), order flags, floating words and speech bubbles, a sign on the
+//   edge for each party out of sight, alerts, other humans' cursors, and the action ring at this
+//   player's cursor (the super's, with the super in hand). Signs that must be seen keep clear of the
+//   HUD (see safeArea).
+//
+// WALLS. A wall (game.walls) is a footing on the ground, its gates (buildings of kind 'wall', drawn
+// like any building), and short pieces stood round the ring between the gates. Where the pieces go
+// is worked out once for each zone and faction (from game.wallPlan) and kept. They rise with
+// wall.built and crack with the worst-hurt gate. When a wall falls, fx.breaches says so, and its
+// pieces tumble in a wave from the gate that broke. The Wall card in hand (view.armed.key 'wall')
+// lights the rings this player could wall, and view.hoverZone's ring strongly: lime, with a ghost
+// of the wall and its gates, if it can be walled; red, with its gates marked, if not.
 //
 // Speed: everything is culled to the window, only what is visible is sorted, and every small
 // picture is drawn once and blitted after that. Nothing here throws because of odd game state:
 // each layer is fenced, and a broken one is reported once and skipped.
 
-import { drawUnit, drawBuilding, animPhase, unitTop, buildingTop, unitBox, buildingBox, warmUp } from './sprites.js';
+import {
+  drawUnit, drawBuilding, animPhase, unitTop, buildingTop, unitBox, buildingBox, warmUp, drawWallPiece, wallPieceBox, drawFrog,
+} from './sprites.js';
 import { createTerrain, THEMES } from './terrain.js';
-import { createFx, sprite, blit, PICS, goblinPicture } from './fx.js';
+import { createFx, sprite, blit, PICS, goblinPicture, BREACH_WAVE } from './fx.js';
 import { createMinimap } from './minimap.js';
 import { PLAYER_COLORS, PARTIES, RULES } from '../sim/config.js';
 import {
   OUTLINE, TAU, artFrame, paint, star, rrect, ellipse, circle, limb, line, flag, shade, alpha, glow,
-  rpoly, soft, sparkle, blobPath, clamp, hash,
+  rpoly, soft, sparkle, blobPath, clamp, hash, easeIn, easeOut,
 } from './draw.js';
 
 const SERIF = 'Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif';
@@ -55,6 +70,20 @@ const colorAt = (i) => (Number.isInteger(i) && i >= 0 ? PLAYER_COLORS[i % PLAYER
 const ZONE_FILL = { meadow: 0.17, desert: 0.17, snow: 0.16, volcano: 0.24 };
 // The bar over a building that is going up: sawdust and fresh planks, not health.
 const BUILD_TINT = { main: '#e0b25a', light: '#fff1c9' };
+const LIME = '#32cd32';      // the HUD's lime, for yes
+const NO = '#e0453a';        // a polite red no
+// The elementals' storm, for Static Shock.
+const STORM = { main: '#9b6bff', deep: '#6a3fd1', light: '#d6c4ff', pale: '#f3edff' };
+const HEX = '#c27bff';
+const SHOCK_PASSES = [[12, STORM.main, 0.45], [5.5, STORM.light, 1], [2, '#ffffff', 1]];
+// Walls: from a gate's middle to the middle of the first piece, along the ring, so the ends of the
+// pieces tuck behind the gatehouse. And how long one piece takes to topple in a breach.
+const WALL_GAP = 50;
+const TUMBLE = 0.45;
+// A frog stands in for a unit: scale 1 for a foot unit, more for a big one. Its top is about this high.
+const FROG_TOP = -40;
+const frogScale = (u) => clamp((u.radius || 12) / 12, 1, 1.5);
+const isFrog = (u) => !!(u.status && u.status.frog > 0);
 
 // The part of a window the HUD does not cover, in CSS px: { x0, y0, x1, y1 }. Signs that must be
 // seen (trouble, and where your parties went) are kept inside it. The HUD may say what it leaves
@@ -295,6 +324,14 @@ const MARKS = {
     soft(g, [[-12, -9], [-9, -13], [-6, -10]], '#6fb64a', { lw: 1.2 });
     soft(g, [[12, -9], [9, -13], [6, -10]], '#6fb64a', { lw: 1.2 });
   }),
+  // Packed Lunch: a red lunch box with a handle, and a sandwich that will not quite fit in.
+  lunch: () => sprite('m|lunch', 24, 22, 12, 12, (g) => {
+    limb(g, [[-4, -5], [-4, -8], [4, -8], [4, -5]], 1.6, '#7a5236', { lw: 1.2 });
+    paint(g, (c) => { c.moveTo(-6, -4); c.quadraticCurveTo(-1, -10, 5, -5); c.lineTo(4, -3); c.lineTo(-5, -3); c.closePath(); }, '#f0cd8a', { lw: 1.3, light: false });
+    line(g, [[-5, -4.4], [4, -4.6]], '#6fbf4a', 1.4, { raw: true });
+    rrect(g, -9, -4, 18, 11, 2.5, '#e0453a', { lw: 1.6, shade: '#b53328' });
+    rrect(g, -2, -1.5, 4, 3, 0.8, '#f2c230', { lw: 1.1, light: false, shade: false });
+  }),
 };
 const MARK_ORDER = ['stun', 'burn', 'slow', 'weak', 'haste', 'cheer', 'mend'];
 
@@ -373,6 +410,17 @@ const PROJ = {
     line(g, [[0, -4], [0, 6]], '#6f7a22', 1);
     limb(g, [[0, -4.4], [1.5, -7], [3.5, -6.2]], 1.3, '#2f6e3a', { smooth: true, lw: 1 });
   }),
+  // A Mage's hex: a star of purple light with a short trail of sparks behind it. It wobbles in
+  // flight (see drawProjectiles).
+  hex: () => sprite('p|hex', 44, 28, 28, 14, (g) => {
+    for (const [x, y, r, a] of [[-23, 1.5, 1.8, 0.4], [-17, -2, 2.5, 0.55], [-11, 1.5, 3.2, 0.75]]) {
+      g.fillStyle = alpha(HEX, a); g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+    }
+    glow(g, 0, 0, 14, HEX, 0.8);
+    star(g, 0, 0, 9, '#b46cf2', { lw: 1.6, rot: 0.2 });
+    star(g, 0, 0, 4.6, '#efd9ff', { outline: false, light: false, shade: false, rot: 0.2 });
+    sparkle(g, 0, 0, 3, '#ffffff');
+  }),
 };
 const SPINS = { rock: 1, boulder: 1, cannonball: 1, acorn: 1, log: 1, stink: 1, pod: 1, goblin: 1 };
 const LOBBED = { rock: 1, cannonball: 1, acorn: 1, log: 1, stink: 1, pod: 1, goblin: 1, note: 1 };
@@ -409,6 +457,53 @@ const stinkLines = () => sprite('stinklines', 30, 30, 15, 26, (g) => {
 });
 
 const sparkleLine = (c) => PICS.sparkle(c);
+
+// Where a gate would go, for the Wall card: a little arch on two posts.
+const gateMark = (color) => sprite(`gatemark|${color}`, 34, 34, 17, 26, (g) => {
+  g.fillStyle = 'rgba(25,18,14,0.3)';
+  g.beginPath(); g.ellipse(0, 3, 14, 4, 0, 0, TAU); g.fill();
+  for (const s of [-1, 1]) rrect(g, s * 9 - 3, -16, 6, 19, 1.5, color, { lw: 1.6 });
+  paint(g, (c) => { c.moveTo(-12, -14); c.quadraticCurveTo(0, -30, 12, -14); c.lineTo(8, -13); c.quadraticCurveTo(0, -24, -8, -13); c.closePath(); }, color, { lw: 1.6 });
+});
+
+// Moonrise: the moon, early, pleased with everybody.
+const moonPic = () => sprite('moon', 80, 80, 40, 40, (g) => {
+  glow(g, 0, 0, 38, '#eef3ff', 0.7);
+  circle(g, 0, 0, 22, '#fff6d8', { lw: 2.2, shade: '#e8dcb4', light: '#ffffff' });
+  for (const [x, y, r] of [[-9, -8, 3.4], [8, 9, 2.6], [11, -6, 1.8]]) circle(g, x, y, r, '#eee2bc', { lw: 1.1, light: false, shade: false });
+  for (const s of [-1, 1]) line(g, [[s * 7 - 3, -1], [s * 7, 1], [s * 7 + 3, -1]], OUTLINE, 1.5, { smooth: true });
+  line(g, [[-5, 6], [0, 9], [5, 6]], OUTLINE, 1.5, { smooth: true });
+  for (const s of [-1, 1]) { g.fillStyle = 'rgba(255,140,150,0.4)'; g.beginPath(); g.arc(s * 11, 4, 2.6, 0, TAU); g.fill(); }
+});
+
+// Vines wrapped round a building (Overgrowth), w wide and h tall, the base at the anchor. A few
+// strands climb and cross, with leaves along them.
+function vineWrap(w, h) {
+  return sprite(`vines|${w}|${h}`, w + 16, h + 16, (w + 16) / 2, h + 8, (g) => {
+    const strands = 7;
+    for (let i = 0; i < strands; i++) {
+      const x0 = -w / 2 + (w * (i + 0.5)) / strands, lean = (i % 2 ? 1 : -1) * w * 0.22;
+      const pts = [];
+      for (let k = 0; k <= 6; k++) {
+        const t = k / 6;
+        pts.push([x0 + lean * t + Math.sin(t * 7 + i * 1.9) * w * 0.06, -h * t * (0.75 + 0.25 * hash(i * 3 + 1))]);
+      }
+      limb(g, pts, 3.4, '#5b8a2e', { smooth: true, lw: 1.5, light: '#8ed05c' });
+      for (let k = 1; k < pts.length; k += 1) {
+        const [x, y] = pts[k], s = (k + i) % 2 ? 1 : -1;
+        g.save(); g.translate(x + s * 4, y); g.rotate(s * 0.7 + hash(i * 7 + k) * 0.6 - 0.3);
+        soft(g, [[-5, 0], [-1.5, -3.6], [4.5, -1.5], [5, 0], [1.5, 3], [-2.5, 2.2]], k % 3 ? '#6fb64a' : '#8ed05c', { lw: 1.2 });
+        g.restore();
+      }
+    }
+    // A few blossoms, because vines are like that.
+    for (let i = 0; i < 4; i++) {
+      const x = (hash(i * 13 + 5) - 0.5) * w * 0.8, y = -h * (0.2 + 0.6 * hash(i * 17 + 2));
+      for (let p = 0; p < 5; p++) circle(g, x + Math.cos((p / 5) * TAU) * 2.4, y + Math.sin((p / 5) * TAU) * 2.4, 1.8, '#ffb0c8', { lw: 0.9, light: false, shade: false });
+      circle(g, x, y, 1.3, '#ffe08a', { outline: false, light: false, shade: false });
+    }
+  });
+}
 
 // -------------------------------------------------------------------------------------------------
 // Lines along roads
@@ -466,7 +561,7 @@ export function createRenderer(canvas) {
   const wasBuilt = new Set();          // spots that have had a building: their sign says AGAIN
   const told = new Set();
   const problems = [];
-  const stats = { units: 0, buildings: 0, props: 0, projectiles: 0, particles: 0, windows: 0, ms: 0, worldMs: 0 };
+  const stats = { units: 0, buildings: 0, props: 0, pieces: 0, projectiles: 0, particles: 0, windows: 0, ms: 0, worldMs: 0 };
 
   // Reused every frame, so the hot loops make no garbage.
   const pool = [];
@@ -479,6 +574,17 @@ export function createRenderer(canvas) {
   const tops = new Map();
   let colors = [];
   let tallest = -1;   // the tallest prop on this map, for culling
+  // Walls. Each zone's plan (game.wallPlan), and where the pieces stand round it for a faction,
+  // worked out once a game. Then, reused every window: what each wall in sight looks like now, and
+  // the units to draw again over the wall piece in front of them.
+  let plans = [];
+  const layouts = new Map();          // faction -> [zone index] -> { x, y, r, pieces, sorted, box } or null
+  const wallLooks = [];
+  const ghostAt = new Map();          // unit -> index in the list of the frontmost piece hiding it
+  const ghostQ = [];                  // [{ i, u }], by i
+  const pOpts = { built: 1, hurt: 0, variant: 0, scale: 1, alpha: 1 };
+  const lunchOn = [];                 // player id -> Packed Lunch is out, this frame
+  const wrapSeen = new Map();         // building id -> when it was first seen in vines
 
   function complain(what, err) {
     if (told.has(what)) return;
@@ -521,9 +627,69 @@ export function createRenderer(canvas) {
 
   function entry(i) {
     let e = pool[i];
-    if (!e) { e = { y: 0, t: 0, o: null }; pool[i] = e; }
+    if (!e) { e = { y: 0, t: 0, o: null, w: null }; pool[i] = e; }
     return e;
   }
+
+  // Where a zone's wall pieces stand, for a faction: round the ring between the gates, a step apart,
+  // the first and last WALL_GAP from each gate (see ringLayout in tools/gallery.html). variant is
+  // the piece's place, so neighbors differ. sorted is pieces and gates by y, for the ghost of a wall.
+  function layoutOf(zi, faction) {
+    let byZone = layouts.get(faction);
+    if (!byZone) { byZone = []; layouts.set(faction, byZone); }
+    let L = byZone[zi];
+    if (L !== undefined) return L;
+    L = null;
+    const plan = plans[zi];
+    if (plan && plan.r > 0 && Number.isFinite(plan.x)) {
+      const box = wallPieceBox(faction);
+      const step = box.step > 0 ? box.step : 40, r = plan.r;
+      const gates = plan.gates.map((c) => Math.atan2(c.y - plan.y, c.x - plan.x)).sort((a, b) => a - b);
+      const pieces = [];
+      const add = (a, v) => pieces.push({ a, v, x: plan.x + Math.cos(a) * r, y: plan.y + Math.sin(a) * r });
+      if (!gates.length) {
+        const n = Math.max(3, Math.round((TAU * r) / step));
+        for (let i = 0; i < n; i++) add((i / n) * TAU, i);
+      } else {
+        gates.forEach((g0, i) => {
+          const g1 = i + 1 < gates.length ? gates[i + 1] : gates[0] + TAU;
+          const a0 = g0 + WALL_GAP / r, a1 = g1 - WALL_GAP / r;
+          if (a1 <= a0) return;
+          const n = Math.ceil(((a1 - a0) * r) / step);
+          for (let k = 0; k <= n; k++) add(a0 + ((a1 - a0) * k) / n, i * 7 + k);
+        });
+      }
+      const sorted = [...pieces, ...plan.gates.map((c) => ({ gate: true, x: c.x, y: c.y }))].sort((a, b) => a.y - b.y);
+      L = { x: plan.x, y: plan.y, r, pieces, sorted, box };
+    }
+    byZone[zi] = L;
+    return L;
+  }
+
+  // How a wall looks now, in a reused object: whose, how far up, how hurt (its worst gate), and,
+  // for one coming down, its breach (fall).
+  function lookAt(i, faction, ci, built, hurt, fall, box) {
+    let o = wallLooks[i];
+    if (!o) { o = {}; wallLooks[i] = o; }
+    o.faction = faction; o.ci = ci; o.built = built; o.hurt = hurt; o.fall = fall; o.box = box;
+    return o;
+  }
+
+  function wallHurt(g, w) {
+    let worst = 0;
+    for (const id of w.gates) {
+      const b = g.buildingById(id);
+      if (!b) continue;
+      const built = Number.isFinite(b.built) ? b.built : 1;
+      const expect = b.maxHp * (built >= 1 ? 1 : RULES.buildStartHp + (1 - RULES.buildStartHp) * built);
+      const h = expect > 0 ? clamp(1 - b.hp / expect, 0, 1) : 0;
+      if (h > worst) worst = h;
+    }
+    return worst;
+  }
+
+  // The top of a unit as drawn now: a frog is short.
+  const headOf = (u) => (isFrog(u) ? FROG_TOP * frogScale(u) : topOf(u.faction, u.type, false));
   const byY = (a, b) => a.y - b.y;
 
   // ---- setup --------------------------------------------------------------------------------------
@@ -552,7 +718,9 @@ export function createRenderer(canvas) {
     terrain = null; minimap = null; tallest = -1;
     game = g || null;
     wasBuilt.clear();
+    layouts.clear(); wrapSeen.clear();
     fx = createFx({ seed, theme: game && game.map ? game.map.theme : 'meadow' });
+    plans = game && typeof game.wallPlan === 'function' && Array.isArray(game.zones) ? game.zones.map((z, i) => game.wallPlan(i)) : [];
     if (!game) return;
     terrain = createTerrain(game.map, game.nav, { seed });
     minimap = createMinimap(terrain);
@@ -573,9 +741,12 @@ export function createRenderer(canvas) {
     frameDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0;
     seenViews = frameViews.length ? frameViews.slice() : seenViews;
     frameViews.length = 0;
-    stats.units = 0; stats.buildings = 0; stats.props = 0; stats.projectiles = 0; stats.windows = 0; stats.worldMs = 0;
+    stats.units = 0; stats.buildings = 0; stats.props = 0; stats.pieces = 0; stats.projectiles = 0; stats.windows = 0; stats.worldMs = 0;
     fenced('effects', () => fx.step(Number.isFinite(dt) ? dt : 0, game));
     colors = game ? game.players.map((p) => (Number.isInteger(p.color) ? p.color : p.id)) : [];
+    lunchOn.length = 0;
+    if (game) for (const p of game.players) lunchOn.push(!!(p.super && p.super.id === 'lunch' && p.super.active > 0));
+    if (wrapSeen.size) for (const id of wrapSeen.keys()) { const b = game && game.buildingById ? game.buildingById(id) : null; if (!b || !(b.wrapT > 0)) wrapSeen.delete(id); }
     if (game && game.spots) for (const s of game.spots) if (s.building !== null && s.building !== undefined) wasBuilt.add(s.index);
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -642,6 +813,7 @@ export function createRenderer(canvas) {
     fenced('zones', () => drawZones(S));
     fenced('decals', () => fx.drawGround(ctx, wr, time));
     fenced('spots', () => drawSpots(S));
+    if (me !== null && armedWall(view)) fenced('wall plans', () => drawWallPlans(S));
     fenced('lines', () => drawLines(S));
     fenced('areas', () => drawAreas(S));
     ctx.setTransform(A, 0, 0, A, E, F);
@@ -657,11 +829,17 @@ export function createRenderer(canvas) {
     fenced('projectiles', () => drawProjectiles(S));
     ctx.setTransform(A, 0, 0, A, E, F);
     fenced('effects', () => fx.draw(ctx, wr, time));
+    if (fx.supers.length) {
+      ctx.setTransform(A, 0, 0, A, E, F);
+      fenced('supers', () => drawSupers(S));
+    }
 
     // From here on, CSS px.
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;
     artFrame(ctx);
+    if (fx.supers.length) fenced('washes', () => drawWashes(S));
+    ctx.globalAlpha = 1;
     fenced('zone names', () => drawZoneNames(S));
     if (me !== null) fenced('pennants', () => drawPennants(S));
     fenced('bars', () => drawBars(S));
@@ -710,11 +888,47 @@ export function createRenderer(canvas) {
 
   // ---- zones ---------------------------------------------------------------------------------------
 
+  // The footing of a wall: a band of trodden ground in the owner's color, under everything, so the
+  // ring reads from far off and the gaps between pieces do not look like holes.
+  function footing(x, y, r, c, a) {
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+    ctx.globalAlpha = 0.3 * a;
+    ctx.lineWidth = 34; ctx.strokeStyle = OUTLINE;
+    ctx.stroke();
+    ctx.globalAlpha = 0.42 * a;
+    ctx.lineWidth = 28; ctx.strokeStyle = '#8a7058';
+    ctx.stroke();
+    ctx.globalAlpha = 0.5 * a;
+    ctx.lineWidth = 18; ctx.strokeStyle = c.main;
+    ctx.stroke();
+    ctx.globalAlpha = 0.7 * a;
+    ctx.setLineDash([10, 14]);
+    ctx.lineWidth = 2.5; ctx.strokeStyle = c.light;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  function drawFootings(S) {
+    const { g, wr } = S;
+    for (const w of g.walls || []) {
+      if (!w || w.dead || !Number.isFinite(w.x) || !(w.r > 0)) continue;
+      if (outside(wr, w.x, w.y, w.r + 40)) continue;
+      footing(w.x, w.y, w.r, colorAt(colorIndexOf(w.owner)), 0.55 + 0.45 * clamp(w.built, 0, 1));
+    }
+    for (const b of fx.breaches) {
+      if (!Number.isFinite(b.x) || !(b.r > 0) || outside(wr, b.x, b.y, b.r + 40)) continue;
+      const a = clamp(1 - b.age / (BREACH_WAVE + TUMBLE), 0, 1);
+      if (a > 0) footing(b.x, b.y, b.r, colorAt(colorIndexOf(b.owner)), a);
+    }
+    ctx.globalAlpha = 1;
+  }
+
   function drawZones(S) {
     const { g, wr } = S;
     const theme = terrain.theme || THEMES.meadow;
     const fill = ZONE_FILL[g.map && g.map.theme] || ZONE_FILL.meadow;
     ctx.lineCap = 'round';
+    if ((g.walls && g.walls.length) || fx.breaches.length) drawFootings(S);
     for (const z of g.zones) {
       if (!Number.isFinite(z.x) || !Number.isFinite(z.r)) continue;
       if (outside(wr, z.x, z.y, z.r + 30)) continue;
@@ -782,9 +996,12 @@ export function createRenderer(canvas) {
     ctx.textBaseline = 'middle';
     ctx.font = `italic ${size}px ${SERIF}`;
     ctx.lineJoin = 'round';
-    for (const z of g.zones) {
-      if (!z.name || outside(wr, z.x, z.y + z.r, 40)) continue;
-      const sx = ox + z.x * zoom, sy = oy + (z.y + z.r) * zoom + size;
+    for (let zi = 0; zi < g.zones.length; zi++) {
+      const z = g.zones[zi];
+      // A walled zone's name goes under its wall, where it can be read.
+      const r = z.wall !== null && z.wall !== undefined && plans[zi] ? plans[zi].r + 20 : z.r;
+      if (!z.name || outside(wr, z.x, z.y + r, 40)) continue;
+      const sx = ox + z.x * zoom, sy = oy + (z.y + r) * zoom + size;
       ctx.globalAlpha = 0.85;
       ctx.lineWidth = 3.5; ctx.strokeStyle = OUTLINE;
       ctx.strokeText(z.name, sx, sy);
@@ -798,7 +1015,8 @@ export function createRenderer(canvas) {
 
   function drawSpots(S) {
     const { g, view, me, wr } = S;
-    const armed = me !== null && view.armed && view.armed.kind === 'building' ? view.armed.key : null;
+    // The Wall card goes on a zone, not a spot: the spots stay as they are (see drawWallPlans).
+    const armed = me !== null && view.armed && view.armed.kind === 'building' && view.armed.key !== 'wall' ? view.armed.key : null;
     const player = me !== null ? g.players[me] : null;
     const pc = player ? colorAt(colorIndexOf(me)) : NEUTRAL;
     const pulse = 0.5 + 0.5 * Math.sin(time * 5);
@@ -833,6 +1051,76 @@ export function createRenderer(canvas) {
         bOpts.alpha = 1;
       } else {
         blit(ctx, saleSign(wasBuilt.has(s.index)), s.x + 2, s.y - 2, 1);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ---- placing a wall ------------------------------------------------------------------------------
+
+  const armedWall = (view) => !!(view.armed && view.armed.kind === 'building' && view.armed.key === 'wall');
+
+  // The Wall card in hand: every zone this player could wall now gets a soft ring where the wall
+  // would stand, with a little arch where each gate would go. The zone under the cursor
+  // (view.hoverZone) gets a strong ring: lime over a ghost of the wall itself if it can be walled,
+  // red with red arches if not.
+  function drawWallPlans(S) {
+    const { g, view, me, wr } = S;
+    if (typeof g.canWall !== 'function') return;
+    const p = g.players[me];
+    const ci = colorIndexOf(me), pc = colorAt(ci);
+    const hz = Number.isInteger(view.hoverZone) ? view.hoverZone : null;
+    const pulse = 0.5 + 0.5 * Math.sin(time * 5);
+    ctx.lineCap = 'round';
+    for (let zi = 0; zi < plans.length; zi++) {
+      const plan = plans[zi];
+      if (!plan || !Number.isFinite(plan.x) || outside(wr, plan.x, plan.y, plan.r + 100)) continue;
+      const hover = hz === zi;
+      const can = g.canWall(me, zi);
+      if (!can.ok && !hover) continue;
+      if (!hover) {
+        ctx.globalAlpha = 0.5 + 0.3 * pulse;
+        ctx.setLineDash([22, 16]); ctx.lineDashOffset = -time * 18;
+        ctx.lineWidth = 10; ctx.strokeStyle = OUTLINE;
+        ctx.beginPath(); ctx.arc(plan.x, plan.y, plan.r, 0, TAU); ctx.stroke();
+        ctx.lineWidth = 6; ctx.strokeStyle = pc.light;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 0.85;
+        const m = gateMark(pc.light);
+        for (const c of plan.gates) blit(ctx, m, c.x, c.y, 1.3);
+        continue;
+      }
+      const col = can.ok ? LIME : NO;
+      if (can.ok && p) {
+        // A ghost of the wall as it would stand, gates and all, in this player's colors, with the
+        // lime ring over it.
+        const L = layoutOf(zi, p.faction);
+        if (L) {
+          pOpts.built = 1; pOpts.hurt = 0; pOpts.scale = 1; pOpts.alpha = 0.4 + 0.15 * pulse;
+          bOpts.built = 1; bOpts.time = time; bOpts.hurt = 0; bOpts.active = 0; bOpts.scale = 1; bOpts.alpha = 0.45 + 0.15 * pulse;
+          for (const o of L.sorted) {
+            if (outside(wr, o.x, o.y, 90)) continue;
+            if (o.gate) drawBuilding(ctx, p.faction, 'wall', ci, o.x, o.y, bOpts);
+            else { pOpts.variant = o.v; drawWallPiece(ctx, p.faction, ci, o.x, o.y, pOpts); }
+          }
+          pOpts.alpha = 1; bOpts.alpha = 1;
+        }
+      }
+      ctx.globalAlpha = 0.8;
+      ctx.lineWidth = 18; ctx.strokeStyle = OUTLINE;
+      ctx.beginPath(); ctx.arc(plan.x, plan.y, plan.r, 0, TAU); ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 10 + 3 * pulse; ctx.strokeStyle = col;
+      ctx.stroke();
+      ctx.setLineDash([18, 22]); ctx.lineDashOffset = -time * 30;
+      ctx.lineWidth = 3; ctx.strokeStyle = OFF_WHITE;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (!can.ok) {
+        ctx.globalAlpha = 0.9;
+        const m = gateMark(NO);
+        for (const c of plan.gates) blit(ctx, m, c.x, c.y, 1.3);
       }
     }
     ctx.globalAlpha = 1;
@@ -989,6 +1277,40 @@ export function createRenderer(canvas) {
 
   // ---- areas ----------------------------------------------------------------------------------------
 
+  // Overgrowth's vines, made once for each area: strands that wander out from near the middle
+  // toward the edge, as flat lists of x and y, and leaves along them in pairs (at: which point).
+  const vineCache = new WeakMap();
+  function vinesFor(a) {
+    let V = vineCache.get(a);
+    if (V) return V;
+    const strands = [], leaves = [];
+    const S = 11, N = 16, step = a.r * 0.068;
+    let most = 0;
+    for (let i = 0; i < S; i++) {
+      let head = (i / S) * TAU + (hash(a.id * 3 + i) - 0.5) * 0.5;
+      const d0 = a.r * (0.04 + 0.12 * hash(a.id + i * 5));
+      let x = a.x + Math.cos(head) * d0, y = a.y + Math.sin(head) * d0;
+      const ph = hash(a.id * 7 + i) * TAU, bend = 0.22 + 0.18 * hash(i * 11 + 3);
+      const pts = [x, y];
+      for (let j = 1; j < N; j++) {
+        head += Math.sin(j * 0.85 + ph) * bend;
+        const nx = x + Math.cos(head) * step, ny = y + Math.sin(head) * step;
+        if (Math.hypot(nx - a.x, ny - a.y) > a.r * 0.95) break;
+        x = nx; y = ny;
+        pts.push(x, y);
+        if (j % 2 === 1) for (const sd of [-1, 1]) {
+          const lr = head + sd * 1.15;
+          leaves.push({ x: x + Math.cos(lr) * 6, y: y + Math.sin(lr) * 6, rot: lr, ph: i * 1.7 + j + sd, k: 1.3 + hash(i * 31 + j + sd) * 0.6, at: j, light: (i + j + sd) % 3 === 0 });
+        }
+      }
+      most = Math.max(most, pts.length / 2);
+      strands.push(pts);
+    }
+    V = { strands, leaves, n: most };
+    vineCache.set(a, V);
+    return V;
+  }
+
   function drawAreas(S) {
     const { g, wr, A, E, F } = S;
     for (const a of g.areas) {
@@ -1107,6 +1429,50 @@ export function createRenderer(canvas) {
           ctx.setLineDash([]);
           break;
         }
+        case 'overgrowth': {
+          // Leafy vines creeping over the ground of the whole circle, out from the middle.
+          const grow = easeOut(clamp((dur - left) / 0.8, 0, 1));
+          const V = vinesFor(a);
+          const rr = a.r * (0.3 + 0.7 * grow);
+          ctx.globalAlpha = 0.26 * fade;
+          ctx.fillStyle = '#3d6a1e';
+          ctx.beginPath(); ctx.arc(a.x, a.y, rr, 0, TAU); ctx.fill();
+          ctx.globalAlpha = 0.85 * fade;
+          ctx.setLineDash([4, 14]); ctx.lineDashOffset = -time * 8;
+          ctx.lineWidth = 6; ctx.strokeStyle = '#8ed05c';
+          ctx.beginPath(); ctx.arc(a.x, a.y, rr, 0, TAU); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+          const reach = grow * V.n;
+          // Smooth strands: curves through the middles of the steps.
+          ctx.beginPath();
+          for (const pts of V.strands) {
+            const m = Math.min(pts.length / 2, Math.floor(reach) + 1);
+            if (m < 2) continue;
+            ctx.moveTo(pts[0], pts[1]);
+            for (let j = 1; j < m - 1; j++) ctx.quadraticCurveTo(pts[j * 2], pts[j * 2 + 1], (pts[j * 2] + pts[j * 2 + 2]) / 2, (pts[j * 2 + 1] + pts[j * 2 + 3]) / 2);
+            ctx.lineTo(pts[(m - 1) * 2], pts[(m - 1) * 2 + 1]);
+          }
+          for (const [w, col, al] of [[9, OUTLINE, 0.7], [5.5, '#5b8a2e', 1], [1.8, '#a8e07a', 1]]) {
+            ctx.globalAlpha = al * fade;
+            ctx.lineWidth = w; ctx.strokeStyle = col;
+            ctx.stroke();
+          }
+          const lf = PICS.leaf('#6fb64a'), lf2 = PICS.leaf('#8ed05c');
+          if (lf && lf2) {
+            ctx.globalAlpha = fade;
+            for (const L of V.leaves) {
+              if (L.at > reach) continue;
+              const rot = L.rot + Math.sin(time * 2.5 + L.ph) * 0.25;
+              const co = Math.cos(rot) * A, si = Math.sin(rot) * A;
+              ctx.setTransform(co, si, -si, co, E + A * L.x, F + A * L.y);
+              const s = L.light ? lf2 : lf;
+              ctx.drawImage(s.img, -s.ax * L.k, -s.ay * L.k, s.w * L.k, s.h * L.k);
+            }
+            ctx.setTransform(A, 0, 0, A, E, F);
+          }
+          break;
+        }
         case 'call': {
           ctx.globalAlpha = 0.5 * fade;
           ctx.setLineDash([10, 10]);
@@ -1170,9 +1536,68 @@ export function createRenderer(canvas) {
       const e = entry(n++); e.y = p.y; e.t = 0; e.o = p; list.push(e);
       stats.props++;
     }
+    const pieces = (g.walls && g.walls.length) || fx.breaches.length ? gatherWalls(S, n) : n;
     list.sort(byY);
+    if (pieces > n) findGhosts();
+    else ghostQ.length = 0;
+    stats.pieces += pieces - n;
     stats.units += visUnits.length;
     stats.buildings += visBuildings.length;
+  }
+
+  // Every wall piece in the window joins the sorted list (t 3), with a look shared by its wall.
+  // Walls coming down (fx.breaches) are still here while they tumble.
+  function gatherWalls(S, n) {
+    const { g, wr } = S;
+    const x0 = wr.x - 40, x1 = wr.x + wr.w + 40, y0 = wr.y - 20, y1 = wr.y + wr.h + 80;
+    let k = 0;
+    const push = (L, look) => {
+      for (const pc of L.pieces) {
+        if (pc.x < x0 || pc.x > x1 || pc.y < y0 || pc.y > y1) continue;
+        const e = entry(n++); e.y = pc.y; e.t = 3; e.o = pc; e.w = look; list.push(e);
+      }
+    };
+    for (const w of g.walls || []) {
+      if (!w || w.dead) continue;
+      const p = g.players[w.owner];
+      const L = p ? layoutOf(w.zone, p.faction) : null;
+      if (!L || outside(wr, L.x, L.y, L.r + 90)) continue;
+      push(L, lookAt(k++, p.faction, colors[w.owner] ?? w.owner, clamp(Number.isFinite(w.built) ? w.built : 1, 0, 1), wallHurt(g, w), null, L.box));
+    }
+    for (const b of fx.breaches) {
+      const p = g.players[b.owner];
+      const L = p ? layoutOf(b.zone, p.faction) : null;
+      if (!L || outside(wr, L.x, L.y, L.r + 90)) continue;
+      push(L, lookAt(k++, p.faction, colors[b.owner] ?? b.owner, 1, 2 / 3, b, L.box));
+    }
+    return n;
+  }
+
+  // A unit standing just behind a wall piece is drawn again, see-through, over the frontmost piece
+  // that hides it (pieces overlap, so only one of them should). The list is sorted by y, so only the
+  // entries just before a piece need a look.
+  function findGhosts() {
+    ghostAt.clear();
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (e.t !== 3) continue;
+      const pc = e.o, hw = e.w.box.w * 0.42, top = pc.y - (e.w.box.h - 18);
+      for (let j = i - 1; j >= 0; j--) {
+        const f = list[j];
+        if (f.y <= top) break;
+        if (f.t !== 2 || Math.abs(f.o.x - pc.x) > hw) continue;
+        ghostAt.set(f.o, i);
+      }
+    }
+    let n = 0;
+    for (const [u, i] of ghostAt) {
+      let q = ghostQ[n];
+      if (!q) { q = { i: 0, u: null }; ghostQ[n] = q; }
+      q.i = i; q.u = u; n++;
+    }
+    ghostQ.length = n;
+    if (n > 1) ghostQ.sort((a, b) => a.i - b.i);
+    ghostAt.clear();
   }
 
   function drawFeet() {
@@ -1197,6 +1622,7 @@ export function createRenderer(canvas) {
     const { A, E, F } = S;
     unitOpts.time = time;
     bOpts.time = time;
+    let gq = 0;
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
       const o = e.o;
@@ -1205,7 +1631,14 @@ export function createRenderer(canvas) {
         try { ctx.translate(o.x, o.y); o.draw(ctx, time); } catch (err) { complain('prop ' + o.kind, err); } finally { ctx.restore(); }
       } else if (e.t === 1) {
         drawOneBuilding(o);
+        if (o.wrapT > 0) drawVines(o);
         ghostsBehind(o, i);
+      } else if (e.t === 3) {
+        drawPiece(S, o, e.w);
+        while (gq < ghostQ.length && ghostQ[gq].i <= i) {
+          if (ghostQ[gq].i === i) ghost(ghostQ[gq].u);
+          gq++;
+        }
       } else {
         drawOneUnit(o, 1);
       }
@@ -1215,34 +1648,109 @@ export function createRenderer(canvas) {
 
   function drawOneUnit(o, fade) {
     const ci = colors[o.owner] ?? o.owner;
-    const t = animPhase(o.anim, o.animT, o.attackDur);
     let y = o.y;
     if (o.cheering) y -= Math.abs(Math.sin(time * 7 + o.id * 1.7)) * 9;
+    const a = (o.life > 0 && o.life < 0.5 ? 0.4 + o.life * 1.2 : 1) * fade;
+    // A frog for now: the frog, in the owner's color, looking the same way.
+    if (isFrog(o)) {
+      const was = ctx.globalAlpha;
+      ctx.globalAlpha = was * a;
+      drawFrog(ctx, ci, o.x, y, frogScale(o), time + o.id * 0.37, o.facing < 0 ? -1 : 1);
+      ctx.globalAlpha = was;
+      return;
+    }
+    const t = animPhase(o.anim, o.animT, o.attackDur);
     unitOpts.facing = o.facing < 0 ? -1 : 1;
-    unitOpts.alpha = (o.life > 0 && o.life < 0.5 ? 0.4 + o.life * 1.2 : 1) * fade;
+    unitOpts.alpha = a;
     drawUnit(ctx, o.faction, o.type, ci, o.anim, t, o.x, y, unitOpts);
+  }
+
+  // A unit drawn again over what hides it, see-through, with its owner's ring.
+  function ghost(u) {
+    const foot = footDisc(colors[u.owner] ?? u.owner, footBucket(u.radius));
+    ctx.globalAlpha = 0.55;
+    if (foot) blit(ctx, foot, u.x, u.y + 1, (u.radius || 12) / FOOT_SIZES[footBucket(u.radius)]);
+    ctx.globalAlpha = 1;
+    drawOneUnit(u, 0.5);
+    unitOpts.alpha = 1;
   }
 
   // Units standing behind a building (north of it, inside its picture) are drawn again on top of
   // it, see-through, with their owner's ring. So a child defending the keep sees who is knocking.
-  // The list is sorted by y, so only the entries just before this building need a look.
+  // The list is sorted by y, so only the entries just before this building need a look. A gate's
+  // doorway is open, so whoever is walking through it is seen already.
   function ghostsBehind(b, i) {
     const box = boxOf(b.faction, b.kind, true);
     const top = b.y + Math.max(topOf(b.faction, b.kind, true), -box.h + 12) + 10;
-    const hw = box.w * 0.42;
+    const hw = box.w * 0.42, door = b.kind === 'wall' ? 22 : -1;
     for (let j = i - 1; j >= 0; j--) {
       const e = list[j];
       if (e.y <= top) break;
       if (e.t !== 2) continue;
       const u = e.o;
-      if (u.y >= b.y || Math.abs(u.x - b.x) > hw) continue;
-      const foot = footDisc(colors[u.owner] ?? u.owner, footBucket(u.radius));
-      ctx.globalAlpha = 0.55;
-      if (foot) blit(ctx, foot, u.x, u.y + 1, (u.radius || 12) / FOOT_SIZES[footBucket(u.radius)]);
-      ctx.globalAlpha = 1;
-      drawOneUnit(u, 0.5);
+      const dx = Math.abs(u.x - b.x);
+      if (u.y >= b.y || dx > hw || dx < door) continue;
+      ghost(u);
     }
     unitOpts.alpha = 1;
+    ctx.globalAlpha = 1;
+  }
+
+  // One piece of a wall. A wall coming down tumbles in a wave from the gate that broke: each piece
+  // hops, tips away from the middle of the ring, and sinks into the ground.
+  function drawPiece(S, pc, look) {
+    pOpts.variant = pc.v; pOpts.scale = 1; pOpts.alpha = 1;
+    const f = look.fall;
+    if (!f) {
+      pOpts.built = look.built; pOpts.hurt = look.hurt;
+      drawWallPiece(ctx, look.faction, look.ci, pc.x, pc.y, pOpts);
+      return;
+    }
+    let d = Math.abs(((pc.a - f.origin) % TAU + TAU) % TAU);
+    if (d > Math.PI) d = TAU - d;
+    const t = clamp((f.age - (d / Math.PI) * BREACH_WAVE) / TUMBLE, 0, 1);
+    if (t >= 1) return;
+    pOpts.hurt = t > 0 ? 1 : look.hurt;
+    pOpts.built = 1 - easeIn(clamp((t - 0.25) / 0.75, 0, 1));
+    pOpts.alpha = t > 0.75 ? 1 - (t - 0.75) / 0.25 : 1;
+    const c = Math.cos(pc.a);
+    const side = Math.abs(c) > 0.3 ? Math.sign(c) : pc.v % 2 ? 1 : -1;
+    const tilt = side * 0.75 * easeIn(t), hop = Math.sin(clamp(t / 0.35, 0, 1) * Math.PI) * 10;
+    const { A, E, F } = S;
+    const co = Math.cos(tilt) * A, si = Math.sin(tilt) * A;
+    ctx.setTransform(co, si, -si, co, E + A * pc.x, F + A * (pc.y - hop));
+    drawWallPiece(ctx, look.faction, look.ci, 0, 0, pOpts);
+    ctx.setTransform(A, 0, 0, A, E, F);
+    pOpts.alpha = 1;
+  }
+
+  // A building in vines (Overgrowth): vines climb it from the ground, and their leaves rustle.
+  function drawVines(b) {
+    const box = boxOf(b.faction, b.kind, true);
+    const top = topOf(b.faction, b.kind, true, Number.isFinite(b.built) && b.built < 1 ? b.built : 1);
+    const w = Math.round(box.w * 0.72 / 10) * 10, h = Math.round(clamp(-top - 6, 30, box.h - 12) / 10) * 10;
+    let seen = wrapSeen.get(b.id);
+    if (seen === undefined || seen > time) { seen = time; wrapSeen.set(b.id, seen); }
+    const grow = easeOut(clamp((time - seen) / 0.6, 0, 1));
+    const fade = clamp(b.wrapT / 0.5, 0, 1);
+    const s = vineWrap(w, h);
+    if (!s || !(grow > 0)) return;
+    ctx.globalAlpha = fade;
+    // It climbs from the ground up: only the bottom of the picture, at first.
+    const sh = s.h * grow, ih = s.img.height * grow;
+    ctx.drawImage(s.img, 0, s.img.height - ih, s.img.width, ih, b.x - s.ax, b.y - s.ay + s.h - sh, s.w, sh);
+    const leaf = PICS.leaf('#8ed05c');
+    if (leaf && grow >= 1) {
+      for (let i = 0; i < 6; i++) {
+        const lx = b.x + (hash(b.id * 7 + i) - 0.5) * w, ly = b.y - h * (0.15 + 0.75 * hash(b.id * 13 + i * 3));
+        const rot = Math.sin(time * 9 + i * 2.1 + b.id) * 0.5 + (i % 2 ? 0.6 : -0.6);
+        const co = Math.cos(rot), si = Math.sin(rot);
+        ctx.save();
+        ctx.transform(co, si, -si, co, lx, ly);
+        blit(ctx, leaf, 0, 0, 1.1);
+        ctx.restore();
+      }
+    }
     ctx.globalAlpha = 1;
   }
 
@@ -1296,6 +1804,7 @@ export function createRenderer(canvas) {
       if (!s) continue;
       if (SPINS[kind]) rot = time * (kind === 'goblin' ? 7 : 10) + p.id;
       else if (kind === 'note') rot = Math.sin(time * 8 + p.id) * 0.4;
+      else if (kind === 'hex') { rot += Math.sin(time * 13 + p.id) * 0.3; k = 1.2 + 0.16 * Math.sin(time * 21 + p.id * 1.7); }
       if (LOBBED[kind] && z > 4 && shadow) {
         ctx.globalAlpha = clamp(0.5 - z / 600, 0.15, 0.5);
         blit(ctx, shadow, p.x, p.y, 0.28);
@@ -1319,6 +1828,92 @@ export function createRenderer(canvas) {
     }
   }
 
+  // ---- supers ----------------------------------------------------------------------------------------
+
+  // In world units, over the effects: a sparkle on every unit Moonrise mended, and a bolt from above
+  // onto every unit Static Shock struck. Both are drawn, not spawned, so a whole army costs no
+  // particles.
+  function drawSupers(S) {
+    const { g, wr } = S;
+    for (const r of fx.supers) {
+      if (r.id === 'moonrise') {
+        const s = PICS.sparkle('#a9c2ff');
+        if (!s) continue;
+        let n = 0;
+        for (const id of r.units) {
+          const u = g.unitById(id);
+          if (!u || outside(wr, u.x, u.y, 60)) continue;
+          const t = (r.age - hash(id * 3.7) * 0.6) / 1.2;
+          if (t <= 0 || t >= 1) continue;
+          ctx.globalAlpha = Math.sin(t * Math.PI);
+          const top = headOf(u);
+          blit(ctx, s, u.x + Math.sin(time * 5 + id) * 8, u.y + top * 0.6 - t * 26, 1.3 + 0.6 * Math.sin(t * Math.PI));
+          if (++n >= 240) break;
+        }
+      } else if (r.id === 'shock') {
+        const pts = r.pts;
+        ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+        const glint = PICS.sparkle(STORM.pale);
+        let n = 0;
+        for (let i = 0; i + 1 < pts.length; i += 2) {
+          const x = pts[i], y = pts[i + 1];
+          if (outside(wr, x, y, 80)) continue;
+          const t = (r.age - hash(i * 1.3 + 7) * 0.3) / 0.4;
+          if (t <= 0 || t >= 1) continue;
+          // A zigzag from high up and a little to one side, down to the unit's shoulders.
+          ctx.beginPath();
+          const sx = x + (hash(i + 3) - 0.5) * 60, sy = y - 300, ex = x, ey = y - 28;
+          ctx.moveTo(sx, sy);
+          for (let j = 1; j < 6; j++) {
+            const f = j / 6;
+            ctx.lineTo(sx + (ex - sx) * f + (hash(i * 7 + j) - 0.5) * 34, sy + (ey - sy) * f);
+          }
+          ctx.lineTo(ex, ey);
+          const a = 1 - t;
+          for (const [w, col, al] of SHOCK_PASSES) {
+            ctx.globalAlpha = a * al;
+            ctx.lineWidth = w; ctx.strokeStyle = col;
+            ctx.stroke();
+          }
+          ctx.globalAlpha = a;
+          if (glint) blit(ctx, glint, ex, ey, 1.6);
+          if (++n >= 160) break;
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // In screen px, over the whole window: Moonrise's pale wash and its moon (kept clear of the
+  // HUD), and Static Shock's flash.
+  function drawWashes(S) {
+    const { rect, ts } = S;
+    for (const r of fx.supers) {
+      if (r.id === 'moonrise') {
+        const f = r.age < 0.35 ? r.age / 0.35 : clamp(1 - (r.age - 0.35) / (r.life - 0.35), 0, 1);
+        ctx.globalAlpha = 0.2 * f;
+        ctx.fillStyle = '#8796dc';
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+        const m = moonPic();
+        if (!m) continue;
+        const box = S.clear || { x0: rect.x, y0: rect.y, x1: rect.x + rect.w, y1: rect.y + rect.h };
+        const k = 1.1 * ts;
+        const mx = Math.max(box.x0 + 50 * k, Math.min(box.x1 - 50 * k, rect.x + rect.w * 0.26));
+        const rise = easeOut(clamp(r.age / 1.2, 0, 1));
+        const my = Math.max(box.y0, rect.y) + 50 * k + (1 - rise) * 40 * k;
+        ctx.globalAlpha = f;
+        blit(ctx, m, mx, my, k);
+      } else if (r.id === 'shock') {
+        const f = clamp(1 - r.age / 0.3, 0, 1);
+        if (!(f > 0)) continue;
+        ctx.globalAlpha = 0.32 * f;
+        ctx.fillStyle = STORM.light;
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
   // ---- signs over heads (CSS px) --------------------------------------------------------------------
 
   function drawPennants(S) {
@@ -1329,7 +1924,7 @@ export function createRenderer(canvas) {
       const lit = picked === u.party;
       const s = pennant(u.party, lit);
       if (!s) continue;
-      const top = topOf(u.faction, u.type, false);
+      const top = headOf(u);
       const hop = u.cheering ? Math.abs(Math.sin(time * 7 + u.id * 1.7)) * 9 : 0;
       const sx = ox + u.x * zoom + 2 * k, sy = oy + (u.y + top - hop) * zoom - 2 * k;
       ctx.globalAlpha = picked === null ? 0.92 : lit ? 1 : 0.4;
@@ -1414,7 +2009,7 @@ export function createRenderer(canvas) {
     for (const u of visUnits) {
       if (!(u.hp < u.maxHp - 0.5) && u !== cu) continue;
       const c = colorAt(colors[u.owner] ?? u.owner);
-      const top = topOf(u.faction, u.type, false);
+      const top = headOf(u);
       // Unit bars shrink with the zoom, so a crowd seen from far off is not all bars.
       const w = Math.max(12, Math.round((16 + (u.radius || 12)) * Math.min(k, zoom * 1.05))), h = Math.max(3, Math.round(4 * Math.min(1, zoom + 0.2)));
       const sx = ox + u.x * zoom, sy = oy + (u.y + top) * zoom - 7 * k - (me !== null && u.owner === me && Number.isInteger(u.party) ? 20 * k : 0);
@@ -1452,13 +2047,19 @@ export function createRenderer(canvas) {
         ctx.globalAlpha = 1;
         blit(ctx, s, sx, footY + 2 * zoom, zoom * (u.radius / 12) * 0.95);
       }
-      let n = 0;
+      // Packed Lunch: a lunch box at the end of the row, for as long as it lasts.
+      const lunch = lunchOn[u.owner] === true;
+      let n = lunch ? 1 : 0;
       for (const m of MARK_ORDER) if (st[m] > 0) n++;
       if (!n) continue;
-      const top = topOf(u.faction, u.type, false);
+      const top = headOf(u);
       const bump = (me !== null && u.owner === me && Number.isInteger(u.party) ? 20 * k : 0) + ((u.hp < u.maxHp - 0.5) || u === S.cursorUnit ? 8 * k : 0);
       const y = oy + (u.y + top) * zoom - 14 * k - bump;
       let i = 0;
+      if (lunch) {
+        const s = MARKS.lunch();
+        blit(ctx, s, sx + (n - 1 - (n - 1) / 2) * 17 * k, y - 2 * k + Math.sin(time * 3 + u.id) * 2.2 * k, k);
+      }
       for (const m of MARK_ORDER) {
         if (!(st[m] > 0)) continue;
         const x = sx + (i - (n - 1) / 2) * 17 * k;
@@ -1600,22 +2201,26 @@ export function createRenderer(canvas) {
     ctx.globalAlpha = 1;
   }
 
+  // The circle the action would cover, at the cursor, while it is ready. With the super in hand
+  // (view.aimingSuper), the super's circle instead, in gold, if it has one.
   function drawActionRing(S) {
     const { g, view, me, zoom, ox, oy } = S;
     const p = g.players[me];
-    if (!p || !p.alive || !p.action || g.phase !== 'fight') return;
-    if (!(p.action.cooldown <= 0) || !(p.action.radius > 0)) return;
+    if (!p || !p.alive || g.phase !== 'fight') return;
+    const sp = view.aimingSuper ? p.super : null;
+    const what = sp || p.action;
+    if (!what || !(what.cooldown <= 0) || !(what.radius > 0)) return;
     const cur = view.cursor;
     if (!cur || !Number.isFinite(cur.x) || !Number.isFinite(cur.y)) return;
     const c = colorAt(colors[me] ?? me);
-    const sx = ox + cur.x * zoom, sy = oy + cur.y * zoom, r = p.action.radius * zoom;
+    const sx = ox + cur.x * zoom, sy = oy + cur.y * zoom, r = what.radius * zoom;
     ctx.globalAlpha = 0.55;
-    ctx.setLineDash([12, 9]);
+    ctx.setLineDash(sp ? [18, 9] : [12, 9]);
     ctx.lineDashOffset = -time * 24;
-    ctx.lineWidth = 4.5; ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = sp ? 6 : 4.5; ctx.strokeStyle = OUTLINE;
     ctx.beginPath(); ctx.arc(sx, sy, r, 0, TAU); ctx.stroke();
-    ctx.globalAlpha = 0.8;
-    ctx.lineWidth = 2.5; ctx.strokeStyle = c.light;
+    ctx.globalAlpha = 0.85;
+    ctx.lineWidth = sp ? 3.5 : 2.5; ctx.strokeStyle = sp ? '#f2c230' : c.light;
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;

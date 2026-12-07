@@ -10,9 +10,9 @@
 import {
   OUTLINE, TAU, clamp, lerp, ease, easeIn, wave, strike, loop, hash, shade, mix, alpha, at, clipped,
   paint, rrect, ellipse, circle, poly, rpoly, soft, blob, limb, line, dot, eyes, mouth, star, sparkle,
-  roundPath, ellipsePath, smoothPath, blobPath,
+  roundPath, ellipsePath, smoothPath, blobPath, rrectPath,
 } from '../draw.js';
-import { folk, idlePose, walkPose, throwPose, rising, cracks, smoke, flagpole, gable } from './shared.js';
+import { folk, idlePose, walkPose, throwPose, rising, cracks, smoke, flagpole, gable, wallGate } from './shared.js';
 
 // The Elementals palette.
 const E = {
@@ -21,7 +21,9 @@ const E = {
   basalt: '#4f4a54', basaltArm: '#5f5a66',
   coal: '#4b4649',
   lava: '#8c7f7c',            // the Lava Lobber's warm rock
+  crag: '#a19a8c', cragDark: '#837c6f',   // the Crag's old, weathered granite
   moss: '#7aa84e', lichen: '#d6d98f',
+  twig: '#9a6b3c', robin: '#a8703d', robinBreast: '#f08a4b',
   wind: '#e7eff7', windShade: '#b5c6d8', windLine: '#93a9c0',
   cloud: '#7c8096', cloudLight: '#aeb2c4', beard: '#eceef5',
   iron: '#6f7782', wood: '#8a5a34', copper: '#d0874a', paper: '#fffdf5', dust: '#e6dcc6',
@@ -32,6 +34,7 @@ const HOT = {
   ember: { main: '#ff8a2b', deep: '#e0561f', light: '#ffd166', pale: '#fff3c4' },
   ice: { main: '#7fd3ff', deep: '#3d9fd6', light: '#d4f2ff', pale: '#f4fcff' },
   storm: { main: '#9b6bff', deep: '#6a3fd1', light: '#d6c4ff', pale: '#f3edff' },
+  wisp: { main: '#fff1b8', deep: '#eccb6e', light: '#fffbe8', pale: '#ffffff' },
 };
 
 // ---------------------------------------------------------------------------------------------------
@@ -141,15 +144,17 @@ function flame(ctx, x, y, w, h, s = 0, o = {}) {
 // Heads, hats, and knitwear
 // ---------------------------------------------------------------------------------------------------
 
+// The outline of a rock head, in head radii. The Crag's is craggier.
+const ROCK_HEAD = [[-1.02, -0.3], [-0.74, -0.94], [0.08, -1.08], [0.84, -0.84], [1.1, -0.18], [1.12, 0.5], [0.78, 0.98], [0.02, 1.04], [-0.74, 0.86], [-1.1, 0.34]];
+
 // A rock for a head: lumpy, with a brow, dot eyes, and no nose to speak of.
 // o.eyeColor makes the eyes glow. o.glowMouth gives a mouth full of fire.
+// o.outline and o.round change the shape: points in head radii, and how round the corners are.
 function rockHead(fill, o = {}) {
   return (c, H) => {
     const r = H.r, P = H.P || {};
-    const build = (cc) => roundPath(cc, [
-      [-r * 1.02, -r * 0.3], [-r * 0.74, -r * 0.94], [r * 0.08, -r * 1.08], [r * 0.84, -r * 0.84], [r * 1.1, -r * 0.18],
-      [r * 1.12, r * 0.5], [r * 0.78, r * 0.98], [r * 0.02, r * 1.04], [-r * 0.74, r * 0.86], [-r * 1.1, r * 0.34],
-    ], r * 0.34);
+    const pts = (o.outline || ROCK_HEAD).map(([u, v]) => [r * u, r * v]);
+    const build = (cc) => roundPath(cc, pts, r * (o.round ?? 0.34));
     paint(c, build, fill, { sd: r * 0.3, ld: 1.6 });
     speckle(c, build, -r, -r, r * 1.6, r * 2, o.seed ?? 3, shade(fill, -0.28), 5);
     // A crack down one cheek, and a chip off the jaw.
@@ -635,6 +640,112 @@ const stormcaller = {
 };
 
 // ---------------------------------------------------------------------------------------------------
+// Wisp: a ball of pale light in a wizard's hat much too small for it. It floats, it trails
+// sparkles, and when it casts it goes off like a lamp somebody sat on. The hat goes with it.
+// ---------------------------------------------------------------------------------------------------
+
+// The ball's radius, and the hat's, which is not as big as it ought to be.
+const WISP_R = 14, WISP_HAT = 11;
+
+// The tiny hat, in the owner's color. Origin is the middle of the brim; r is the ball's radius.
+function wizardHat(ctx, r, col) {
+  // The point is left sharp: arcTo on a corner that narrow flings its line off across the box.
+  const cone = (c) => roundPath(c, [
+    [-r * 0.5, 0, 1.5], [-r * 0.38, -r * 0.6, 3], [-r * 0.6, -r * 1.36, 0], [r * 0.1, -r * 0.6, 3], [r * 0.48, 0, 1.5],
+  ]);
+  paint(ctx, cone, col.main, { shade: col.dark, light: col.light, sd: 2.2, ld: 1.2 });
+  clipped(ctx, cone, (c) => { c.fillStyle = col.light; c.fillRect(-r, -r * 0.3, r * 2, r * 0.17); });
+  paint(ctx, cone, null);
+  star(ctx, r * 0.05, -r * 0.6, r * 0.2, '#ffd84a', { lw: 1.3, light: false, sd: 0.6, rot: 0.2 });
+  ellipse(ctx, -r * 0.02, 0, r * 0.68, r * 0.19, col.main, { shade: col.dark, light: col.light, sd: 1.2, ld: 0.8 });
+}
+
+// Sparkles drifting off the back of the ball and fading. u runs 0..1 along the trail, so a loop of
+// the animation hands each sparkle on to the next.
+// Big ones get an outline so they show on snow; little ones are plain twinkles, or they read as specks.
+function wispTrail(ctx, x, y, r, col, t, o = {}) {
+  const n = 4, reach = o.reach ?? 18, drop = o.drop ?? 9;
+  for (let i = 0; i < n; i++) {
+    const u = (((t + i / n) % 1) + 1) % 1;
+    const sx = x - r * 1.25 - u * reach, sy = y + r * 0.42 + u * drop + Math.sin(TAU * (u + i * 0.3)) * 1.6;
+    const s = (1 - u) * 3.6 + 1.6;
+    if (s > 4.2) star(ctx, sx, sy, s, HOT.wisp.light, { points: 4, inner: 0.52, lw: 1.2, shade: false, light: false, rot: u * 0.5 });
+    else sparkle(ctx, sx, sy, s + 0.8, i % 2 ? col.light : HOT.wisp.light);
+  }
+}
+
+const wisp = {
+  w: 92, h: 86,
+  draw(ctx, p) {
+    const col = p.color, t = p.t || 0;
+    const walk = p.anim === 'walk', atk = p.anim === 'attack';
+    const k = atk ? strike(t) : 0, up = Math.max(0, -k), dn = Math.max(0, k);
+    let x = 0, y = -29, sq = 0, lean = 0, size = 1, hatUp = 0, hatTilt = -0.18;
+    if (walk) {
+      // Two little hops a loop, the way it walks: squashed at the bottom, stretched on the way up.
+      const a = t * TAU * 2;
+      y -= 3 * (0.5 - 0.5 * Math.cos(a));
+      sq = 0.08 * Math.cos(a);
+      lean = 0.14;
+      hatTilt = -0.28 - Math.sin(a) * 0.08;
+      hatUp = Math.max(0, -Math.sin(a)) * 1.4;
+    } else if (atk) {
+      // It draws itself in, dims, and screws up its eyes. Then it goes off.
+      x = -4 * up + 6 * dn;
+      y += up * 2 - dn * 1.5;
+      size = 1 - 0.14 * up + 0.14 * dn;
+      sq = up * 0.08 - dn * 0.07;
+      lean = -0.16 * up + 0.18 * dn;
+      hatUp = dn * 9;
+      hatTilt = -0.18 - dn * 0.5 + up * 0.1;
+    } else {
+      y -= wave(t) * 1.6;
+      sq = wave(t) * 0.035;
+    }
+    const r = WISP_R * size;
+
+    // Its light, in the owner's color: a ring round the ball, and a great flare when it casts. The
+    // outer spikes are the full color, so two players' Wisps are told apart even on snow.
+    if (dn > 0.3) {
+      burst(ctx, x, y, r * (1.75 + dn * 0.45), col.main, { points: 12, inner: 0.62, rot: t * 2 });
+      burst(ctx, x, y, r * (1.55 + dn * 0.38), col.light, { points: 12, inner: 0.66, rot: t * 2 + 0.26 });
+      burst(ctx, x, y, r * (1.3 + dn * 0.3), HOT.wisp.light, { points: 12, inner: 0.7, rot: t * 2 });
+    } else {
+      const spin = walk ? t : 0.1;
+      burst(ctx, x, y, r * (1.6 - up * 0.2), col.main, { points: 12, inner: 0.74, rot: spin });
+      burst(ctx, x, y, r * (1.32 - up * 0.16), col.light, { points: 12, inner: 0.84, rot: spin + 0.26 });
+    }
+
+    // The trail, over the light and under the ball. It streams out on the move and gets sucked in
+    // on the wind-up.
+    if (!atk || t >= 0.62) wispTrail(ctx, x, y, r, col, walk ? t * 2 : t, walk ? { reach: 24, drop: 7 } : {});
+    else wispTrail(ctx, x, y, r, col, 1 - t * 2, { reach: 16 * (1 - up * 0.7), drop: 9 * (1 - up * 0.7) });
+
+    at(ctx, x, y, lean, (c) => {
+      // The ball, with a brighter middle.
+      circle(c, 0, 0, r, HOT.wisp.main, { shade: HOT.wisp.deep, light: HOT.wisp.pale, sd: r * 0.3, ld: r * 0.2 });
+      circle(c, -r * 0.24, -r * 0.24, r * 0.4, HOT.wisp.light, { outline: false, shade: false, light: false });
+      // A face.
+      ellipse(c, r * 0.16, r * 0.38, r * 0.2, r * 0.12, alpha('#ff6f6f', 0.4), { outline: false, shade: false, light: false });
+      eyes(c, r * 0.4, -r * 0.02, { gap: r * 0.52, r: Math.max(1.4, r * 0.17), shut: up > 0.4, brow: up > 0.4 ? 1 : 0, look: atk ? 0.8 : 0.4 });
+      mouth(c, r * 0.5, r * 0.5, dn > 0.3 ? 'o' : up > 0.4 ? 'flat' : 'smile', r * 0.2);
+      // The hat, which is not big enough and knows it.
+      at(c, -r * 0.1, -r * 0.92 - hatUp, hatTilt, (h) => wizardHat(h, WISP_HAT, col));
+    }, [1 + sq, 1 - sq]);
+
+    // The flare throws sparkles forward.
+    if (atk && t >= 0.5 && t < 0.75) {
+      const u = (t - 0.5) / 0.25;
+      for (let i = 0; i < 3; i++) {
+        const a = -0.5 + i * 0.5;
+        const d = r * 1.6 + u * 12;
+        star(ctx, x + Math.cos(a) * d, y + Math.sin(a) * d, 5.6 - u * 1.8, i === 1 ? HOT.wisp.light : col.light, { points: 4, inner: 0.5, lw: 1.3, shade: false, light: false });
+      }
+    }
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------
 // Magma Brute: a hill of hot rock in boxing gloves and shorts. Gives warm hugs. Please do not.
 // ---------------------------------------------------------------------------------------------------
 
@@ -718,6 +829,218 @@ const magmabrute = {
         }
       });
     }
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------
+// Crag: a big old rock golem in a knitted tank top, moss on its shoulders and a robin nesting on its
+// head. It has stood on the same hill for a hundred years, and it tries very hard not to wake the bird.
+// ---------------------------------------------------------------------------------------------------
+
+const CRAG = 1.18;
+// A craggier head than a Pebble's: a cliff for a brow and a jut of a jaw.
+const CRAG_HEAD = [[-1.0, -0.22], [-0.84, -0.8], [-0.36, -0.94], [-0.06, -1.14], [0.36, -0.92], [0.84, -0.98], [1.1, -0.42], [1.14, 0.28], [1.04, 0.84], [0.42, 1.06], [-0.32, 0.98], [-0.9, 0.68]];
+
+// A boulder of a shoulder with a cap of moss on it.
+function mossyShoulder(ctx, x, y, r, fill, seed) {
+  const build = (c) => blobPath(c, x, y, r, r * 0.86, 7, 0.14, seed);
+  paint(ctx, build, fill, { sd: r * 0.32, ld: 1.4 });
+  clipped(ctx, build, (c) => {
+    soft(c, [[x - r * 1.3, y], [x - r * 0.7, y - r * 1.2], [x + r * 0.5, y - r * 1.3], [x + r * 1.3, y - r * 0.2], [x + r * 0.7, y + r * 0.1], [x + r * 0.2, y - r * 0.15], [x - r * 0.3, y + r * 0.3], [x - r * 0.9, y + r * 0.1]],
+      E.moss, { lw: 1.4, sd: 1.2, shade: shade(E.moss, -0.22), light: shade(E.moss, 0.3), ld: 1 });
+  });
+  paint(ctx, build, null);
+}
+
+// A crag for a near shoulder: a jagged rock capping the top of the arm, with moss over its top.
+// Long down the arm and pointed on top, so it reads as part of the arm and not as a ball held up.
+// x, y is the shoulder; d is the way the arm runs, as a unit vector.
+function cragShoulder(ctx, x, y, d, fill, seed) {
+  at(ctx, x, y, Math.atan2(-d[0], d[1]), (c) => {
+    // In here +y runs down the arm, and +x is its top side.
+    const pts = [[-4.6, 8, 2], [-5.4, 1, 2.4], [-3.4, -3.6, 1.6], [0.4, -6.2, 0.6], [3.2, -3.2, 1.4], [6, -1.6, 0.6], [5.6, 4.6, 2], [3.2, 10, 2], [-1.2, 10.4, 2]];
+    const build = (cc) => roundPath(cc, pts);
+    paint(c, build, fill, { sd: 2.4, ld: 1.2 });
+    clipped(c, build, (cc) => {
+      soft(cc, [[-7, -2], [-4, -7.4], [1, -8.6], [6.4, -4.6], [4.4, -1.4], [2.6, -2.6], [0.6, -0.4], [-1.6, -2], [-4, 0]],
+        E.moss, { lw: 1.4, sd: 1.2, shade: shade(E.moss, -0.22), light: shade(E.moss, 0.3), ld: 1 });
+      line(cc, [[-2.6, 4.6], [0.2, 6.4], [-0.4, 9]], shade(fill, -0.32), 1);
+    });
+    paint(c, build, null);
+  });
+}
+
+// A ridge of crags up the back and over the far shoulder, so it looks like a bit of a mountain.
+function cragShards(c, J) {
+  const w = J.L.bodyW, h = J.L.bodyH;
+  for (const [x, y, len, ang, bw] of [[-w * 0.62, -h * 0.72, 11, -0.72, 8.5], [-w * 0.5, -h + 1, 15, -0.36, 9.5], [-w * 0.34, -h - 1, 12, -0.1, 8]]) {
+    const ca = Math.cos(ang), sa = Math.sin(ang), tip = [x + sa * len, y - ca * len];
+    rpoly(c, [[x - ca * bw / 2, y - sa * bw / 2], [tip[0], tip[1], 0.8], [x + ca * bw / 2, y + sa * bw / 2]], 1.6, shade(E.crag, -0.12), { sd: 1.8, ld: 1 });
+    line(c, [[x + ca * 0.8, y + sa * 0.8], [lerp(x, tip[0], 0.7) + ca * 0.6, lerp(y, tip[1], 0.7) + sa * 0.6]], shade(E.crag, -0.32), 1);
+  }
+}
+
+// A torso like a lump of hillside, with the far shoulder round the back.
+function cragTorso(c, J) {
+  const w = J.L.bodyW, h = J.L.bodyH;
+  mossyShoulder(c, -w * 0.52, -h + 2, 8, shade(E.crag, -0.12), 51);
+  const build = (cc) => roundPath(cc, [[-w * 0.62, -h + 1, 3], [-w * 0.3, -h - 2.5, 2], [w * 0.1, -h - 1, 2], [w * 0.5, -h + 0.5, 3], [w * 0.64, -h * 0.46, 3], [w * 0.5, 2.5, 2], [-w * 0.52, 2.5, 2], [-w * 0.68, -h * 0.5, 3]]);
+  paint(c, build, E.crag, { sd: 3.2 });
+  speckle(c, build, -w * 0.6, -h, w * 1.2, h, 57, shade(E.crag, -0.3), 6);
+}
+
+// A knitted tank top in the owner's color: ribbed at the hem and the neck, with cables up the front.
+function tankTop(col) {
+  return (c, J) => {
+    const w = J.L.bodyW, h = J.L.bodyH, top = -h + 1.5, bot = 3;
+    const v = [w * 0.13, -h * 0.5];
+    const build = (cc) => roundPath(cc, [[-w * 0.56, top + 2, 3], [-w * 0.14, top, 1.2], [v[0], v[1], 1.2], [w * 0.4, top, 1.2], [w * 0.6, top + 2.5, 3], [w * 0.55, bot, 2], [-w * 0.57, bot, 2]]);
+    paint(c, build, col.main, { shade: col.dark, light: col.light, sd: 2.8, ld: 1.4 });
+    clipped(c, build, (cc) => {
+      cc.fillStyle = col.dark;
+      cc.fillRect(-w, bot - 4, w * 2, 4);
+      cc.fillStyle = col.light;
+      for (let x = -w; x < w; x += 2.4) cc.fillRect(x, bot - 4, 0.8, 4);
+      for (const cx of [-w * 0.32, w * 0.34]) {
+        const pts = [];
+        for (let y = bot - 4; y > top - 3; y -= 2.6) pts.push([cx + (pts.length % 2 ? 1.3 : -1.3), y]);
+        line(cc, pts, col.dark, 1.1);
+      }
+      line(cc, [[-w * 0.14, top], v, [w * 0.4, top]], col.light, 2.8);
+    });
+    paint(c, build, null);
+  };
+}
+
+// A fist like a boulder, with knuckles.
+function boulderFist(fill) {
+  return (c) => {
+    stoneFist(fill, 1.55)(c);
+    line(c, [[-1.4, -3.4], [-1.2, 2.6]], shade(fill, -0.32), 1);
+  };
+}
+
+// A robin, the size of a fist. o.flap lifts its wings, o.alarm opens its eyes wide.
+function robin(ctx, x, y, s, o = {}) {
+  at(ctx, x, y, o.tilt || 0, (c) => {
+    poly(c, [[-2.8, -0.6], [-7.6, -3.8], [-6.8, 0.8]], shade(E.robin, -0.1), { lw: 1.3, light: false, sd: 0.8 });
+    if (o.flap) ellipse(c, -1.4, -3.6, 3.4, 1.8, shade(E.robin, -0.16), { rot: -0.9 - o.flap * 0.3, lw: 1.2, light: false, sd: 0.6 });
+    const body = (cc) => ellipsePath(cc, 0, 0, 4.4, 3.5);
+    paint(c, body, E.robin, { sd: 1, ld: 0.8, lw: 1.5 });
+    clipped(c, body, (cc) => { cc.beginPath(); ellipsePath(cc, 2.6, 1, 2.8, 2.8); cc.fillStyle = E.robinBreast; cc.fill(); });
+    paint(c, body, null, { lw: 1.5 });
+    circle(c, 3.2, -3.4, 2.6, E.robin, { lw: 1.5, sd: 0.8, light: false });
+    ellipse(c, 4.4, -2.6, 1.2, 1.1, E.robinBreast, { outline: false, shade: false, light: false });
+    poly(c, [[5.4, -4.1], [7.8, -3.5], [5.4, -2.8]], '#ffcf4a', { lw: 1.1, light: false, shade: false });
+    dot(c, 3.9, -4, o.alarm ? 0.95 : 0.7, OUTLINE);
+    ellipse(c, -0.8, -0.4, 2.8, 1.7, shade(E.robin, -0.12), { rot: o.flap ? -1.3 - o.flap * 0.4 : 0.2, lw: 1.2, light: false, sd: 0.6 });
+  }, s);
+}
+
+// The nest, in head space, with the robin in it. bird: { hop 0..1, flap, alarm, bob }.
+function birdNest(bird) {
+  return (c, H) => {
+    const r = H.r, y = -r * 0.9;
+    ellipse(c, -r * 0.05, y - r * 0.32, r * 0.8, r * 0.24, shade(E.twig, -0.3), { light: false, shade: false, lw: 2 });
+    robin(c, r * 0.02, y - r * 0.52 - (bird.hop || 0) * r * 0.7 + (bird.bob || 0), r / 10, { flap: bird.flap || 0, alarm: bird.alarm, tilt: bird.hop ? -0.15 : 0 });
+    const bowl = (cc) => {
+      cc.moveTo(-r * 0.94, y - r * 0.36);
+      cc.quadraticCurveTo(-r * 0.92, y + r * 0.16, -r * 0.05, y + r * 0.16);
+      cc.quadraticCurveTo(r * 0.86, y + r * 0.16, r * 0.84, y - r * 0.36);
+      cc.quadraticCurveTo(-r * 0.05, y - r * 0.14, -r * 0.94, y - r * 0.36);
+      cc.closePath();
+    };
+    paint(c, bowl, E.twig, { sd: 1.6, ld: 1 });
+    clipped(c, bowl, (cc) => {
+      for (let i = 0; i < 7; i++) {
+        const x0 = -r * 0.95 + i * r * 0.3;
+        line(cc, [[x0, y - r * 0.32], [x0 + r * 0.34, y + r * 0.14]], shade(E.twig, -0.32), 1);
+        line(cc, [[x0 + r * 0.3, y - r * 0.3], [x0 - r * 0.02, y + r * 0.1]], shade(E.twig, 0.25), 0.9);
+      }
+    });
+    paint(c, bowl, null);
+    // Twigs that would not go in.
+    limb(c, [[-r * 0.8, y - r * 0.28], [-r * 1.24, y - r * 0.56]], 1.4, E.twig, { lw: 1.3 });
+    limb(c, [[r * 0.7, y - r * 0.22], [r * 1.08, y - r * 0.44]], 1.4, E.twig, { lw: 1.3 });
+  };
+}
+
+function cragLook(col, bird) {
+  return {
+    headR: 10, bodyW: 24, bodyH: 21, legLen: 8.5, legW: 7.6, armLen: 15, armW: 7.2,
+    skin: E.crag, sleeve: E.crag, hand: E.crag, trousers: E.cragDark,
+    back: cragShards,
+    body: cragTorso,
+    overBody: tankTop(col),
+    head: rockHead(E.crag, { seed: 19, outline: CRAG_HEAD, round: 0.16 }),
+    hat: birdNest(bird),
+    // The near shoulder sits a little way down the arm, so it reads as the top of the arm and never
+    // covers the mouth.
+    front: (c, J) => {
+      const [sx, sy] = J.nearShoulder, [hx, hy] = J.P.nearHand, l = Math.hypot(hx - sx, hy - sy) || 1;
+      const d = [(hx - sx) / l, (hy - sy) / l];
+      cragShoulder(c, sx + d[0] * 2.5, sy + d[1] * 2.5 + 0.5, d, E.crag, 53);
+    },
+    boot: stoneFoot(E.cragDark),
+    nearItem: boulderFist(E.crag), nearOver: true,
+    farItem: boulderFist(shade(E.crag, -0.14)), farOver: true,
+  };
+}
+
+function cragPose(p) {
+  const t = p.t || 0, sh = [2.4, -21 + 4.5];
+  let pose;
+  if (p.anim === 'attack') {
+    // A hammer of a fist: swung back past the hip and up behind the head, then over and down.
+    const k = strike(t), up = Math.max(0, -k), dn = Math.max(0, k);
+    pose = idlePose(0, { breath: 1 });
+    if (k < 0) {
+      const a = lerp(1.1, 3.8, up), rr = lerp(16.8, 18, up);
+      pose.nearHand = [sh[0] + Math.cos(a) * rr, sh[1] + Math.sin(a) * rr];
+    } else pose.nearHand = [lerp(10, 18, dn), lerp(-1.5, -5, dn)];
+    pose.farHand = k < 0 ? [lerp(-7, 6, up), lerp(-1, -9, up)] : [lerp(-7, -9, dn), lerp(-1, -5, dn)];
+    pose.lean = k < 0 ? -up * 0.14 : dn * 0.24;
+    pose.squash = k < 0 ? -up * 0.05 : dn * 0.06;
+    pose.bob = k < 0 ? -up * 1.5 : dn * 1.2;
+    pose.nearFoot = [3.5 + dn * 3.5, 0];
+    pose.farFoot = [-3 - dn * 1.5, 0];
+    pose.headTilt = -up * 0.1 + dn * 0.08;
+    pose.brow = 1;
+    pose.mouth = k > 0.45 ? 'open' : k < -0.4 ? 'grit' : 'flat';
+  } else if (p.anim === 'walk') {
+    pose = walkPose(t, { stride: 5, lift: 3.4, bounce: 2.2, swing: 4.5, lean: 0.08 });
+    pose.nearHand = [9.5 - pose._s * 4.5, -1.5 - Math.abs(pose._s)];
+    pose.farHand = [-6 + pose._s * 4.5, -1.5 - Math.abs(pose._s)];
+    pose.brow = 0.4;
+  } else {
+    pose = idlePose(t, { breath: 1 });
+    pose.nearHand = [10, -1.5 - wave(t) * 0.6];
+    pose.farHand = [-7, -1 - wave(t) * 0.6];
+  }
+  pose.headY = -2;
+  pose.nearGrip = gripOf(sh, pose.nearHand);
+  pose.farGrip = gripOf([-2.6, sh[1]], pose.farHand);
+  return pose;
+}
+
+// What the robin is up to.
+function cragBird(p) {
+  const t = p.t || 0;
+  if (p.anim === 'attack') {
+    // It holds on through the wind-up, and goes up like a cork when the fist lands.
+    const hop = t >= 0.45 && t < 0.95 ? Math.sin(((t - 0.45) / 0.5) * Math.PI) : 0;
+    return { hop, flap: hop > 0.2 ? (Math.floor(t * 8) % 2 ? 1 : -1) : 0, alarm: t > 0.2 && t < 0.95 };
+  }
+  if (p.anim === 'walk') return { bob: Math.abs(Math.sin(t * TAU * 2)) * 0.8 };
+  return { bob: Math.max(0, wave(t)) * 0.6 };
+}
+
+const crag = {
+  w: 104, h: 94,
+  draw(ctx, p) {
+    const t = p.t || 0;
+    at(ctx, 0, 0, 0, (c) => folk(c, cragLook(p.color, cragBird(p)), cragPose(p)), CRAG);
+    if (p.anim === 'attack' && t >= 0.5 && t < 0.75) chips(ctx, 26, -1, (t - 0.5) / 0.25);
   },
 };
 
@@ -1481,6 +1804,116 @@ const specialArt = {
   },
 };
 
+// ----- The Humming Crystal (special2) --------------------------------------------------------------
+
+// The lean of the big crystal, and where its point ends up. live() hums from there.
+const HUM_LEAN = 0.05, HUM_BASE = -22, HUM_H = 92;
+const HUM_TIP = [Math.sin(HUM_LEAN) * HUM_H - 1.5, HUM_BASE - Math.cos(HUM_LEAN) * HUM_H];
+
+// One crystal in the owner's color: a long six-sided prism with a point, its foot at 0, 0. Three
+// faces show: a lit one on the left, the front, and one in shade. A paler light glows inside.
+function prism(ctx, w, h, col, o = {}) {
+  const hw = w / 2, sh = h - w * 0.85, tipX = -hw * 0.1;
+  const fl = -hw * 0.38, fr = hw * 0.42;   // the edges of the front face
+  const build = (c) => roundPath(c, [[-hw * 0.9, 1, 1], [-hw, -sh, 1.2], [tipX, -h, 1], [hw, -sh, 1.2], [hw * 0.9, 1, 1]]);
+  paint(ctx, build, col.main, { shade: false, light: false, outline: false });
+  clipped(ctx, build, (c) => {
+    c.fillStyle = col.light;
+    c.beginPath(); c.moveTo(-w, 4); c.lineTo(fl, 4); c.lineTo(fl, -sh - hw * 0.3); c.lineTo(tipX, -h); c.lineTo(-w, -h); c.closePath(); c.fill();
+    c.fillStyle = col.dark;
+    c.beginPath(); c.moveTo(w, 4); c.lineTo(fr, 4); c.lineTo(fr, -sh - hw * 0.2); c.lineTo(tipX, -h); c.lineTo(w, -h); c.closePath(); c.fill();
+    // The light inside: a pale sliver up the front face, brighter when it has just gone off.
+    c.fillStyle = mix(col.light, '#ffffff', o.bright ? 0.75 : 0.5);
+    c.beginPath(); ellipsePath(c, (fl + fr) / 2 - 0.5, -h * 0.46, (fr - fl) * 0.26, h * 0.3); c.fill();
+    line(c, [[fl + 1.6, -h * 0.12], [fl + 1.6, -sh - hw * 0.1]], '#ffffff', 1.2);
+    line(c, [[fl, 4], [fl, -sh - hw * 0.3], [tipX, -h]], shade(col.dark, -0.1), 1.1);
+    line(c, [[fr, 4], [fr, -sh - hw * 0.2], [tipX, -h]], shade(col.dark, -0.1), 1.1);
+  });
+  paint(ctx, build, null);
+}
+
+// A quaver, for the hum. x, y is the middle of its head.
+function note(ctx, x, y, s, fill) {
+  line(ctx, [[x + 2.2 * s, y - 0.4 * s], [x + 2.2 * s, y - 9 * s], [x + 5.4 * s, y - 6.2 * s], [x + 4.8 * s, y - 3.6 * s]], OUTLINE, 1.7, { smooth: true });
+  ellipse(ctx, x, y, 2.8 * s, 2.1 * s, fill, { rot: -0.4, lw: 1.6, light: false, sd: 0.8 });
+}
+
+function hummingCrystal(ctx, p) {
+  const col = p.color, hurt = p.hurt || 0, active = p.active || 0;
+  // The plinth: two steps of stone, with runes on the lower one.
+  rrect(ctx, -44, -12, 88, 14, 4, shade(E.stone, -0.1), { sd: 3, ld: 1.6 });
+  speckle(ctx, (c) => rrectPath(c, -44, -12, 88, 14, 4), -44, -12, 88, 14, 131, alpha(shade(E.stone, -0.5), 0.5), 6);
+  rune(ctx, -32, -5, 3.4, HOT.ember, 0);
+  rune(ctx, -20, -5, 3.4, HOT.ember, 2);
+  rrect(ctx, -32, -24, 64, 14, 3, E.stone, { sd: 2.6, ld: 1.4 });
+  clipped(ctx, (c) => rrectPath(c, -32, -24, 64, 14, 3), (c) => { c.fillStyle = E.moss; c.beginPath(); ellipsePath(c, -24, -24, 12, 3.4); c.fill(); });
+  paint(ctx, (c) => rrectPath(c, -32, -24, 64, 14, 3), null);
+
+  // A glow behind the point when it has just gone off.
+  if (active > 0.25) burst(ctx, HUM_TIP[0], HUM_TIP[1] + 18, 24 + active * 5, col.light, { points: 10, inner: 0.66, rot: 0.2 });
+
+  // The crystals: two small ones at its feet, and the big one, which leans. Only a little.
+  at(ctx, -15, HUM_BASE + 1, -0.42, (c) => prism(c, 12, 30, col));
+  at(ctx, 17, HUM_BASE + 1, 0.46, (c) => prism(c, 10, 24, col));
+  at(ctx, 0, HUM_BASE, HUM_LEAN, (c) => prism(c, 30, HUM_H, col, { bright: active > 0.25 }));
+  if (active > 0.25) for (let i = 0; i < 4; i++) sparkle(ctx, HUM_TIP[0] + Math.cos(i * 1.6 + 0.4) * 18, HUM_TIP[1] + 20 + Math.sin(i * 1.6 + 0.4) * 14, 4.2, '#ffffff');
+
+  // A Pebble who lives next door, in knitted earmuffs. It has not heard a thing in years.
+  at(ctx, 39, -11, 0, (c) => {
+    ellipse(c, 0, -6, 10, 7.5, E.stoneDark, { sd: 2 });
+    circle(c, 7, -5, 3.4, E.stone, { sd: 1, light: false });
+    const H = { r: 9, P: { eyes: 'shut', mouth: 'smile' } };
+    at(c, 0.5, -19, 0, (h) => {
+      rockHead(E.pebble, { seed: 3 })(h, H);
+      const r = H.r;
+      limb(h, [[-r * 0.5, -r * 0.2], [-r * 0.42, -r * 1.04], [r * 0.3, -r * 1.16], [r * 0.76, -r * 0.62]], 2.6, col.dark, { smooth: true, lw: 2 });
+      blob(h, -r * 0.48, r * 0.06, r * 0.5, r * 0.54, col.main, { lumps: 8, wobble: 0.12, seed: 6, shade: col.dark, light: col.light, sd: 1.8, ld: 1 });
+    });
+    // Fast asleep.
+    for (const [x, y, s] of [[9, -34, 3.6], [14.5, -41, 2.6]]) {
+      const z = [[x - s, y - s], [x + s, y - s], [x - s, y + s], [x + s, y + s]];
+      line(c, z, OUTLINE, 3.4);
+      line(c, z, E.paper, 1.4);
+    }
+  });
+
+  cracks(ctx, hurt, [[-10, -104, 18, 50], [-8, -60, 18, 30], [-28, -22, 56, 8]], 141);
+}
+
+const special2Art = {
+  w: 120, h: 140,
+  draw(ctx, p) { rising(ctx, p, 88, 118, (c) => hummingCrystal(c, p), special2Art); },
+  live(ctx, p) {
+    if ((p.built ?? 1) < 1) return;
+    const col = p.color, a = p.active || 0;
+    // The hum: rings going out from the crystal on both sides. They get shorter as they go, rather
+    // than fainter: a see-through ring comes out olive on grass.
+    for (let i = 0; i < 2; i++) {
+      const u = loop(p.time + i * 0.8, 1.6);
+      if (u > 0.9) continue;
+      const rr = 21 + u * (15 + a * 8), sweep = lerp(0.5, 0.12, u);
+      for (const side of [0, Math.PI]) {
+        const arc = [];
+        for (let j = 0; j <= 6; j++) { const b = side - sweep + (j / 6) * sweep * 2; arc.push([HUM_TIP[0] * 0.5 + Math.cos(b) * rr, -72 + Math.sin(b) * rr]); }
+        line(ctx, arc, OUTLINE, 4, { smooth: true });
+        line(ctx, arc, col.light, 1.8, { smooth: true });
+      }
+    }
+    // And notes, floating up and out past the point, clear of the crystal so they never sit on it as
+    // a blob. They pop in a little small and grow, and shrink a little before they go. Never tiny:
+    // the stem keeps its weight, so a tiny note is a black squiggle.
+    for (let i = 0; i < 2; i++) {
+      const u = loop(p.time + i * 1.2, 2.4);
+      const grow = Math.min(1, u / 0.08, (0.9 - u) / 0.12);
+      if (grow <= 0) continue;
+      const s = 1.35 * (0.62 + 0.38 * grow);
+      const side = i ? 1 : -1;
+      note(ctx, HUM_TIP[0] + side * (19 + u * 8) + Math.sin(u * 6 + i * 2) * 2.5, -92 - u * 20, s, E.paper);
+    }
+    if (p.hurt > 0.4) smoke(ctx, -8, -60, p.time, p.hurt);
+  },
+};
+
 // ---------------------------------------------------------------------------------------------------
 // Money and crest
 // ---------------------------------------------------------------------------------------------------
@@ -1505,8 +1938,8 @@ function crest(ctx, size) {
 
 export default {
   faction: 'elementals',
-  units: { conscript: pebble, archer: ember, cavalry: gale, ram: boulder, catapult: lobber, frostling, magmabrute, stormcaller },
-  buildings: { keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, special: specialArt },
+  units: { conscript: pebble, archer: ember, veteran: crag, mage: wisp, cavalry: gale, ram: boulder, catapult: lobber, frostling, magmabrute, stormcaller },
+  buildings: { keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, wall: wallGate('rock'), special: specialArt, special2: special2Art },
   currency,
   crest,
 };

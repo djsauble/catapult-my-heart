@@ -6,7 +6,7 @@ Nobody dies in it. A beaten unit goes home for a snack.
 
 This is a split-screen strategy game for the couch, for one to four people plus bots. It runs in a browser, and there is nothing to install. One person gets the whole screen. Two get half each, side by side. Three and four get a quarter each, and with three, the spare quarter shows the whole map, live.
 
-You have a keep, some money that grows by itself, and three war parties. You buy units, put them in a party, pick a road, and march. You build mines, towers, and barracks in the zones you hold. Every two minutes the fighting stops, and everyone picks an upgrade card. Knock down the other side's keeps, or have the most keep left when the last round ends.
+You have a keep, some money that grows by itself, and three war parties. You buy units, put them in a party, pick a road, and march. You build mines, towers, and barracks in the zones you hold, and a wall around any of them. Every two minutes the fighting stops, and everyone picks an upgrade card. After round 3 one of them is your faction's super. Knock down the other side's keeps, or have the most keep left when the last round ends.
 
 ## Play
 
@@ -30,7 +30,7 @@ Browsers will not start sound until somebody presses a key or clicks, and a game
 2. **Sit down.** Press A (Space on the keyboard) to take a seat. Left and right change your faction, and up and down change your seat. Seats nobody takes are played by bots. LB and RB (Q and E) set how hard the bots are. Press A again when you are ready. When everybody is ready, a count of three starts the game. If nobody sits down, Y (or 2) lets you watch the bots play by themselves.
 3. **Recruit.** Your money grows by itself. Press RB (E) to step to a unit card, then B, Y, or X (1, 2, or 3) to add one of that unit to a war party. Nobody leaves home yet.
 4. **March.** Press the party's button once to pick a road, and again to send them off. They walk the road and fight whatever they meet.
-5. **Build.** Step to a building card, point at a glowing spot in a zone you own, and press RT (or click). A mine first is never a bad idea.
+5. **Build.** Step to a building card, point at a glowing spot in a zone you own, and press RT (or click). A mine first is never a bad idea. The Wall card is the odd one: point anywhere in a zone you own, and RT puts a wall around all of it.
 
 In a first game, three short lessons pop up, one at a time, until you have recruited and marched once.
 
@@ -42,12 +42,13 @@ You never have to remember the buttons. The line at the bottom of each window al
 | --- | --- | --- |
 | Slide your window around the map | Left stick | W A S D |
 | Move your cursor | Right stick | Mouse |
-| Pick a card, build on a spot, or send your parties to the cursor | RT | Click, or Enter |
+| Pick a card, build on a spot, wall a zone, or send your parties to the cursor | RT | Click, or Enter |
 | Put it back. Never mind. | LT | Right click, or Backspace |
 | Step through your cards | LB and RB, or D-pad left and right | Q and E, or Left and Right |
 | Your three war parties. Press once to pick a road, and again to march. | B, Y, and X | 1, 2, and 3 |
 | With a unit card in hand: add one to that party | B, Y, or X | 1, 2, or 3 |
 | Your faction's action, at the cursor | A | Space |
+| Your faction's super, at the cursor. Its card comes after round 3. | Back | R |
 | Zoom in and out | D-pad up and down | Up and Down, or the wheel |
 | Jump to your keep | L3 (press the left stick) | H |
 | Jump to the latest trouble | R3 (press the right stick) | G |
@@ -58,6 +59,8 @@ A few more:
 
 - While you pick a road, LB and RB (Q and E) show you the other roads.
 - Press a party's button once, and RT sends only that party to the cursor.
+- In a fight, Back is the super, so it does not pause. Start does. On the keyboard, Tab still pauses and shows the controls.
+- RT on the action or the super's badge picks it up, and the next RT sets it off at the cursor.
 - Push the cursor past the edge of your window, and the window scrolls. The mouse does the same at the edge.
 - The little map is in the top right. Point at it and press RT, or click it, to jump there.
 - Between rounds, left and right choose a card, and A takes it. On the keyboard, Space or Enter takes it, or click one.
@@ -67,7 +70,7 @@ A PlayStation or Switch pad is shown its own buttons. This page uses the Xbox na
 
 ## The factions
 
-Every faction has its own money, and the same five common units under its own names: a fighter, a shooter, a rider, a ram, and a catapult. It has the same three common buildings, too: a barracks, a tower, and a mine. What makes each one different is a gift that is always on, an action on the A button, three special units, and one special building. The action comes back after a while.
+Every faction has its own money, and the same seven common units under its own names: a fighter, a shooter, a veteran who hits hard, a mage who throws hexes, a rider, a ram, and a catapult. A hex may set its target alight, slow it down, or make it hit softer, and one time in ten it turns it into a frog for two seconds. It gets better. It has the same four common buildings, too: a barracks, a tower, a mine, and a wall. What makes each one different is a gift that is always on, an action on the A button, a super on the Back button, three special units, and two special buildings. The action comes back after a while. The super comes back after a long while.
 
 | Faction | Money | Always | A button | Special units | Special building |
 | --- | --- | --- | --- | --- | --- |
@@ -78,7 +81,18 @@ Every faction has its own money, and the same five common units under its own na
 | Woodland Creatures | Acorns | **Regrowth.** Units heal when they have not fought for a moment. | **Tangle.** Roots grab and squeeze enemies in a circle, and they hit softer. | Bear, who swipes everything near what she swipes. Skunk, whose stink cloud makes enemies hit softer. Old Mossy, a walking tree. | **Beehive.** Bees sting and slow every enemy near it. |
 | Elementals | Sparks | **Unstable.** A unit sent home goes off bang on the way, and hurts enemies near it. | **Meteor.** A moment later, a meteor lands at the cursor. | Frostling, whose ice slows. Magma Brute, who sets enemies near it alight. Stormcaller, whose spark jumps to two more. | **Storm Spire.** Zaps enemies, and the spark jumps on. |
 
-The title page shows each faction's gift, action, and specials as you pick, and the pause card reminds you.
+And the new toys:
+
+| Faction | Veteran and mage | Wall | Second special building | Super |
+| --- | --- | --- | --- | --- |
+| Elves | Oakshield and Moonweaver | Thorn Hedge | **Fletchery.** Shooters, towers, and the keep do more harm. | **Moonrise.** Every unit on your side, wherever it is, is mended all the way. |
+| Dwarves | Greybeard and Runebeard | Stone Wall | **Mason's Hut.** Mends your other buildings near it. | **Gerald.** Gerald the mole pops up at the cursor and knocks buildings about for a while, then tunnels home. |
+| Men | Veteran and Wizard | Castle Wall | **Snack Bar.** Now and then, a unit sent home grabs a snack here and pops back into its party. | **Packed Lunch.** For a few seconds, none of your units can be sent home. |
+| Orcs | Bruiser and Shaman | Spiky Fence | **Rude Totem.** Enemies near it hit softer. It makes faces at them. | **The Whole Family.** Twelve free Grunts pour out of your gate and march on the nearest enemy keep. |
+| Woodland Creatures | Badger and Wise Toad | Bramble Ring | **Scarecrow.** Very sturdy. Enemies who can see it go for it first. | **Overgrowth.** Vines wrap the enemy buildings in a big circle, and they do nothing for a while. |
+| Elementals | Crag and Wisp | Ring of Rocks | **Humming Crystal.** Your action and your super come back sooner. | **Static Shock.** Every enemy unit on the map gets a jolt, and stands there stunned. |
+
+The title page shows each faction's gift, action, super, and specials as you pick, and the pause card reminds you.
 
 ## The maps
 
@@ -94,11 +108,13 @@ People can sit on either side, so two people can play each other as well as play
 ## How a game goes
 
 - **Rounds.** A game is twelve rounds of two minutes of fighting.
-- **Cards.** After each round the world stands still, and everyone picks one of three cards. Unlock cards bring a new unit, or your special building. Boost cards make what you have better: sharper, tougher, faster, cheaper, or richer. One card makes your always-on gift stronger, and one does the same for your action. Bots pick at once. People get half a minute, and anyone who has not picked by then gets the first card.
+- **Cards.** After each round the world stands still, and everyone picks one of three cards. Unlock cards bring a new unit, or one of your two special buildings. Boost cards make what you have better: sharper, tougher, faster, cheaper, or richer. One card makes your always-on gift stronger, and one does the same for your action. After round 3, everyone who has not got their super is offered it as the first card, and it stays on offer until it is taken. Bots pick at once. People get half a minute, and anyone who has not picked by then gets the first card.
 - **Money.** It grows by itself, for everyone. Mines dig more. Knocking down a building pays a bounty, and knocking down a keep pays a big one.
 - **War parties.** You have three, on B, Y, and X. A unit you buy waits in a party at home until that party marches. Then the party follows its road and fights what it meets on the way. RT sends your parties to the cursor instead.
 - **Barracks.** A barracks sends out a free soldier every few seconds. It sends them down a road at an enemy, or into one of your parties to wait. Point at it and press RT to change which.
 - **Zones.** You can only build on a spot in a zone you own. The zone around your keep is always yours. Stand in any other zone with no enemies about, and in a few seconds it is yours. To take one from somebody, knock down what they built in it first.
+- **Walls.** A wall goes around a whole zone you own, with a gate wherever a road comes in. Each wall costs more than the last. Your units walk through the gates. Enemies cannot get in until they knock a gate down, and when one gate falls, the whole wall falls over. Arrows, rocks, and hexes fly over the top, and a unit with a sword goes for a gate.
+- **Supers.** Once its card is taken, a super is ready a little later. Back (R on the keyboard) sets it off at the cursor. Then it needs a long rest.
 - **Keeps.** Every player has one, and it shoots back. Siege is slow, but buildings do not like it one bit.
 - **Sleeping on a friend's couch.** If your keep falls but a friend's still stands, you are not out. You sleep on their couch. Your parties leave from their keep now, and your money comes a bit slower. Whatever you built at home falls with your keep. A side with no keep standing is out.
 - **The end.** When only one side has a keep standing, it wins. If the twelve rounds run out first, the side whose keeps have the most health left wins. A draw is possible, and then nobody gets the concert. The ending says who did what, and hands out silly prizes. Every person gets one, even if it is only for showing up.
@@ -110,10 +126,12 @@ There are three levels. The first visit starts on easy. After that, the game rem
 | Level | Made for |
 | --- | --- |
 | Easy | A small child to beat. It thinks slowly, earns less, sends small parties, and is slow to notice trouble at home. Its keep is a little weaker, and shoots a little softer. |
-| Normal | A first-time grown-up to win about half the time. It gives a new player three minutes before its first war party, puts two towers where the roads come in, and gathers bigger waves as the game goes on. |
-| Hard | Somebody who knows the game. It thinks fast, plays well, and misses very little. |
+| Normal | A first-time grown-up to win about half the time. It gives a new player three minutes before its first war party, puts two towers where the roads come in, and gathers bigger waves as the game goes on. Once trouble has come home twice, or from round 6, it walls its home. |
+| Hard | Somebody who knows the game. It thinks fast, plays well, and misses very little. It walls home at the first sign of trouble, or from round 4, and then a zone it holds. |
 
 Bots give the same orders a person's buttons give, and their units are no better than yours. But they do not earn what a person earns: every bot earns a set share of what a person would, and it stays the same however rich you get. A bot never forgets anything, so it needs the handicap.
+
+Bots take their super's card too. Normal and hard wait for a moment worth it, a big fight or a crowd of buildings, and hard seldom misses one. Easy hardly ever remembers its super, and when it does, any moment will do. Easy bots never build walls, and a bot that marches on a walled keep brings more rams and catapults.
 
 On the couch, which means two or more people on one side, easy bots play a little sharper. A parent and a child together are more than one easy bot can stand otherwise. In a game of bots alone, normal and hard bots skip the towers at home and do not run to help a friend, which keeps the factions fair against each other. And easy bots are too polite to finish each other off, so a game with nobody playing is played at normal.
 
@@ -154,7 +172,7 @@ npm run balance -- styles      # one probe, at full size
 npm run balance -- factions --games 2   # a quick look, with fewer games
 ```
 
-`npm run smoke -- --only keys,pad` walks only some of it: `title`, `keys`, `pad`, `four`, `three`, `cards`, `couch`, and `demos`.
+`npm run smoke -- --only keys,pad` walks only some of it: `title`, `keys`, `pad`, `four`, `three`, `cards`, `super`, `couch`, and `demos`.
 
 The balance tool plays the game thousands of times with no screen, and says what looks lopsided. Its probes:
 
@@ -164,10 +182,10 @@ The balance tool plays the game thousands of times with no screen, and says what
 | `mirror` | The same faction in every seat, on each map, to see if a seat or a side is favored |
 | `teams` | The bigger maps, with random factions |
 | `ladder` | Hard against normal, normal against easy, and hard against easy |
-| `styles` | Scripted people against a bot at each level: a rusher, a turtle, a small child, a first-time parent, a cheap trick or two, and more |
+| `styles` | Scripted people against a bot at each level: a rusher, a turtle, a small child, a first-time parent, somebody who walls everything, a cheap trick or two, and more |
 | `couch` | Scripted people side by side on the team maps, against bots |
 | `pacing` | How long games last, how they end, and when things happen |
-| `usage` | What gets bought, built, and picked, and anything never used |
+| `usage` | What gets bought, built, walled, and picked, which supers go off, and anything never used |
 | `units` | Staged fights, equal money's worth of one unit against another |
 | `siege` | How long it takes to knock down a tower and a keep |
 | `cards` | Whether each upgrade card is worth taking |
@@ -181,7 +199,8 @@ These work on the live game and on `npm start`. Add them to the address.
 - `?demo=meadow` starts a game of bots, with one window that drifts to the fight. The maps are `meadow`, `desert`, `snow`, and `volcano`.
 - `?play=volcano&humans=4` skips the title page. The keyboard is player one, and gamepads are the rest.
 - Add `&factions=men,orcs` to pick factions in seat order, `&difficulty=hard` for the bots, `&seed=7` for the game, and `&mute=1` for quiet.
-- Add `&t=90` to play 90 seconds ahead first, `&round=3` to start at the cards before round 3, `&speed=20` to run the world twenty times as fast, and `&rich=1` to give everybody plenty of money and every unlock.
+- Add `&t=90` to play 90 seconds ahead first, `&round=3` to start at the cards before round 3, `&speed=20` to run the world twenty times as fast, and `&rich=1` to give everybody plenty of money and every unlock, the super included.
+- `&round=4` starts at the cards after round 3, where the super is the first card.
 
 ### One piece at a time
 
@@ -189,13 +208,13 @@ The pages in `tools/` show one piece of the game at a time. Open them on `npm st
 
 | Page | What it shows |
 | --- | --- |
-| `gallery.html` | The art: every unit and building of a faction, standing, walking, and swinging |
+| `gallery.html` | The art: every unit and building of a faction, standing, walking, and swinging. `?faction=kit` shows the wall pieces and the frog, and `&check=1` checks that every picture fits its box. |
 | `terrainview.html` | A map's ground, roads, and scenery |
-| `mapview.html` | A map as a plain diagram: roads, zones, and each seat's routes |
-| `worldview.html` | A battle, as the renderer draws it, with no buttons on top |
-| `hudview.html` | The buttons and panels on top, with a small game to try them in |
-| `lobbyview.html` | The title page, the pause card, and the ending |
-| `jukebox.html` | Every song and sound |
+| `mapview.html` | A map as a plain diagram: roads, zones, each seat's routes, and where each zone's wall and gates would go |
+| `worldview.html` | A battle, as the renderer draws it, with no buttons on top. It can wall every zone (`&wall=1`), knock a wall down (`&breach=1`), set off supers (`&super=all`), and hold the Wall card (`&armed=wall`). |
+| `hudview.html` | The buttons and panels on top, with a small game to try them in. `&armed=wall`, `&hover=super`, and `&ready=1` show the new bits. |
+| `lobbyview.html` | The title page, the pause card, and the ending. `&faction=orcs&super=1` shows the pause card's super line. |
+| `jukebox.html` | Every song and sound. `?check=1` checks the whole mix, and `?check=sfx` only the sound effects. |
 
 For a picture of any page, `node tools/shot.mjs "/index.html?demo=snow&t=60" out.png` takes a screenshot in headless Chrome. `tools/browser.mjs` drives a page with keys, clicks, and a fake gamepad, and `tools/match.mjs` plays one whole game in Node and says how it went.
 

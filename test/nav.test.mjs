@@ -1,7 +1,7 @@
 // Tests for the road graph. Run with: npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareMap, validateMap, polylineLength, pointAlong, nearestOnPolyline, dist } from '../src/sim/nav.js';
+import { prepareMap, validateMap, polylineLength, pointAlong, nearestOnPolyline, dist, ringCrossings } from '../src/sim/nav.js';
 import { TINY } from './helpers/tinymap.mjs';
 
 const near = (a, b, slack = 1) => Math.abs(a - b) <= slack;
@@ -123,4 +123,45 @@ test('points along a line, and the nearest point on it', () => {
   assert.ok(near(p.x, 100) && near(p.y, 50) && near(p.dy, 1, 0.01));
   const hit = nearestOnPolyline(line, 120, 40);
   assert.ok(near(hit.x, 100) && near(hit.y, 40) && near(hit.d, 140) && near(hit.dist, 20));
+});
+
+test('where roads cross a circle: once for a road that ends inside it, twice for one that passes through', () => {
+  const nav = prepareMap(TINY);
+  const show = (list) => list.map((c) => [Math.round(c.x), Math.round(c.y), c.edge, Math.round(c.dx), Math.round(c.dy)]);
+  // Round the middle junction, the road up from k0 and the road on to k1 each end inside: one crossing each.
+  // They come in order round the circle, and each faces out along its road.
+  const mid = ringCrossings(nav, 700, 900, 50);
+  assert.deepEqual(show(mid), [[700, 850, 1, 0, -1], [700, 950, 0, 0, 1]]);
+  // Part way up the Middle, the road passes through: in, and out.
+  const through = ringCrossings(nav, 700, 1200, 100);
+  assert.deepEqual(show(through), [[700, 1100, 0, 0, -1], [700, 1300, 0, 0, 1]]);
+  for (const c of [...mid, ...through]) {
+    assert.ok(near(dist(c.x, c.y, 700, c.y > 1000 ? 1200 : 900), c.y > 1000 ? 100 : 50, 1e-6), 'on the circle');
+    assert.ok(nearestOnPolyline(nav.edges[c.edge].points, c.x, c.y).dist < 1e-6, 'on its road');
+  }
+  // A circle no road comes near.
+  assert.deepEqual(ringCrossings(nav, 1200, 1500, 100), []);
+});
+
+test('road crossings close together round a circle share one', () => {
+  const nav = prepareMap(TINY);
+  // Round k0, the Middle and the Long Way leave about 73 apart round a circle of 60.
+  const two = ringCrossings(nav, 700, 1500, 60, 50);
+  assert.deepEqual(two.map((c) => c.edge).sort(), [0, 2]);
+  const one = ringCrossings(nav, 700, 1500, 60, 110);
+  assert.equal(one.length, 1);
+  const [c] = one;
+  // On the circle, half way round between the two, facing the way they face on average.
+  assert.ok(near(dist(c.x, c.y, 700, 1500), 60, 1e-6));
+  const angle = (p) => Math.atan2(p.y - 1500, p.x - 700);
+  assert.ok(near(angle(c), (angle(two[0]) + angle(two[1])) / 2, 1e-9));
+  const sx = two[0].dx + two[1].dx, sy = two[0].dy + two[1].dy, len = Math.hypot(sx, sy);
+  assert.ok(near(c.dx, sx / len, 1e-9) && near(c.dy, sy / len, 1e-9));
+  assert.ok([0, 2].includes(c.edge));
+  // A circle that only just takes in a bit of road, where the angle wraps round: one, in the middle,
+  // facing straight out, as the road runs both ways.
+  const graze = ringCrossings(nav, 760, 1200, 61, 0);
+  assert.equal(graze.length, 2);
+  const [g] = ringCrossings(nav, 760, 1200, 61, 30);
+  assert.ok(near(g.x, 699, 1e-6) && near(g.y, 1200, 1e-6) && near(g.dx, -1, 1e-9) && near(g.dy, 0, 1e-9), JSON.stringify(g));
 });

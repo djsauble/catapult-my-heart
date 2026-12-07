@@ -10,9 +10,12 @@
 // Jobs:
 //   match   One whole game. It plays exactly as tools/match.mjs's playMatch does (a test holds it to
 //           that), and also watches a few things playMatch does not report: when a keep is first
-//           hit, when the first building falls, the money spent on each unit and building, the
-//           cards offered and picked, how long each player sat at the pop cap, how much gold it
-//           sat on, when an enemy first walked into its home zone, and when its keep fell. drivers holds strategy names from tools/strategies.mjs, or null for a bot.
+//           hit, when the first building falls, the money spent on each unit and building (a wall
+//           too), the cards offered and picked, how long each player sat at the pop cap, how much
+//           gold it sat on, when an enemy first walked into its home zone, when its keep fell, the
+//           walls it put up, finished, lost, and broke, and which supers it set off. A wall counts
+//           once in `built`, when its last gate is up. drivers holds strategy names from
+//           tools/strategies.mjs, or null for a bot.
 //           seatTunes (optional) lays numbers over one bot seat's behaviour, as createBots' tune.
 //   duel    A staged fight on the practice field: about `budget` money's worth of unit a against
 //           the same of unit b, set down on a flat road facing each other, strung out the way a
@@ -34,6 +37,7 @@ import { createBots } from '../src/sim/bots.js';
 import { MAPS } from '../src/sim/maps.js';
 import * as config from '../src/sim/config.js';
 import { strategy } from './strategies.mjs';
+import { wallDone } from './match.mjs';
 
 const { FACTIONS, RULES } = config;
 
@@ -101,9 +105,11 @@ export function runMatch({
   // Count every command and refusal, as playMatch does, and the money each purchase took.
   const per = game.players.map(() => ({
     refused: {}, commands: {}, trained: {}, built: {},
-    bought: {}, free: {}, spentUnits: {}, spentBuildings: {}, offers: [], picks: [], actionIds: {},
+    bought: {}, free: {}, spentUnits: {}, spentBuildings: {}, offers: [], picks: [], actionIds: {}, superIds: {},
+    walls: { up: 0, lost: 0, broke: 0 },   // put up, knocked down (theirs), knocked down (others')
     capT: 0, goldT: 0, fightT: 0, popMax: 0, unitsMax: 0, troopsMax: 0,
   }));
+  const wallsDone = new Set();   // walls counted in `built` once their last gate was up
   const onMap = game.players.map(() => 0), troops = game.players.map(() => 0);
   const command = game.command;
   game.command = (id, cmd) => {
@@ -116,6 +122,7 @@ export function runMatch({
       if (!res.ok) rec.refused[res.reason] = (rec.refused[res.reason] || 0) + 1;
       else if (cmd.type === 'recruit') { bump(rec.spentUnits, cmd.unit, before - pl.gold); bump(rec.bought, cmd.unit); }
       else if (cmd.type === 'build') bump(rec.spentBuildings, cmd.kind, before - pl.gold);
+      else if (cmd.type === 'wall') { bump(rec.spentBuildings, 'wall', before - pl.gold); rec.walls.up++; }
     }
     return res;
   };
@@ -167,7 +174,16 @@ export function runMatch({
           if (u && u.source !== null && u.party === null) { bump(per[u.owner].trained, u.type); bump(per[u.owner].free, u.type); }
           break;
         }
-        case 'built': { const r = per[e.owner]; if (r) bump(r.built, e.kind); break; }
+        case 'built': {
+          const r = per[e.owner];
+          if (r && (e.kind !== 'wall' || wallDone(game, e, wallsDone))) bump(r.built, e.kind);
+          break;
+        }
+        case 'breach':
+          if (per[e.owner]) per[e.owner].walls.lost++;
+          if (e.by !== null && per[e.by]) per[e.by].walls.broke++;
+          break;
+        case 'super': { const r = per[e.player]; if (r) bump(r.superIds, e.id); break; }
         case 'hit': if (firstKeepHit === null && e.building && keeps.has(e.target)) firstKeepHit = game.time; break;
         case 'razed':
           if (e.kind === 'keep') {
@@ -238,7 +254,7 @@ export function runMatch({
         stats: { ...p.stats }, upgrades: { ...p.upgrades },
         trained: r.trained, bought: r.bought, free: r.free, built: r.built,
         spentUnits: cents(r.spentUnits), spentBuildings: cents(r.spentBuildings),
-        offers: r.offers, picks: r.picks, actionIds: r.actionIds,
+        offers: r.offers, picks: r.picks, actionIds: r.actionIds, superIds: r.superIds, walls: { ...r.walls },
         refused: r.refused, commands: r.commands, goldAtEnd: p.gold,
         goldMean: r.fightT > 0 ? r.goldT / r.fightT : 0,
         capShare: r.fightT > 0 ? r.capT / r.fightT : 0,

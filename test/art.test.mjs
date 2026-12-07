@@ -196,6 +196,91 @@ test('orcs: the goblin, on foot and in flight', async () => {
   assert.deepEqual(told, []);
 });
 
+// The shared kit in shared.js: wall gates and pieces in every material, and the frog.
+const kitOf = () => import('../src/gfx/art/shared.js');
+const MATERIALS = ['hedge', 'stone', 'wood', 'rock', 'reed', 'picket', 'storybook'];
+// Variants the renderer might hand a piece: small, big, negative, and not whole numbers at all.
+const VARIANTS = [0, 1, 2, 3, 4, 5, 6, 7, 11, 1e6 + 1, -3, 2.5, NaN, undefined];
+
+test('the kit: every wall material has a gate and a piece', async () => {
+  const { WALL_MATERIALS, wallGate } = await kitOf();
+  assert.deepEqual([...WALL_MATERIALS].sort(), [...MATERIALS].sort());
+  for (const m of MATERIALS) {
+    const gate = wallGate(m);
+    assert.equal(gate.material, m, `${m} says what it is made of`);
+    assert.ok(Number.isFinite(gate.w) && gate.w > 0 && Number.isFinite(gate.h) && gate.h > 12, `${m} gate has a box`);
+    assert.equal(typeof gate.draw, 'function', `${m} gate can be drawn`);
+    assert.equal(typeof gate.live, 'function', `${m} gate has a live part`);
+    const piece = gate.piece;
+    assert.ok(piece && Number.isFinite(piece.w) && piece.w > 0 && Number.isFinite(piece.h) && piece.h > 12, `${m} piece has a box`);
+    assert.ok(Number.isFinite(piece.step) && piece.step > 0 && piece.step < piece.w, `${m} pieces stand closer than they are wide, so they overlap`);
+    assert.equal(typeof piece.draw, 'function', `${m} piece can be drawn`);
+  }
+  assert.equal(wallGate('marzipan').material, 'stone', 'a material nobody has heard of is stone');
+});
+
+test('the kit: every gate, built, hurt, and busy, with its live part', async () => {
+  const { wallGate } = await kitOf();
+  const told = [];
+  for (const m of MATERIALS) {
+    const gate = wallGate(m);
+    for (const built of BUILT) for (const hurt of HURT) for (const active of ACTIVE) {
+      const p = { built, hurt, active, color: COLORS[(BUILT.indexOf(built) + HURT.indexOf(hurt)) % 2], time: 0 };
+      const state = `built ${built}, hurt ${hurt.toFixed(2)}, active ${active}`;
+      attempt(`${m} gate ${state}`, told, (ctx) => gate.draw(ctx, p));
+      for (const time of [0, 2.7, 1000.25]) attempt(`${m} gate live, ${state}, at ${time}`, told, (ctx) => gate.live(ctx, { ...p, time }));
+    }
+    attempt(`${m} gate with no color`, told, (ctx) => { gate.draw(ctx, { built: 1, hurt: 0, active: 0, time: 0 }); gate.live(ctx, { built: 1, hurt: 1, time: 3 }); });
+  }
+  assert.deepEqual(told, []);
+});
+
+test('the kit: every wall piece, rising, hurt, in every variant', async () => {
+  const { wallGate } = await kitOf();
+  const told = [];
+  let drawn = 0;
+  for (const m of MATERIALS) {
+    const piece = wallGate(m).piece;
+    for (const built of BUILT) for (const hurt of HURT) for (const variant of VARIANTS) {
+      const color = COLORS[drawn++ % 2];
+      attempt(`${m} piece built ${built}, hurt ${hurt.toFixed(2)}, variant ${variant}`, told, (ctx) => piece.draw(ctx, { color, built, hurt, variant, time: 0 }));
+    }
+    attempt(`${m} piece with nothing said`, told, (ctx) => piece.draw(ctx, {}));
+    attempt(`${m} piece with a null color`, told, (ctx) => piece.draw(ctx, { color: null, built: 1, hurt: 0, variant: 3 }));
+  }
+  assert.deepEqual(told, [], `${told.length} problems in ${drawn} pieces`);
+});
+
+test('the kit: the frog, every anim and frame, in two colors', async () => {
+  const { frogArt } = await kitOf();
+  assert.ok(Number.isFinite(frogArt.w) && frogArt.w > 0 && Number.isFinite(frogArt.h) && frogArt.h > 12, 'the frog has a box');
+  assert.equal(typeof frogArt.draw, 'function');
+  const told = [];
+  for (const anim of ANIMS) for (let i = 0; i < FRAMES; i++) for (const color of COLORS) {
+    attempt(`frog ${anim} ${i}/${FRAMES}`, told, (ctx) => frogArt.draw(ctx, { anim, t: i / FRAMES, color, time: 0 }));
+  }
+  attempt('frog with nothing said', told, (ctx) => frogArt.draw(ctx, {}));
+  assert.deepEqual(told, []);
+});
+
+test('sprites.js draws wall pieces and frogs, and never throws without a canvas', async () => {
+  const { drawWallPiece, drawFrog, wallPieceBox, buildingBox, buildingTop } = await import('../src/gfx/sprites.js');
+  const { FACTION_ORDER } = await import('../src/sim/config.js');
+  const told = [];
+  for (const f of [...FACTION_ORDER, 'nobody']) {
+    const box = wallPieceBox(f);
+    assert.ok(Number.isFinite(box.w) && Number.isFinite(box.h) && Number.isFinite(box.step), `${f} has a wall piece box`);
+    assert.ok(buildingBox(f, 'wall').h > 12, `${f} has a gate box`);
+    assert.ok(Number.isFinite(buildingTop(f, 'wall')) && Number.isFinite(buildingTop(f, 'special2')), `${f} gate and special2 have a top`);
+    attempt(`${f} drawWallPiece`, told, (ctx) => {
+      drawWallPiece(ctx, f, 0, 10, 20, { variant: 7, built: 0.5, hurt: 0.4 });
+      drawWallPiece(ctx, f, null, 0, 0);
+    });
+  }
+  attempt('drawFrog', told, (ctx) => { drawFrog(ctx, 3, 0, 0, 1.4, 12.3, -1); drawFrog(ctx, null, 0, 0); });
+  assert.deepEqual(told, []);
+});
+
 test('every unit and building in the rules has a picture', async () => {
   const { FACTIONS: RULES, FACTION_ORDER } = await import('../src/sim/config.js');
   assert.deepEqual([...FACTION_ORDER].sort(), [...FACTIONS].sort());

@@ -12,7 +12,8 @@
 //   --dt          the step, in seconds (default 1/30)
 //   --minutes     give up after this many minutes of game time (default 40)
 //   --styles      bot styles per seat: balanced | rush | turtle (default balanced)
-//   --log         also print a timeline of the big moments: marches, razings, captures, keeps falling
+//   --log         also print a timeline of the big moments: marches, razings, captures, walls going
+//                 up and coming down, actions and supers, keeps falling
 //   --json        print the whole result as JSON instead
 //
 // As a module:
@@ -34,8 +35,9 @@
 //              kind ('conquest' | 'time' | 'draw' | 'unfinished'), seconds (fight time), round,
 //              steps, ms (wall time), errors: [],
 //              players: [{ id, team, faction, kind, difficulty, alive, exiled, keepHp (0..1), stats,
-//                          upgrades, unitsTrained: { [key]: n }, buildingsBuilt: { [kind]: n },
-//                          cards: [the upgrade cards' names], actionsUsed, refused: { [reason]: n },
+//                          upgrades, unitsTrained: { [key]: n }, buildingsBuilt: { [kind]: n } (a wall
+//                          counts once, when its last gate is up; see wallDone), cards: [the upgrade
+//                          cards' names], actionsUsed, supersUsed, refused: { [reason]: n },
 //                          commands: { [type]: n }, goldAtEnd, waves, plan }],
 //              log: [{ t, round, text }] (with log: true) }
 //
@@ -53,6 +55,17 @@ const list = (v, n, fallback) => {
   if (!a.length) return Array.from({ length: n }, () => fallback);
   return Array.from({ length: n }, (_, i) => a[i % a.length]);
 };
+
+// True for the 'built' event of a gate that finished its wall, the first time: each gate says
+// 'built', and a wall counts once, when the last is up. `done` is a Set of the walls counted so far.
+// The balance tool's runner counts the same way.
+export function wallDone(game, e, done) {
+  const gate = game.byId.get(e.building);
+  const w = gate && gate.wall !== null ? game.wallById(gate.wall) : null;
+  if (!w || w.built < 1 || done.has(w.id)) return false;
+  done.add(w.id);
+  return true;
+}
 
 export function playMatch({
   map = 'desert', factions = ['men'], difficulty = 'normal', seed = 1, dt = 1 / 30, maxMinutes = 40,
@@ -77,6 +90,7 @@ export function playMatch({
 
   // Count every command and every refusal, whoever sends it.
   const per = game.players.map(() => ({ refused: {}, commands: {}, trained: {}, built: {} }));
+  const wallsDone = new Set();
   const command = game.command;
   game.command = (id, cmd) => {
     const res = command(id, cmd);
@@ -141,12 +155,21 @@ export function playMatch({
           if (u && u.source !== null && u.party === null) per[u.owner].trained[u.type] = (per[u.owner].trained[u.type] || 0) + 1;
           break;
         }
-        case 'built': { const r = per[e.owner]; if (r) r.built[e.kind] = (r.built[e.kind] || 0) + 1; break; }
+        case 'built': {
+          const r = per[e.owner];
+          const wall = e.kind === 'wall';
+          if (!r || (wall && !wallDone(game, e, wallsDone))) break;
+          r.built[e.kind] = (r.built[e.kind] || 0) + 1;
+          if (wall) say(`${name(e.owner)} puts a wall round ${game.zones[game.byId.get(e.building).zone].name}`);
+          break;
+        }
         case 'march': say(`${name(e.player)} sends party ${PARTIES[e.party].name} down ${routeName(e.route)}`); break;
         case 'razed':
           if (e.kind === 'keep') say(`${name(e.owner)} loses its keep, to ${name(e.by)}`);
-          else if (e.by !== null) say(`${name(e.by)} knocks down ${name(e.owner)}'s ${e.kind}`);
+          else if (e.by !== null && e.kind !== 'wall') say(`${name(e.by)} knocks down ${name(e.owner)}'s ${e.kind}`);
           break;
+        case 'breach': say(`${name(e.by)} breaks through ${name(e.owner)}'s wall round ${game.zones[e.zone].name}`); break;
+        case 'super': say(`${name(e.player)} sets off ${e.id} at ${Math.round(e.x)}, ${Math.round(e.y)}`); break;
         case 'captured': say(`${name(e.player)} takes ${game.zones[e.zone].name}${e.from !== null ? ` from ${name(e.from)}` : ''}`); break;
         case 'exiled': say(`${name(e.player)} goes to sleep on ${name(e.host)}'s couch`); break;
         case 'eliminated': say(`${name(e.player)} is out of the war`); break;
@@ -186,7 +209,7 @@ export function playMatch({
           return n > 1 ? `${label} x${n}` : label;
         }),
         unitsTrained: per[i].trained, buildingsBuilt: per[i].built,
-        actionsUsed: p.stats.actions, refused: per[i].refused, commands: per[i].commands,
+        actionsUsed: p.stats.actions, supersUsed: p.stats.supers, refused: per[i].refused, commands: per[i].commands,
         goldAtEnd: p.gold, waves: brain ? brain.waves : 0, plan: brain ? brain.plan : null,
       };
     }),
@@ -221,7 +244,7 @@ export function summary(r) {
     out.push(`  buildings: ${bs || 'none'}`);
     out.push(`  upgrades:  ${p.cards.join(', ') || 'none'}`);
     const s = p.stats;
-    out.push(`  stats:     trained ${s.trained}, lost ${s.lost}, kills ${s.kills}, built ${s.built}, razed ${s.razed}, zones ${s.zones}, actions ${s.actions}, waves ${p.waves}`);
+    out.push(`  stats:     trained ${s.trained}, lost ${s.lost}, kills ${s.kills}, built ${s.built}, razed ${s.razed}, zones ${s.zones}, actions ${s.actions}, supers ${s.supers}, waves ${p.waves}`);
     const refused = Object.entries(p.refused).map(([k, n]) => `${n} ${k}`).join(', ');
     const cmds = Object.entries(p.commands).map(([k, n]) => `${n} ${k}`).join(', ');
     out.push(`  commands:  ${cmds || 'none'}${refused ? `; refused ${refused}` : ''}`);

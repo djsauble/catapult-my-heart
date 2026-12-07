@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
 import { prepareMap, validateMap, dist, ROAD_HALF_WIDTH } from '../src/sim/nav.js';
+import { createGame } from '../src/sim/game.js';
+import { RULES } from '../src/sim/config.js';
 
 const navs = Object.fromEntries(MAP_ORDER.map((id) => [id, prepareMap(MAPS[id])]));
 const within = (a, b, part) => Math.abs(a - b) <= part * Math.max(a, b);
@@ -255,6 +257,44 @@ test('scenery stays clear of roads, spots, keeps, and zones, and on the map', ()
       for (const s of map.slots) assert.ok(gap(f, s.keep) - 80 >= 150, `${tag} is ${(gap(f, s.keep) - 80).toFixed(0)} from a keep`);
       for (const z of map.zones) assert.ok(gap(f, z) >= z.r, `${tag} is in zone ${z.id}`);
     }
+  }
+});
+
+test('every zone can be walled, its wall holds its spots and keep, and no wall gets in another seat\'s way', () => {
+  const G = RULES.wall.gateRadius, B = RULES.buildingRadius, K = RULES.keep.radius;
+  for (const id of MAP_ORDER) {
+    const map = MAPS[id];
+    const g = createGame({ map, seed: 1, players: map.slots.map(() => ({ faction: 'men', kind: 'human' })) });
+    const plans = g.zones.map((z) => g.wallPlan(z.index));
+    const spots = map.zones.flatMap((z) => z.spots);
+    g.zones.forEach((z, zi) => {
+      const plan = plans[zi], where = `${id} ${z.id}`;
+      assert.ok(plan.gates.length >= 1, `${where} has a gate`);
+      // Whoever holds it can wall it.
+      if (z.owner === null) z.owner = 0;
+      g.grant(z.owner, 1e4);
+      assert.deepEqual(g.canWall(z.owner, zi), { ok: true }, where);
+      // The ring takes in its own spots' buildings and its keep, whole, and no other keep or seat's gate.
+      for (const s of map.zones[zi].spots) assert.ok(dist(s.x, s.y, plan.x, plan.y) + B <= plan.r, `${where}: a building on a spot sticks out of its wall`);
+      map.slots.forEach((slot, i) => {
+        const d = dist(slot.keep.x, slot.keep.y, plan.x, plan.y), n = map.nodes[slot.node];
+        if (z.home === i) {
+          assert.ok(d + K <= plan.r, `${where}: its keep sticks out of its wall`);
+          assert.ok(dist(n.x, n.y, plan.x, plan.y) < plan.r, `${where}: its parties step out inside its wall`);
+        } else {
+          assert.ok(d - K >= plan.r, `${where}: seat ${i}'s keep is in its wall`);
+          assert.ok(dist(n.x, n.y, plan.x, plan.y) >= plan.r, `${where}: seat ${i} would step out inside it`);
+        }
+      });
+      // No gate stands on a building, and no two walls meet.
+      for (const c of plan.gates) {
+        for (const s of spots) assert.ok(dist(c.x, c.y, s.x, s.y) >= G + B, `${where}: a gate on a build spot`);
+        for (const slot of map.slots) assert.ok(dist(c.x, c.y, slot.keep.x, slot.keep.y) >= G + K, `${where}: a gate on a keep`);
+      }
+      plans.forEach((other, oi) => {
+        if (oi !== zi) assert.ok(dist(other.x, other.y, plan.x, plan.y) >= other.r + plan.r + 2 * G, `${where}'s wall meets ${g.zones[oi].id}'s`);
+      });
+    });
   }
 });
 

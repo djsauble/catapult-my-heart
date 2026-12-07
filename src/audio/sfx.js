@@ -137,6 +137,18 @@ export const SFX = {
     tone(e, out, t + 0.11, { type: 'triangle', f: 880, dur: 0.3, vol: 0.12 });
     return 0.66;
   },
+  // Your super is back. Two notes as well, but each a whole chord of bells, with a harp run up
+  // between them and a shimmer on the second, so nobody takes it for the toaster.
+  super_ready: (e, out, t) => {
+    [988, 1245, 1480].forEach((f) => bell(e, out, t, f, { dur: 0.45, vol: 0.09 }));
+    [1480, 1661, 1976, 2217, 2489].forEach((f, i) => tone(e, out, t + 0.07 + i * 0.022, { type: 'triangle', f, dur: 0.12, vol: 0.06 }));
+    const shimmer = gainNode(e.ctx, 0.75);
+    wobble(e, shimmer.gain, t + 0.2, t + 1.1, 7, 0.25);
+    shimmer.connect(out);
+    [1319, 1661, 1976, 2637].forEach((f) => bell(e, shimmer, t + 0.2, f, { dur: 0.9, vol: 0.1 }));
+    hiss(e, out, t + 0.2, { type: 'highpass', f: 6000, to: 9000, dur: 0.6, a: 0.08, vol: 0.05 });
+    return 1.1;
+  },
   // Ding-dong, softly: a building of yours is being knocked about.
   alert: (e, out, t) => {
     [[0, 880], [0.17, 660]].forEach(([dt, f]) => bell(e, out, t + dt, f, { dur: 0.4, vol: 0.16 }));
@@ -180,6 +192,24 @@ export const SFX = {
     // A sad brass note, as the flag comes down.
     buzz(e, out, t + 0.4, { f: 220, to: 110, dur: 1.3, vol: 0.18, band: [700, 1.5], vib: 30, vibRate: 4.5 });
     return 1.9;
+  },
+  // A gate falls and the whole wall comes down with it: a crack, then the stones going over one
+  // after another all the way round, like dominoes, over a long rumble. Smaller than a keep, and
+  // no sad brass. At the end, a huff: they have all gone home in one.
+  wall_fall: (e, out, t, o) => {
+    hiss(e, out, t, { type: 'highpass', f: 2200, dur: 0.06, vol: 0.3 });
+    tone(e, out, t, { f: 110, to: 45, dur: 0.45, vol: 0.38 });
+    hiss(e, out, t + 0.05, { type: 'lowpass', f: 1000, to: 110, q: 0.8, dur: 1.5, a: 0.1, vol: 0.34 });
+    // Quick at first, then slower, as the last few wobble before they go.
+    let at = 0.12;
+    for (let i = 0; i < 13; i++) {
+      const f = (300 - i * 10) * (0.9 + e.rand() * 0.2) * r(o);
+      tone(e, out, t + at, { type: 'triangle', f, to: f * 0.45, dur: 0.1, vol: 0.2 });
+      hiss(e, out, t + at, { f: 1300, q: 1.5, dur: 0.03, vol: 0.12 });
+      at += 0.06 + i * 0.006;
+    }
+    singer(e, out, t + at + 0.12, { midi: 48, from: 52, vel: 0.3, vowels: ['uh'], onset: 'h', spoken: true }, 0.2);
+    return 1.85;
   },
 
   // ---- Fighting
@@ -298,6 +328,33 @@ export const SFX = {
     buzz(e, out, t, { f: 218 * r(o), to: 236 * r(o), dur: 0.42, vol: 0.075, band: [950, 1.6], vib: 45, vibRate: 31, a: 0.07 });
     buzz(e, out, t + 0.07, { f: 241 * r(o), to: 229 * r(o), dur: 0.34, vol: 0.06, band: [1150, 1.6], vib: 40, vibRate: 27, a: 0.06 });
     return 0.44;
+  },
+  // A Mage's hex, on its way: a soft fwip, and a little wavy note going up, the way magic goes in
+  // a cartoon.
+  fwip: (e, out, t, o) => {
+    hiss(e, out, t, { f: 600 * r(o), to: 3400 * r(o), q: 1.4, dur: 0.13, a: 0.04, vol: 0.3 });
+    const w = tone(e, out, t + 0.01, { f: 700 * r(o), to: 1500 * r(o), dur: 0.14, a: 0.03, vol: 0.09 });
+    wobble(e, w.frequency, t + 0.01, t + 0.16, 24, 40);
+    return 0.16;
+  },
+  // The hex lands: a soft bwoop, and glitter falling, from a happy little scale in any order.
+  sparkle: (e, out, t, o) => {
+    tone(e, out, t, { f: 1100 * r(o), to: 380, dur: 0.12, vol: 0.2 });
+    hiss(e, out, t, { type: 'highpass', f: 5500, dur: 0.16, a: 0.01, vol: 0.07 });
+    const glitter = [2349, 2637, 3136, 3520, 3951];
+    for (let i = 0; i < 4; i++) {
+      const f = glitter[Math.floor(e.rand() * glitter.length)] * (1 - i * 0.04) * r(o);
+      tone(e, out, t + 0.03 + i * 0.045, { type: 'triangle', f, dur: 0.12, vol: 0.11 - i * 0.015, a: 0.002 });
+    }
+    return 0.3;
+  },
+  // A hex that made a frog. Rib-bit. He is fine. He is a frog for two seconds.
+  ribbit: (e, out, t, o) => {
+    [[0, 0.07, 1], [0.11, 0.1, 1.15]].forEach(([dt, len, up]) => {
+      const c = tone(e, out, t + dt, { type: 'sawtooth', f: 210 * up * r(o), to: 160 * up * r(o), dur: len, a: 0.006, vol: 0.4, filter: ['bandpass', 1150, 2.2] });
+      wobble(e, c.frequency, t + dt, t + dt + len, 40, 35, 'square');
+    });
+    return 0.23;
   },
   heal: (e, out, t) => {
     [1319, 1760, 2093].forEach((f, i) => tone(e, out, t + i * 0.045, { f, dur: 0.18, vol: 0.12 }));
@@ -485,6 +542,99 @@ export const SFX = {
     return 1.52;
   },
 
+  // ---- Supers, one for each faction: rarer than its action, so a little grander, and
+  // unmistakable. Each is played as super_<id>.
+  // Elves, Moonrise: bells going up and up, as the moon does, over a hum that rises with them.
+  // At the top they ring on together. Then an owl, who has noticed.
+  super_moonrise: (e, out, t) => {
+    tone(e, out, t, { f: 220, to: 440, dur: 1.9, a: 0.6, vol: 0.09 });
+    hiss(e, out, t + 0.1, { type: 'highpass', f: 5000, to: 9000, dur: 1.5, a: 0.7, vol: 0.05 });
+    [69, 73, 76, 81, 85, 88, 93, 97].forEach((m, i) => bell(e, out, t + i * 0.085, midiToFreq(m), { dur: 0.9, vol: 0.11 }));
+    [81, 85, 88, 93].forEach((m) => bell(e, out, t + 0.75, midiToFreq(m), { dur: 1.2, vol: 0.07 }));
+    // Hoo, hoo.
+    [[1.45, 0.16], [1.68, 0.3]].forEach(([dt, len]) => tone(e, out, t + dt, { f: 470, to: 415, dur: len, a: 0.04, vol: 0.12, filter: ['lowpass', 1200] }));
+    return 2.0;
+  },
+  // Dwarves, Gerald: something digging, coming up under your feet, then a pop of earth, pebbles
+  // coming down, and a small pleased squeak. He has been waiting for this.
+  super_gerald: (e, out, t) => {
+    const dig = hiss(e, out, t, { type: 'lowpass', f: 140, to: 420, q: 1.4, dur: 0.95, a: 0.8, vol: 0.45 });
+    wobble(e, dig.frequency, t, t + 0.95, 11, 50);
+    tone(e, out, t, { f: 40, to: 58, dur: 0.95, a: 0.75, vol: 0.28 });
+    for (let i = 0; i < 9; i++) hiss(e, out, t + 0.2 + i * 0.07 + e.rand() * 0.03, { f: 700 + e.rand() * 500, q: 2, dur: 0.025, vol: 0.06 + i * 0.012 });
+    const pop = t + 0.9;
+    tone(e, out, pop, { f: 180, to: 55, dur: 0.22, vol: 0.55 });
+    hiss(e, out, pop, { f: 1400, to: 300, q: 0.8, dur: 0.35, vol: 0.45 });
+    for (let i = 0; i < 6; i++) tone(e, out, pop + 0.15 + i * 0.07 + e.rand() * 0.04, { type: 'triangle', f: 700 + e.rand() * 600, to: 400, dur: 0.05, vol: 0.12 });
+    // Eep. Eeep.
+    const eep = pop + 0.62;
+    tone(e, out, eep, { f: 1900, to: 2600, dur: 0.08, a: 0.01, vol: 0.12 });
+    const eeep = tone(e, out, eep + 0.12, { f: 2100, to: 3000, dur: 0.16, a: 0.01, vol: 0.13 });
+    wobble(e, eeep.frequency, eep + 0.12, eep + 0.28, 28, 70);
+    return 1.85;
+  },
+  // Men, Packed Lunch: a dinner bell, rung by somebody who means it, then the latch of a lunch
+  // box, click, clack, and a happy hum. Sandwiches.
+  super_lunch: (e, out, t) => {
+    const handbell = [[1, 1], [2, 0.45], [2.76, 0.3], [5.4, 0.1]];
+    [0, 0.17, 0.34, 0.51, 0.68].forEach((dt, i) => bell(e, out, t + dt, 1245 * (i % 2 ? 0.995 : 1), { dur: 0.7, vol: i % 2 ? 0.13 : 0.16, partials: handbell }));
+    const latch = t + 1.0;
+    hiss(e, out, latch, { type: 'highpass', f: 3800, dur: 0.015, vol: 0.3 });
+    tone(e, out, latch, { type: 'triangle', f: 2300, to: 1500, dur: 0.035, vol: 0.18 });
+    hiss(e, out, latch + 0.1, { f: 1800, q: 1.2, dur: 0.03, vol: 0.32 });
+    tone(e, out, latch + 0.1, { type: 'square', f: 820, to: 560, dur: 0.05, vol: 0.12, filter: ['lowpass', 2600] });
+    // Mm-mm.
+    [[1.3, 57, 0.18], [1.52, 61, 0.3]].forEach(([dt, m, len]) => singer(e, out, t + dt, { midi: m, from: m - 3, vel: 0.32, vowels: ['u'], onset: 'm', spoken: true }, len));
+    return 2.0;
+  },
+  // Orcs, The Whole Family: feet, lots of them, coming on like weather, and every orc in it
+  // grunting along. The high one at the end is Grandma.
+  super_family: (e, out, t) => {
+    for (let i = 0; i < 26; i++) {
+      const at = t + i * 0.055 + e.rand() * 0.04;
+      const loud = Math.min(1, 0.4 + i / 14) * (i > 20 ? (26 - i) / 6 : 1);
+      tone(e, out, at, { f: 95 + e.rand() * 40, to: 48, dur: 0.09, vol: 0.32 * loud });
+      hiss(e, out, at, { type: 'lowpass', f: 600, dur: 0.05, vol: 0.18 * loud });
+    }
+    [[0.25, 43, 'uh'], [0.42, 46, 'o'], [0.55, 41, 'a'], [0.74, 45, 'uh'], [0.88, 48, 'o'], [1.02, 43, 'a'], [1.18, 47, 'uh']]
+      .forEach(([dt, m, v]) => singer(e, out, t + dt, { midi: m, vel: 0.26, vowels: [v], onset: 'h', spoken: true }, 0.16));
+    // Oi.
+    singer(e, out, t + 1.38, { midi: 66, from: 70, vel: 0.24, vowels: ['o', 'i'], onset: 'h', spoken: true }, 0.3);
+    return 1.95;
+  },
+  // Woodland, Overgrowth: leaves rustling up into a rush, vines creaking tighter and tighter, buds
+  // popping open, and a bird, who has found a new home.
+  super_overgrowth: (e, out, t) => {
+    const rustle = hiss(e, out, t, { f: 700, to: 4200, q: 0.9, dur: 1.5, a: 1.1, vol: 0.3 });
+    wobble(e, rustle.frequency, t, t + 1.5, 23, 700);
+    hiss(e, out, t, { type: 'lowpass', f: 300, to: 900, dur: 1.3, a: 0.9, vol: 0.22 });
+    [[0.15, 70], [0.5, 82], [0.82, 96], [1.1, 112]].forEach(([dt, f], i) => {
+      const len = 0.38 - i * 0.04;
+      const c = tone(e, out, t + dt, { type: 'sawtooth', f, to: f * 1.35, dur: len, a: 0.05, vol: 0.3, filter: ['lowpass', 1300] });
+      wobble(e, c.frequency, t + dt, t + dt + len, 17 + i * 3, 10, 'square');
+    });
+    for (let i = 0; i < 5; i++) tone(e, out, t + 0.6 + i * 0.13 + e.rand() * 0.05, { f: 800 + e.rand() * 500, to: 180, dur: 0.06, vol: 0.18 });
+    // Tweet, tweedle.
+    [[1.6, 3520, 4186, 0.07], [1.72, 3951, 4699, 0.06], [1.8, 4186, 3729, 0.1]].forEach(([dt, f, to, len]) => tone(e, out, t + dt, { f, to, dur: len, a: 0.005, vol: 0.06 }));
+    return 2.0;
+  },
+  // Elementals, Static Shock: socks on a carpet, shuffle, shuffle, a whine climbing as the charge
+  // builds, crackles, and one big zap. A little smoke after.
+  super_shock: (e, out, t) => {
+    [0, 0.16, 0.32].forEach((dt) => hiss(e, out, t + dt, { f: 1800, q: 0.7, dur: 0.13, a: 0.05, vol: 0.12 }));
+    const whine = tone(e, out, t + 0.3, { type: 'triangle', f: 160, to: 2600, dur: 0.92, a: 0.88, vol: 0.17 });
+    wobble(e, whine.frequency, t + 0.3, t + 1.22, 9, 18);
+    for (let i = 0; i < 10; i++) hiss(e, out, t + 0.45 + 0.75 * Math.sqrt(i / 10) + e.rand() * 0.03, { type: 'highpass', f: 4500, dur: 0.01, vol: 0.08 + i * 0.012 });
+    const zap = t + 1.22;
+    tone(e, out, zap, { type: 'sawtooth', f: 2800, to: 70, dur: 0.32, vol: 0.4, filter: ['bandpass', 1500, 0.6] });
+    hiss(e, out, zap, { type: 'highpass', f: 2500, dur: 0.25, vol: 0.4 });
+    tone(e, out, zap, { f: 120, to: 40, dur: 0.3, vol: 0.45 });
+    const bzz = tone(e, out, zap + 0.05, { type: 'square', f: 110, to: 90, dur: 0.4, vol: 0.08, filter: ['lowpass', 1200] });
+    wobble(e, bzz.frequency, zap + 0.05, zap + 0.45, 31, 25, 'square');
+    hiss(e, out, zap + 0.5, { type: 'lowpass', f: 1200, to: 500, dur: 0.25, a: 0.05, vol: 0.08 });
+    return 2.0;
+  },
+
   // ---- Horns, one for each faction, played when a war party marches
   // Elves: a recorder flourish, far too fancy, with a trill at the end.
   horn_elves: (e, out, t) => {
@@ -557,4 +707,12 @@ export const HORN_LABELS = {
   orcs: 'Orcs: a kazoo of unknown origin',
   woodland: 'Woodland Creatures: a bicycle horn',
   elementals: 'Elementals: a theremin',
+};
+export const SUPER_LABELS = {
+  moonrise: 'Elves, Moonrise: bells going up and up, and an owl',
+  gerald: 'Dwarves, Gerald: digging, a pop of earth, and a squeak',
+  lunch: 'Men, Packed Lunch: a dinner bell, a lunch box, and a hum',
+  family: 'Orcs, The Whole Family: feet, grunts, and Grandma',
+  overgrowth: 'Woodland Creatures, Overgrowth: leaves, creaks, and a bird',
+  shock: 'Elementals, Static Shock: socks, a whine, and a zap',
 };

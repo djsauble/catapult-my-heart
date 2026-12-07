@@ -7,7 +7,8 @@
 // deviceKind is 'pad' or 'kbm' (deviceKind() in src/input.js turns a device id into one), or a
 // pad's own style: 'ps' (PlayStation) or 'switch' (Nintendo). 'pad' is the Xbox look. button is a
 // name from src/input.js ('a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt', 'l3', 'r3', 'up', 'down',
-// 'left', 'right', 'start', 'back'), or 'move' and 'aim' for the sticks, or 'dpad', 'leftright', and
+// 'left', 'right', 'start', 'back', 'super'; super is the Back button on a pad, so it looks like
+// one), or 'move' and 'aim' for the sticks, or 'dpad', 'leftright', and
 // 'updown' for the D-pad with no arm, or two arms, lit. An unknown name draws a plain blank key,
 // never throws. size is the height in CSS pixels.
 //
@@ -42,16 +43,18 @@ const ARROWS = { up: 'up', down: 'down', left: 'left', right: 'right' };
 const STYLES = {
   ps: {
     face: { a: 'cross', b: 'circle', x: 'square', y: 'triangle' },
-    lb: 'L1', rb: 'R1', lt: 'L2', rt: 'R2', start: 'Options', back: 'Create',
+    lb: 'L1', rb: 'R1', lt: 'L2', rt: 'R2', start: 'Options', back: 'Create', super: 'Create',
     words: { a: 'Cross', b: 'Circle', x: 'Square', y: 'Triangle' },
   },
   switch: {
     face: { a: 'B', b: 'A', x: 'Y', y: 'X' },
-    lb: 'L', rb: 'R', lt: 'ZL', rt: 'ZR', start: '+', back: '-',
+    lb: 'L', rb: 'R', lt: 'ZL', rt: 'ZR', start: '+', back: '-', super: '-',
     words: { a: 'B', b: 'A', x: 'Y', y: 'X' },
   },
 };
-const PAD_WORDS = { a: 'A', b: 'B', x: 'X', y: 'Y', lb: 'LB', rb: 'RB', lt: 'LT', rt: 'RT', l3: 'L3', r3: 'R3', start: 'Start', back: 'Back' };
+const PAD_WORDS = { a: 'A', b: 'B', x: 'X', y: 'Y', lb: 'LB', rb: 'RB', lt: 'LT', rt: 'RT', l3: 'L3', r3: 'R3', start: 'Start', back: 'Back', super: 'Back' };
+// The little pill buttons in the middle of a pad, and what an Xbox pad's say.
+const PILLS = { start: 'Start', back: 'Back', super: 'Back' };
 
 // A button's name, for a sentence: "Press RB", "Press R1", "Press E".
 export function buttonWord(deviceKind, button) {
@@ -70,7 +73,7 @@ function padShare(button) {
   if (FACE[button]) return 1;
   if (button === 'lb' || button === 'rb') return 1.8;
   if (button === 'lt' || button === 'rt') return 1.4;
-  if (button === 'start' || button === 'back') return 2.1;
+  if (PILLS[button]) return 2.1;
   return 1; // sticks and the D-pad
 }
 
@@ -205,14 +208,21 @@ function drawPad(ctx, button, x, y, size, style) {
     return w;
   }
 
-  if (button === 'start' || button === 'back') {
+  if (PILLS[button]) {
     const h = size * 0.62;
     rounded(ctx, x + lw / 2, y - h / 2, w - lw, h, h / 2);
     ctx.fillStyle = '#4a4644';
     ctx.fill();
     ctx.stroke();
-    const label = style ? style[button] : button === 'start' ? 'Start' : 'Back';
-    letter(ctx, label, x + w / 2, y + size * 0.03, size * (label.length > 5 ? 0.34 : 0.42), PAPER);
+    const label = (style && style[button]) || PILLS[button];
+    // As big as fits in the pill: 'Back' and 'Start' read at half the height, 'Options' smaller.
+    let px = size * 0.5;
+    const at = Math.max(10, Math.round(px));   // measured at a size letter() would draw, then scaled
+    ctx.font = `bold ${at}px ${SERIF}`;
+    const tw = (ctx.measureText ? ctx.measureText(label).width : 0) * (px / at);
+    const room = w - size * 0.55;
+    if (tw > room) px *= room / tw;
+    letter(ctx, label, x + w / 2, y + size * 0.03, px, PAPER);
     return w;
   }
 

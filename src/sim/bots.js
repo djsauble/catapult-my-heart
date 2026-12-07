@@ -1,7 +1,7 @@
 // The computer players. Each bot seat gets a brain. A brain looks at the game every so often and
-// plays through game.command, the same way a person does. It builds, recruits, marches, gives
-// orders, points its barracks, uses its action, and picks upgrade cards. It reads the state freely
-// and changes nothing by hand.
+// plays through game.command, the same way a person does. It builds, puts up walls, recruits,
+// marches, gives orders, points its barracks, uses its action, sets off its super, and picks upgrade
+// cards. It reads the state freely and changes nothing by hand.
 //
 //   import { createBots } from './sim/bots.js';
 //   const bots = createBots(game, { difficulty, tune });  // a brain for every player with kind 'bot'
@@ -33,6 +33,21 @@
 // if the keep needs it, or marches on if it does not. A shooter that reaches farther than an archer
 // is trouble from where it stands, and is met there.
 //
+// Walls: normal and hard wall their home zone once trouble has come calling there and their towers
+// are up, or late in the game anyway (DIFFICULTY's plays say when). Hard does it sooner, and walls a
+// zone it holds and has built in, too. Easy never does. Never with enemies at the ring: a gate starts
+// weak, and one that falls takes the whole wall with it. A road through an enemy wall counts against
+// that road, and a wave sent at a walled keep brings more siege. A party held at a gate knocks on it
+// (the rules see to that) while the rest of the brain gets on with things.
+//
+// Supers: a brain takes the super's card nearly every time, and sets it off when that super's own
+// moment comes (SUPER_RULES below): Moonrise when many on its side are hurt, Gerald on the enemy
+// buildings worth most to knock about, Packed Lunch when a big fight goes badly or a push is at a
+// keep, The Whole Family when a wave has just set off or the keep is in trouble, Overgrowth on the
+// shooters a push is about to meet, and Static Shock when many enemies are fighting. Like the action,
+// it gets less fussy the longer the super waits. Easy seldom thinks of it, and then sets it off at
+// the first thing that looks a bit like the moment, wherever its eye falls.
+//
 // Styles (adopt's `style`): 'balanced' (the default), 'rush' (early, small, and often), and
 // 'turtle' (towers, mines, and one big wave late).
 //
@@ -42,11 +57,12 @@
 //      then helps a friend whose keep has a crowd at it
 //   3. picks a target: the weakest enemy keep, the one its friends are already hitting (easy would
 //      rather visit someone else)
-//   4. zones: sends party B to take a zone when that looks safe
-//   5. spends: mines, barracks, the special building, towers, then units for its parties
+//   4. zones: sends party B to take a zone when that looks safe (never one walled against it)
+//   5. spends: the special buildings, mines, barracks, towers, a wall, then units for its parties
 //   6. marches: a full party goes down a route, in waves you can see coming
 //   7. points its barracks: feeding a party while money is short, down a road when it is not
 //   8. uses its action, where its own units are fighting a crowd
+//   9. sets off its super, when that super's moment has come
 // In the intermission it picks a card at once.
 //
 // No DOM, no clock, no Math.random. Each brain has its own rng, made from the game's seed and its
@@ -54,6 +70,7 @@
 import { RULES, FACTIONS, UPGRADES, DIFFICULTY, PARTIES } from './config.js';
 import { makeRng } from './rng.js';
 import { forUnitsNear } from './grid.js';
+import { wallAt } from './units.js';
 
 export const STYLES = {
   balanced: { wave: 1, first: 1, mines: 1, towers: 0, zones: 1, hold: 1 },
@@ -129,6 +146,15 @@ function behaviour(level, style, couch = false, people = true) {
                                                           // below 0 it picks another, so a side's people are visited alike
     help: 1, helpMin: 200, helpReach: 1600,               // goes to a friend's keep with a crowd at it worth helpMin or
                                                           // more, more than the friend has there; a wave within helpReach turns
+    superUse: Math.pow(level.actionUse, 3),               // the chance a think remembers the super: easy 0.03, normal 0.34, hard 0.73
+    superMin: 160 + 240 * skill,                          // how much the super's moment must be worth, in money: normal 328, hard 376
+    superWait: 90,                                        // seconds ready by which it is as unfussy as it gets (four tenths of superMin)
+    // Walls, all off unless the level's plays say otherwise (see DIFFICULTY in config.js).
+    wallAfter: 0,                                         // walls its home zone once trouble has come there this many times; 0 never
+    wallRound: Infinity,                                  // or from this round on, trouble or not
+    wallTowers: true,                                     // but only once the home towers it wants are up
+    wallZones: false,                                     // walls a zone it holds and has built in too, with money to spare
+    wallTries: 2,                                         // puts a wall back up this many times after it is knocked down
   };
   // What the level itself says it does (DIFFICULTY[level].plays) comes before the style's say;
   // in a game of bots alone, what it says for that (bots.plays) before that; and on the couch
@@ -168,11 +194,15 @@ function roleOf(def) {
 const QUALITY = new Map();
 // How much a trick adds to a unit's worth, for shopping. Splash and a big body were worth too little:
 // Ogres, Clankers, Bears, and Old Mossy were under 2% of what bots spent, yet they win most of their
-// staged fights for the money. A chain counts each jump, at its falloff.
-const SPLASH_WORTH = 1.6, BIG_WORTH = 0.25, COAT_WORTH = 1.5, CHAIN_WORTH = 0.7, BURN_WORTH = 1.4;
+// staged fights for the money. A chain counts each jump, at its falloff. A hex (the Mage's) puts a
+// burn, a slow, a weak, or now and then a frog on everyone its shot hurts, on top of its splash.
+const SPLASH_WORTH = 1.6, BIG_WORTH = 0.25, COAT_WORTH = 1.5, CHAIN_WORTH = 0.7, BURN_WORTH = 1.4, HEX_WORTH = 1.3;
 // How much more a rider is worth against shooters and siege, times their share of the enemy army.
 // Was 1.4: riders were bought in droves, ran ahead of their parties, and the cavalry card lost games.
 const RIDER_WORTH = 0.7;
+// Walls in the way: the extra share of siege in a wave sent at a walled keep, and what an enemy wall
+// on a road counts against it, next to a tower's 0.6.
+const WALL_SIEGE = 0.1, WALL_ROAD = 0.8;
 // Fighting worth, before cost: health times harm, square-rooted, with a nod to its tricks.
 function quality(def) {
   let q = QUALITY.get(def);
@@ -194,6 +224,7 @@ function quality(def) {
     if (tr.chain) { let j = 0, f = 1; for (let i = 0; i < tr.chain.jumps; i++) { f *= tr.chain.falloff; j += f; } q *= 1 + CHAIN_WORTH * j; }
     if (tr.chill) q *= 1.1;
     if (tr.burnAura) q *= BURN_WORTH;
+    if (tr.hex) q *= HEX_WORTH;
     if (def.vsBuildings > 1) q *= 1.1;
   }
   QUALITY.set(def, q);
@@ -213,7 +244,12 @@ function worth(u) {
 }
 
 // How keen a brain is on each upgrade card, before the situation is counted.
+// The Veteran and the Mage are new: a middling taste till the balance pass has a look. The second
+// building is worth what the first one is to most factions. The super is worth more than any other
+// card (with the dice, a little over the best of the rest), so a bot that picks on purpose takes it
+// nearly every time it is offered.
 const CARD_TASTE = {
+  u_veteran: 5, u_mage: 5, u_building2: 4, u_super: 9,
   u_cavalry: 5, u_ram: 6.5, u_catapult: 5.5,
   b_blades: 4.5, b_armor: 4.5, b_boots: 2.5, b_income: 5, b_mines: 1, b_towers: 1.5, b_bricks: 1.5,
   b_bunks: 0.5, b_muster: 3, b_quick: 3, b_loot: 1.5, b_bulk: 4, s_static: 3.5, s_action: 4,
@@ -231,6 +267,11 @@ const FACTION_TASTE = {
 };
 // Special buildings that want to stand at the front (they fight or help fighters), not the back.
 const FRONT_SPECIAL = { elves: true, dwarves: true, men: false, orcs: true, woodland: true, elementals: true };
+// Where each second special building goes. 'front': where the roads come in, like a tower (the
+// Fletchery, the Rude Totem, which needs enemies near it, and the Scarecrow, which wants to be seen).
+// 'crowd': among the most of its own buildings it can reach (the Mason's Hut, which mends them).
+// 'safe': at the back, out of the way (the Snack Bar and the Humming Crystal work from anywhere).
+const SPECIAL2_AT = { elves: 'front', dwarves: 'crowd', men: 'safe', orcs: 'front', woodland: 'front', elementals: 'safe' };
 
 // ------------------------------------------------------------------------------------------------
 // The bots
@@ -265,9 +306,11 @@ export function createBots(game, opts = {}) {
       target: null, targetAt: -99,
       recent: [],                              // routes marched lately, newest last
       alarm: false, alarmAt: -99, calmAt: -99, lastThreat: -99, threats: 0, firstSeen: -1,
+      homeThreats: 0,                          // the times real trouble came to its home zone (for walls)
       zone: -1, zoneRetry: 0, zoneSafe: null,
+      walls: new Map(),                        // zone index -> { n: walls put up round it, down: when it saw the last gone }
       seen: { total: 0, ranged: 0, mounted: 0, siege: 0, melee: 0, pikes: 0 },
-      waves: 0, lastWave: -99, readySince: -1,
+      waves: 0, lastWave: -99, readySince: -1, superSince: -1,
       refused: {},
       saving: null,
       helpAt: 0,
@@ -429,6 +472,9 @@ export function createBots(game, opts = {}) {
       const guarded = b.zone === z.index && b.tasks[B] === 'zone' && S.parties[B].units.length >= 2;
       let tower = false;
       for (const bd of S.buildings) if (bd.zone === z.index && bd.kind === 'tower' && bd.built >= 1) tower = true;
+      // A finished wall of its own keeps the zone as safe as a tower does.
+      const w = z.wall !== null ? game.wallById(z.wall) : null;
+      const walled = !!w && w.owner === p.id && w.built >= 1;
       let behind = false;
       if (home) {
         const mineD = dist(z, home);
@@ -439,7 +485,7 @@ export function createBots(game, opts = {}) {
           if (k && dist(z, k) < mineD * 1.4) behind = false;
         }
       }
-      S.zoneSafe.set(z.index, danger < 50 && (guarded || tower || behind));
+      S.zoneSafe.set(z.index, danger < 50 && (guarded || tower || walled || behind));
       S.zoneQuiet.set(z.index, danger < 50);
     }
     return S;
@@ -496,6 +542,7 @@ export function createBots(game, opts = {}) {
     army(b, S);
     barracks(b, S);
     action(b, S);
+    superAbility(b, S);
     b.plan = planText(b, S);
   }
 
@@ -535,6 +582,10 @@ export function createBots(game, opts = {}) {
       b.alarm = true;
       b.alarmAt = now;
       b.threats++;
+      // Real trouble at home (the keep, or a crowd at something in the home zone) is what makes a
+      // brain think of a wall.
+      const az = T.asset.zone !== null ? game.zones[T.asset.zone] : null;
+      if (T.keep || (az && az.home === S.p.id && T.value >= 80)) b.homeThreats++;
       note(b, `trouble at its ${T.asset.kind === 'keep' ? 'keep' : T.asset.kind}: ${T.n} of them`);
     }
 
@@ -803,7 +854,9 @@ export function createBots(game, opts = {}) {
     }
     if (b.tasks[B] === 'zone') {
       const z = game.zones[b.zone];
-      const lost = !z || (z.owner !== null && z.owner !== p.id && game.players[z.owner].team === S.team);
+      // Taken by a friend, or walled against us: a zone with a wall round it cannot be taken, and
+      // party B is no siege force.
+      const lost = !z || (z.owner !== null && z.owner !== p.id && game.players[z.owner].team === S.team) || walledAgainst(S, z);
       let danger = 0;
       if (z) for (const u of S.foes) if (Math.hypot(u.x - z.x, u.y - z.y) < z.r + 200) danger += worth(u);
       const wiped = !sp.units.length && !party.reserve.length;
@@ -828,6 +881,7 @@ export function createBots(game, opts = {}) {
     for (const z of game.zones) {
       if (z.home !== null) continue;
       if (z.owner !== null && game.players[z.owner].team === S.team) continue;
+      if (walledAgainst(S, z)) continue;
       let danger = 0;
       for (const u of S.foes) if (Math.hypot(u.x - z.x, u.y - z.y) < z.r + 300) danger += worth(u);
       let towers = 0;
@@ -846,6 +900,13 @@ export function createBots(game, opts = {}) {
     }
   }
 
+  // True when another side has a wall round zone z, up or going up.
+  function walledAgainst(S, z) {
+    if (!z || z.wall === null) return false;
+    const w = game.wallById(z.wall);
+    return !!w && w.team !== S.team;
+  }
+
   // ----------------------------------------------------------------------------------------------
   // 5. Spending
   // ----------------------------------------------------------------------------------------------
@@ -862,7 +923,14 @@ export function createBots(game, opts = {}) {
         let ok;
         if (want.kind === 'build') {
           ok = send(b, { type: 'build', kind: want.key, spot: want.spot });
-          if (ok) { S.spots = null; note(b, `builds a ${want.key}${want.zoneName ? ` in ${want.zoneName}` : ''}`); }
+          if (ok) { S.spots = null; note(b, `builds ${want.label}${want.zoneName ? ` in ${want.zoneName}` : ''}`); }
+        } else if (want.kind === 'wall') {
+          ok = send(b, { type: 'wall', zone: want.zone });
+          if (ok) {
+            const was = b.walls.get(want.zone);
+            b.walls.set(want.zone, { n: (was ? was.n : 0) + 1, down: null });
+            note(b, `puts up ${want.label} round ${want.zoneName}`);
+          }
         } else ok = send(b, { type: 'recruit', unit: want.key, party: want.party });
         if (!ok) return;
         buys++;
@@ -872,16 +940,19 @@ export function createBots(game, opts = {}) {
     }
   }
 
-  // What it wants, most wanted first: { kind, key, spot | party, cost, save, label }.
+  // What it wants, most wanted first: { kind, key, spot | party, cost, save, label }, or for a
+  // wall { kind: 'wall', zone, cost, save, label, zoneName }.
   function* wants(b, S) {
     const p = S.p, k = b.k, t = S.time;
     const owned = p.owned;
 
-    // The special building comes first once it is unlocked: it is the faction's pride and joy, and
-    // a spot that comes free should go to it before anything else.
-    if (p.unlocked.special && owned.special < 1 && owned.mine >= 1 && !b.busy) {
-      const w = buildWant(b, S, 'special', true);
-      if (w) yield w;
+    // The special buildings come first once they are unlocked: they are the faction's pride and joy,
+    // and a spot that comes free should go to them before anything else.
+    for (const kind of ['special', 'special2']) {
+      if (p.unlocked[kind] && owned[kind] < 1 && owned.mine >= 1 && !b.busy) {
+        const w = buildWant(b, S, kind, true);
+        if (w) yield w;
+      }
     }
     // Mines, on a schedule. Early ones are worth saving for. A guest on a friend's couch has lost
     // its home spots, and fights on with what it earns rather than dig on the road.
@@ -914,6 +985,8 @@ export function createBots(game, opts = {}) {
       const w = buildWant(b, S, 'tower', !b.busy);
       if (w) yield w;
     }
+    // A wall round home, and round a zone it holds.
+    yield* wallWants(b, S, homeTowers);
 
     // Units: party B first, up to its size, while it guards or holds a zone.
     const party = p.parties[B];
@@ -987,6 +1060,47 @@ export function createBots(game, opts = {}) {
     return null;
   }
 
+  // A wall round home once trouble has come there often enough (wallAfter) and the towers it wants
+  // at home are up (or there is no spot left for them), or from wallRound on anyway. Then, for a
+  // brain with wallZones, a wall round a quiet zone it holds and has built in, with money to spare.
+  function* wallWants(b, S, homeTowers) {
+    const p = S.p, k = b.k;
+    if (b.busy || p.exiled) return;
+    const home = game.zones.findIndex((z) => z.home === p.id);
+    const due = (k.wallAfter > 0 && b.homeThreats >= k.wallAfter) || game.round >= k.wallRound;
+    if (home >= 0 && due && (!k.wallTowers || homeTowersOwned(S) >= homeTowers || bestSpot(b, S, 'tower', home) < 0)) {
+      const w = wallWant(b, S, home, true);
+      if (w) yield w;
+    }
+    if (!k.wallZones || (home >= 0 && game.zones[home].wall === null)) return;
+    for (const z of game.zones) {
+      if (z.home !== null || z.owner !== p.id || z.wall !== null || !S.zoneQuiet.get(z.index)) continue;
+      if (!S.buildings.some((bd) => bd.zone === z.index && bd.built >= 1 && bd.kind !== 'wall')) continue;
+      const w = wallWant(b, S, z.index, false);
+      if (w && p.gold >= w.cost + 150) { yield w; return; }
+    }
+  }
+
+  // A wall round zone zi, or null: not while it cannot be had (but for the money), while enemies
+  // stand at the ring, or within a minute of seeing the last one round it gone, or once it has come
+  // down too often.
+  function wallWant(b, S, zi, save) {
+    const can = game.canWall(S.p.id, zi);
+    if (!can.ok && can.reason !== 'gold') return null;
+    const was = b.walls.get(zi);
+    if (was) {
+      if (was.down === null) was.down = S.time;   // it may be had again, so the last one is gone
+      if (was.n > b.k.wallTries || S.time - was.down < 60) return null;
+    }
+    const plan = game.wallPlan(zi);
+    let danger = 0;
+    for (const u of S.foes) if (Math.hypot(u.x - plan.x, u.y - plan.y) < plan.r + 150) danger += worth(u);
+    if (danger > 60) return null;
+    const cost = game.costOf(S.p.id, 'wall');
+    if (!Number.isFinite(cost)) return null;
+    return { kind: 'wall', zone: zi, cost, save, label: `a ${FACTIONS[S.p.faction].buildings.wall.name}`, zoneName: game.zones[zi].name };
+  }
+
   function buildWant(b, S, kind, save, anywhere = false) {
     if (!S.p.unlocked[kind]) return null;
     const spot = bestSpot(b, S, kind, -1, anywhere);
@@ -994,7 +1108,7 @@ export function createBots(game, opts = {}) {
     const cost = game.costOf(S.p.id, kind);
     if (!Number.isFinite(cost)) return null;
     const zone = game.zones[game.spots[spot].zone];
-    const label = kind === 'special' ? FACTIONS[S.p.faction].buildings.special.name : `a ${kind}`;
+    const label = kind === 'special' || kind === 'special2' ? FACTIONS[S.p.faction].buildings[kind].name : `a ${kind}`;
     return { kind: 'build', key: kind, spot, cost, save, label, zoneName: zone.home === S.p.id ? null : zone.name };
   }
 
@@ -1006,7 +1120,11 @@ export function createBots(game, opts = {}) {
     }
     const home = S.home;
     const front = S.front;
-    const toFront = kind === 'tower' || (kind === 'special' && FRONT_SPECIAL[S.p.faction]);
+    const f = FACTIONS[S.p.faction];
+    const at = kind === 'special2' ? SPECIAL2_AT[S.p.faction] || 'safe' : null;
+    const toFront = kind === 'tower' || (kind === 'special' && FRONT_SPECIAL[S.p.faction]) || at === 'front';
+    // 'crowd': as near as can be to as many of its own buildings as its aura reaches (not the keep).
+    const reach = at === 'crowd' ? ((f.buildings.special2.traits.repairAura || {}).range || 300) : 0;
     // Mines may fill all but one spot at home, so a barracks, the special, or a tower can follow.
     let homeMinesFull = false;
     if (kind === 'mine') {
@@ -1027,7 +1145,15 @@ export function createBots(game, opts = {}) {
       }
       const proj = (s.x - home.x) * front.x + (s.y - home.y) * front.y;
       let score = toFront ? -proj : kind === 'barracks' ? -proj * 0.4 : proj;
-      if (!homeZone) score += kind === 'mine' || kind === 'special' ? 200 : 0;
+      if (reach > 0) {
+        // Counted afresh: what it bought earlier this think counts too.
+        let near = 0;
+        for (const bd of game.buildings) {
+          if (!bd.dead && bd.owner === S.p.id && bd.kind !== 'keep' && Math.hypot(bd.x - s.x, bd.y - s.y) - bd.radius < reach) near++;
+        }
+        score = proj * 0.2 - 150 * near;
+      }
+      if (!homeZone) score += kind === 'mine' || kind === 'special' || kind === 'special2' ? 200 : 0;
       // Not where enemies stand. A new building starts weak, so it would only fall again and pay
       // them for it.
       if (score < bestS && !crowded(S, s)) { bestS = score; best = s.index; }
@@ -1100,6 +1226,8 @@ export function createBots(game, opts = {}) {
       let towers = 0;
       for (const bd of S.foeBuildings) if (bd.def.shoots && bd.kind !== 'keep') towers++;
       share.siege += Math.min(0.12, towers * 0.03) + Math.min(0.08, (game.round - 1) * 0.015);
+      // A keep with a wall round it: its gate comes down first, and siege is what knocks.
+      if (targetWalled(b, S)) share.siege += WALL_SIEGE;
     }
 
     const popRoom = p.popCap - p.pop;
@@ -1148,6 +1276,17 @@ export function createBots(game, opts = {}) {
       if (score > bestS) { bestS = score; best = { key, cost }; }
     }
     return best;
+  }
+
+  // True when the keep it is after has an enemy wall round it, up or going up. Looked at once a think.
+  function targetWalled(b, S) {
+    if (S.walledTarget === undefined) {
+      const q = b.target !== null ? game.players[b.target] : null;
+      const k = q && q.keep !== null ? game.buildingById(q.keep) : null;
+      S.walledTarget = false;
+      if (k) for (const w of game.walls) if (w.team !== S.team && Math.hypot(k.x - w.x, k.y - w.y) < w.r) S.walledTarget = true;
+    }
+    return S.walledTarget;
   }
 
   // How much better a unit is against what the enemy fields.
@@ -1314,7 +1453,7 @@ export function createBots(game, opts = {}) {
       let score = r.length / 1000 + b.rng() * 0.9;
       // Fresh roads, please: the same one three times running is dull for everyone.
       for (let k = 0; k < b.recent.length; k++) if (b.recent[k] === r.id) score += 0.5 + 0.4 * k;
-      score += towersAlong(S, r) * 0.6;
+      score += towersAlong(S, r) * 0.6 + wallsAlong(S, r) * WALL_ROAD;
       // A road past a zone we hold is a friendly road.
       for (const z of game.zones) {
         if (z.owner !== S.p.id || z.home !== null) continue;
@@ -1337,6 +1476,13 @@ export function createBots(game, opts = {}) {
       if (!bd.def.shoots || bd.kind === 'keep') continue;
       if (nearRoute(r, bd, 300)) n++;
     }
+    return n;
+  }
+
+  // Enemy walls a road goes through, up or going up: a gate must come down before anyone gets by.
+  function wallsAlong(S, r) {
+    let n = 0;
+    for (const w of game.walls) if (w.team !== S.team && nearRoute(r, w, w.r)) n++;
     return n;
   }
 
@@ -1442,8 +1588,11 @@ export function createBots(game, opts = {}) {
         }
       }
       if (id === 'call') {
-        // Call to Arms needs something of ours within its reach of the spot.
-        if (!ownNear(S, x, y, (p.action.reach || 350) - 20)) { x = m.x; y = m.y; if (!ownNear(S, x, y, (p.action.reach || 350) - 20)) continue; }
+        // Call to Arms needs something of ours within its reach of the spot, and no enemy wall round it.
+        if (!ownNear(S, x, y, (p.action.reach || 350) - 20) || wallAt(game, S.team, x, y)) {
+          x = m.x; y = m.y;
+          if (!ownNear(S, x, y, (p.action.reach || 350) - 20) || wallAt(game, S.team, x, y)) continue;
+        }
         score = score * 0.6 + n * 25;
       }
       scored.push({ x, y, score, n });
@@ -1460,7 +1609,7 @@ export function createBots(game, opts = {}) {
         if (id === 'call') {
           // Halfway between the building and our crowd, so the Militia land on our side of it.
           x = (bd.x + cx / ours) / 2; y = (bd.y + cy / ours) / 2;
-          if (!ownNear(S, x, y, (p.action.reach || 350) - 20)) continue;
+          if (!ownNear(S, x, y, (p.action.reach || 350) - 20) || wallAt(game, S.team, x, y)) continue;
         }
         scored.push({ x, y, score, n: 0 });
         if (score > bestS) { bestS = score; best = { x, y, n: 0 }; }
@@ -1495,6 +1644,143 @@ export function createBots(game, opts = {}) {
   }
 
   // ----------------------------------------------------------------------------------------------
+  // 9. The super
+  // ----------------------------------------------------------------------------------------------
+
+  // Sets the super off when its moment comes. Its rule (SUPER_RULES) gives the moments it can see,
+  // each { x, y, score, what }, scored in money: what the super would be worth there and then. A
+  // brain waits for one worth superMin, and less the longer the super has been ready. Easy seldom
+  // thinks of it (superUse), and when it does it takes any of the moments, at half the worth.
+  function superAbility(b, S) {
+    const sp = S.p.super;
+    if (!sp.unlocked || sp.cooldown > 0) { b.superSince = -1; return; }
+    if (b.superSince < 0) b.superSince = S.time;
+    if (b.rng() > b.k.superUse) return;   // did not think of it this time
+    const rule = SUPER_RULES[sp.id];
+    const moments = rule ? rule(b, S) : [];
+    if (!moments.length) return;
+    const easy = b.k.skill < 0.5;
+    let pick = moments[0];
+    if (easy) pick = moments[b.rng.int(moments.length)];
+    else for (const m of moments) if (m.score > pick.score) pick = m;
+    const ready = S.time - b.superSince;
+    const fussy = b.k.superMin * Math.max(0.4, 1 - ready / b.k.superWait) * (easy ? 0.5 : 1);
+    if (!(pick.score >= fussy)) return;
+    const name = FACTIONS[S.p.faction].super.name;
+    if (send(b, { type: 'super', x: pick.x, y: pick.y })) {
+      note(b, `sets off ${name} ${pick.what}`);
+      b.why = `set off ${name}`;
+    }
+  }
+
+  // When each super is worth setting off, and where. Each gives a list of moments (see superAbility),
+  // empty when there is none. The ones with no circle aim at home: where does not matter to them.
+  const SUPER_RULES = {
+    // Every unit on the side, wherever it is, mended all the way: worth what they have lost, and
+    // more for those fighting now. Not for a scratch or two.
+    moonrise(b, S) {
+      let lost = 0, hurt = 0;
+      for (const u of game.units) {
+        if (u.dead || u.team !== S.team || !(u.maxHp > 0)) continue;
+        const gone = 1 - u.hp / u.maxHp;
+        if (gone < 0.1) continue;
+        hurt++;
+        lost += (u.def.cost || 20) * gone * (u.tgt ? 1.5 : 1);
+      }
+      return hurt >= 4 ? [{ x: S.home.x, y: S.home.y, score: lost, what: `with ${hurt} hurt` }] : [];
+    },
+
+    // Gerald comes up anywhere, walls or no walls, and knocks on what is near him: aim him at the
+    // most worth knocking about within his notice. A keep takes half from him, as from any siege, but
+    // counts double, since it is what wins the game; and anything behind a wall counts for more, since
+    // nobody else can get at it. He comes up beside the building, on the side nearest home.
+    gerald(b, S) {
+      const sup = FACTIONS[S.p.faction].super;
+      const g = FACTIONS[S.p.faction].units[sup.unit];
+      const hit = g ? ((g.dmg * sup.life) / g.cd) * 0.7 : 500;   // he walks about some of the time
+      const out = [];
+      for (const c of S.foeBuildings) {
+        let score = 0, n = 0;
+        for (const bd of S.foeBuildings) {
+          if (Math.hypot(bd.x - c.x, bd.y - c.y) - bd.radius > RULES.noticeMelee) continue;
+          let v = bd.kind === 'keep' ? 2 * blastWorth(bd, hit * RULES.keep.vsSiege) : blastWorth(bd, hit);
+          if (wallAt(game, S.team, bd.x, bd.y)) v *= 1.3;
+          score += v; n++;
+        }
+        const d = dist(c, S.home) || 1, off = c.radius + 30;
+        out.push({ x: c.x + ((S.home.x - c.x) / d) * off, y: c.y + ((S.home.y - c.y) / d) * off, score, what: `at ${n} building${n === 1 ? '' : 's'}` });
+      }
+      return out;
+    },
+
+    // Nobody of its own goes home for a while: worth what is fighting, when a big fight goes badly
+    // (they bring more, or ours are hurt), or when a push is knocking on a keep or its gate.
+    lunch(b, S) {
+      let ours = 0, n = 0, health = 0, atKeep = 0;
+      for (const u of S.engaged) {
+        const t = u.tgt;   // an order this think may have taken it off what it was hitting
+        if (!t || t.dead) continue;
+        const v = worth(u);
+        ours += v; n++; health += u.maxHp > 0 ? u.hp / u.maxHp : 1;
+        if (t.kind === 'keep' || t.kind === 'wall') atKeep += v;
+      }
+      if (n < 6) return [];
+      let theirs = 0;
+      for (const u of S.foes) if (u.tgt && u.tgt.team === S.team) theirs += worth(u);
+      const badly = theirs > ours * 0.8 || health / n < 0.55;
+      const score = Math.max(badly ? ours + theirs * 0.5 : 0, atKeep * 1.5);
+      return score > 0 ? [{ x: S.home.x, y: S.home.y, score, what: badly && score > atKeep * 1.5 ? `with ${n} in a hard fight` : `with ${n} at a keep` }] : [];
+    },
+
+    // Twelve free Grunts step out of the gate and march on the nearest enemy keep: worth the most
+    // with a wave just gone, or with the keep in trouble, since they come out right there.
+    family(b, S) {
+      let wave = 0;
+      if (S.time - b.lastWave < 40) for (let i = 0; i < 3; i++) if (b.tasks[i] === 'march') wave += S.parties[i].value + reserveValue(S.p, S.p.parties[i]);
+      const T = S.threat;
+      const trouble = T.keep ? T.value * 1.5 : 0;
+      const score = Math.max(wave, trouble);
+      return score > 0 ? [{ x: S.home.x, y: S.home.y, score, what: trouble > wave ? 'with the keep in trouble' : 'behind a wave' }] : [];
+    },
+
+    // Vines on the shooters a push of its own is about to meet: everything of theirs in the circle
+    // stops for a while. Worth what those shooters cost (a keep more, anything else a little), and
+    // only with a push near them.
+    overgrowth(b, S) {
+      const r = (S.p.super.radius || 240) * 0.9;
+      const push = [];
+      for (let i = 0; i < 3; i++) if (b.tasks[i] === 'march') push.push(...S.parties[i].units);
+      if (!push.length) return [];
+      const out = [];
+      for (const c of S.foeBuildings) {
+        if (!c.def.shoots || c.wrapT > 0) continue;
+        let ours = 0;
+        for (const u of push) if (Math.hypot(u.x - c.x, u.y - c.y) < 520) ours += worth(u);
+        if (ours < 150) continue;
+        let score = 0, n = 0;
+        for (const bd of S.foeBuildings) {
+          if (Math.hypot(bd.x - c.x, bd.y - c.y) - bd.radius > r || bd.wrapT > 0) continue;
+          score += bd.def.shoots ? (bd.kind === 'keep' ? 250 : bd.def.cost || 150) : (bd.def.cost || 100) * 0.25;
+          n++;
+        }
+        out.push({ x: c.x, y: c.y, score: score + ours * 0.2, what: `on ${n} building${n === 1 ? '' : 's'}` });
+      }
+      return out;
+    },
+
+    // A jolt and a stun for every enemy unit on the map: worth what is fighting its side, and a
+    // little of the rest.
+    shock(b, S) {
+      let fighting = 0, n = 0, rest = 0;
+      for (const u of S.foes) {
+        const v = worth(u);
+        if (u.tgt && u.tgt.team === S.team) { fighting += v; n++; } else rest += v;
+      }
+      return n >= 6 ? [{ x: S.home.x, y: S.home.y, score: fighting + rest * 0.25, what: `on ${n} fighting` }] : [];
+    },
+  };
+
+  // ----------------------------------------------------------------------------------------------
   // Upgrade cards
   // ----------------------------------------------------------------------------------------------
 
@@ -1523,16 +1809,20 @@ export function createBots(game, opts = {}) {
     if (up.kind === 'unlock') {
       const info = game.upgradeInfo(p.id, id);
       const key = info && info.key;
+      const building = key === 'special' || key === 'special2';
       let s = key && taste[key] !== undefined ? taste[key] : CARD_TASTE[id] ?? 4;
-      // No siege yet: knocking down keeps needs some.
-      if ((id === 'u_ram' || id === 'u_catapult') && !p.unlocked.ram && !p.unlocked.catapult) s += 1.5;
-      if (key === 'special' && round > 6) s -= 1;
+      // No siege yet: knocking down keeps needs some. More so with an enemy wall up.
+      if ((id === 'u_ram' || id === 'u_catapult') && !p.unlocked.ram && !p.unlocked.catapult) {
+        s += 1.5;
+        if (game.walls.some((w) => w.team !== p.team)) s += 1;
+      }
+      if (building && round > 6) s -= 1;
       // A building with nowhere to stand is no use at all. Like bestSpot, count only a free spot at
       // home or in a zone it last thought safe.
-      if (key === 'special' && !game.spots.some((sp) => game.canBuild(p.id, sp.index)
+      if (building && !game.spots.some((sp) => game.canBuild(p.id, sp.index)
         && (game.zones[sp.zone].home === p.id || (b.zoneSafe && b.zoneSafe.get(sp.zone))))) s -= 4;
       // Nor is a unit it would never buy.
-      if (key && key !== 'special' && outclassed(b, p, key)) s -= 4;
+      if (key && !building && outclassed(b, p, key)) s -= 4;
       return s;
     }
     let s = taste[id] ?? CARD_TASTE[id] ?? 2;
@@ -1541,7 +1831,7 @@ export function createBots(game, opts = {}) {
       case 'b_mines': s += 1.2 * p.done.mine - Math.min(4, p.gold / 300); break;
       case 'b_muster': s += p.pop >= p.popCap - 4 ? 3.5 + Math.min(4, p.gold / 250) : 0; break;
       case 'b_towers': s += 0.7 * p.done.tower; break;
-      case 'b_bricks': s += 0.2 * (p.done.tower + p.done.mine + p.done.barracks + p.done.special); break;
+      case 'b_bricks': s += 0.2 * (p.done.tower + p.done.mine + p.done.barracks + p.done.special + p.done.special2 + p.done.wall); break;
       case 'b_bunks': s += 1.5 * p.done.barracks; break;
       case 'b_blades': case 'b_armor': s += 0.2 * round; break;
       default: break;

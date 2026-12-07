@@ -13,18 +13,28 @@
 //
 // What the buttons do is SPEC 7.2, which is a child's design made exact. The short version:
 // RT selects, LT puts things away, LB and RB step through the cards, B Y X are the war parties,
-// A is the faction's action, the D-pad zooms, L3 goes home, and R3 goes to trouble.
+// A is the faction's action, Back (R on the keyboard) is its super once its card is taken, the
+// D-pad zooms, L3 goes home, and R3 goes to trouble.
 // The meaning of RT depends on what is in hand and what is under the cursor: rtMeaning() below
 // works it out, and the hint line (hintFor) reads the same answer, so the screen never fibs.
+//
+// The Wall card is a building card that goes round a zone, not on a spot: in hand, the zone whose
+// ring holds the cursor is view.hoverZone, and RT walls it ({ type: 'wall', zone }).
+// The super goes off at the cursor the moment its button is pressed, like the action with A. While
+// its card is not taken, the button does nothing and says nothing. Its badge in the dock can be
+// picked up with RT too, like the action's.
 //
 // Extra view fields, beyond SPEC 7.1:
 //   time        seconds this view has been running
 //   deviceKind  'pad' | 'kbm', for button pictures
 //   zoomStep    0, 1, or 2 (ZOOMS)
 //   aiming      true while the action is "in hand" (RT on the action button picks it up; RT fires it)
+//   aimingSuper true while what is "in hand" is the super, not the action (aiming is true then too)
+//   hoverZone   null, or the index of the zone whose wall's ring holds the cursor, while the Wall
+//               card is in hand (the renderer lights that ring, not the build spots)
 //   hoverHud    null, or what part of the HUD the cursor is on:
 //               { type: 'card', kind, key, locked } | { type: 'party', party } | { type: 'action' } |
-//               { type: 'minimap' } | { type: 'panel' } | { type: 'upgrade', index }
+//               { type: 'super' } | { type: 'minimap' } | { type: 'panel' } | { type: 'upgrade', index }
 //   rtWill      what RT would do right now (see rtMeaning)
 //   out         true once this player is knocked out of the game
 //   lastCard    the index of the card last held, so LB and RB pick up where they left off
@@ -46,7 +56,7 @@
 //
 // createController also takes coach: false, to skip the first-game lessons (tests use it).
 
-import { FACTIONS, PARTIES, PLAYER_COLORS } from '../sim/config.js';
+import { FACTIONS, PARTIES, PLAYER_COLORS, RULES } from '../sim/config.js';
 import { pointAlong, nearestOnPolyline, polylineLength } from '../sim/nav.js';
 import { refusal, toast, listOf } from '../words.js';
 import { buttonWord } from './glyphs.js';
@@ -80,6 +90,11 @@ export const UI_WORDS = {
   noSpot: 'Point at a glowing spot first.',
   taken: 'Somebody already built there.',
   mine: 'You built there already. Point at another glowing spot.',
+  // The Wall card, pointed at no zone, or at one no road goes into.
+  noZone: 'Point inside a zone you own first.',
+  noRoad: 'No road goes into that zone. It is safe as it is.',
+  // The super's card was taken between rounds: what it is called, and how to set it off.
+  superUnlocked: (name, btn) => `${name} is unlocked. Press ${btn} when it is ready.`,
   noRoads: 'Nobody left to march at.',
   quiet: 'All quiet. Suspiciously quiet.',
   noHome: 'You have no keep to go home to.',
@@ -119,6 +134,12 @@ export const HINT_WORDS = {
   another: 'Point at another glowing spot',
   notYours: 'That spot is not yours',
   taken: 'That spot is taken',
+  // The Wall card: RT walls the zone under the cursor, or the line says why it will not.
+  wallHere: 'Wall this zone',
+  wallPoint: 'Point inside a zone you own',
+  zoneNotYours: 'That zone is not yours',
+  walled: 'That zone has a wall',
+  noRoad: 'No road goes in here',
   putAway: 'Put it away',
   otherCards: 'Other cards',
   pickCard: 'Pick a card',
@@ -170,6 +191,27 @@ export const colorName = (game, id) => {
 // Which pictures and words fit this view's buttons: 'kbm', 'pad', or a pad's own style ('ps', 'switch').
 export const glyphKind = (view) => (view.deviceKind === 'pad' && (view.padStyle === 'ps' || view.padStyle === 'switch') ? view.padStyle : view.deviceKind || 'kbm');
 const empty = (party) => !party.reserve.length && !party.count;
+const isWallCard = (armed) => !!armed && armed.kind === 'building' && armed.key === 'wall';
+// A player's super, from their faction, and whether its card is taken.
+const superOf = (p) => (p && FACTIONS[p.faction] ? FACTIONS[p.faction].super : null);
+const superOn = (p) => !!(p && p.super && p.super.unlocked);
+// A super lands where you point when it has a circle (Overgrowth), or when it brings up one big
+// friend there (Gerald). The rest work wherever the cursor is, so their words do not say "here".
+const superHere = (p) => {
+  const s = superOf(p);
+  return finite(p && p.super && p.super.radius) > 0 || !!(s && s.unit && !s.count);
+};
+
+// The zone whose wall's ring holds a world point, or null. A wall's ring is RULES.wall.pad past the
+// zone's edge. Rings never meet on a real map; if two held the point, the nearer middle wins.
+export function zoneUnder(game, x, y) {
+  let best = null, bestD = Infinity;
+  for (const z of game.zones) {
+    const d = Math.hypot(z.x - x, z.y - y);
+    if (d <= z.r + RULES.wall.pad && d < bestD) { best = z.index; bestD = d; }
+  }
+  return best;
+}
 
 // The cards in a player's panel, in order: the building row, then the unit row.
 export function cardList(game, playerId) {
@@ -252,11 +294,11 @@ function makeView(player, device, rect) {
     cam: { x: 0, y: 0, zoom: ZOOMS[START_ZOOM] },
     cursor: { sx: 0, sy: 0, x: 0, y: 0 },
     armed: null, party: null, picker: null,
-    hoverSpot: -1, hoverBuilding: null,
+    hoverSpot: -1, hoverBuilding: null, hoverZone: null,
     pickIndex: 0,
     flags: [], alerts: [], toasts: [],
     shake: 0,
-    time: 0, zoomStep: START_ZOOM, aiming: false, hoverHud: null, rtWill: null, out: false, lastCard: 0,
+    time: 0, zoomStep: START_ZOOM, aiming: false, aimingSuper: false, hoverHud: null, rtWill: null, out: false, lastCard: 0,
     padStyle: null, away: false, fresh: null, freshFirst: false, clear: null, pointing: false,
     // When these last happened, in view.time, so the hint line can follow up for a few seconds.
     marchedAt: -99, jumpedAt: -99, exiledAt: -99,
@@ -265,10 +307,12 @@ function makeView(player, device, rect) {
 
 // Smaller windows look a little farther out, so four players on one screen still see a fight.
 // A compact window (the HUD says so) sizes its zoom to the strip of world between the HUD's bands.
+// In a quarter of a 720p screen, with its cards in two rows, that strip is about 200 px: zoomed
+// out that far, home (its keep and every spot) still fits in it.
 function zoomFor(view, layout) {
   const C = layout && layout.clear;
   const f = layout && layout.compact && C
-    ? clamp(C.h / 350, 0.7, 1)
+    ? clamp(C.h / 350, 0.6, 1)
     : clamp(Math.sqrt(Math.min(view.rect.w / 960, view.rect.h / 540)), 0.82, 1);
   return ZOOMS[view.zoomStep] * f;
 }
@@ -346,6 +390,7 @@ function hudUnder(layout, sx, sy, intermission) {
   for (const c of layout.cards || []) if (inRect(c, sx, sy)) return { type: 'card', kind: c.kind, key: c.key, locked: !!c.locked };
   for (const p of layout.parties || []) if (inRect(p, sx, sy)) return { type: 'party', party: p.party };
   if (inRect(layout.action, sx, sy)) return { type: 'action' };
+  if (inRect(layout.super, sx, sy)) return { type: 'super' };
   if (inRect(layout.minimap, sx, sy)) return { type: 'minimap' };
   for (const r of layout.blocks || [layout.panel]) if (inRect(r, sx, sy)) return { type: 'panel' };
   return null;
@@ -378,15 +423,21 @@ function minimapWorld(game, mm, rect, sx, sy) {
 //   { kind: 'nospot', why }             a building card is in hand but the cursor is not on a spot
 //                                       we can use. why: 'none' | 'taken' | 'mine' | 'notYours'
 //                                       ('mine': our own building is there, likely just built)
+//   { kind: 'wall', zone }              the Wall card is in hand, over a zone we may wall: wall it
+//                                       (short of money too: the rules say so, as for a building)
+//   { kind: 'nozone', zone, why }       the Wall card is in hand, but not over a zone we may wall.
+//                                       why: 'none' (no zone here) | 'notYours' | 'walled' | 'noRoad'
 //   { kind: 'unitcard' }                a unit card is in hand and the cursor is on the map: B, Y,
 //                                       or X adds it to a party, so RT says so
 //   { kind: 'confirm' }                 the barracks picker is open: send its troops down the road shown
 //   { kind: 'card', card }              the cursor is on a card: pick it up
 //   { kind: 'party', party }            the cursor is on a party badge: same as pressing its button
 //   { kind: 'aim' }                     the cursor is on the action button: pick the action up
+//   { kind: 'aimSuper' }                the cursor is on the super's badge: pick the super up
 //   { kind: 'look' }                    the cursor is on the minimap: jump there
 //   { kind: 'none' }                    the cursor is on the HUD, on nothing in particular
 //   { kind: 'action' }                  the action is in hand: use it at the cursor
+//   { kind: 'super' }                   the super is in hand: set it off at the cursor
 //   { kind: 'barracks', building }      the cursor is on one of our barracks: open its picker
 //   { kind: 'order', party }            send a party (or all three, when party is null) to the cursor
 // ------------------------------------------------------------------------------------------------
@@ -396,6 +447,7 @@ export function rtMeaning(view, game) {
   if (!p || !p.alive || game.phase !== 'fight') return { kind: 'none' };
   const hov = view.hoverHud;
   const armed = view.armed;
+  if (isWallCard(armed) && !hov) return wallMeaning(view, game, p);
   if (armed && armed.kind === 'building' && !hov && view.hoverSpot >= 0 && game.canBuild(p.id, view.hoverSpot)) {
     return { kind: 'build', key: armed.key, spot: view.hoverSpot };
   }
@@ -404,6 +456,7 @@ export function rtMeaning(view, game) {
     if (hov.type === 'card') return { kind: 'card', card: { kind: hov.kind, key: hov.key, locked: hov.locked } };
     if (hov.type === 'party') return { kind: 'party', party: hov.party };
     if (hov.type === 'action') return { kind: 'aim' };
+    if (hov.type === 'super' && superOn(p)) return { kind: 'aimSuper' };
     if (hov.type === 'minimap') return { kind: 'look' };
     return { kind: 'none' };
   }
@@ -417,12 +470,24 @@ export function rtMeaning(view, game) {
     return { kind: 'nospot', why };
   }
   if (armed && armed.kind === 'unit') return { kind: 'unitcard' };
-  if (view.aiming) return { kind: 'action' };
+  if (view.aiming) return { kind: view.aimingSuper ? 'super' : 'action' };
   if (!armed && view.hoverBuilding !== null) {
     const b = game.buildingById(view.hoverBuilding);
     if (b && b.owner === p.id && b.kind === 'barracks') return { kind: 'barracks', building: b.id };
   }
   return { kind: 'order', party: view.party === null || view.party === undefined ? null : view.party };
+}
+
+// The Wall card on the map: the zone under the cursor, and whether we may wall it. Short of money
+// it still says yes, so RT asks and the rules' "Not enough Acorns" answers, as for a building.
+function wallMeaning(view, game, p) {
+  const zi = view.hoverZone;
+  const z = zi === null || zi === undefined ? null : game.zones[zi];
+  if (!z) return { kind: 'nozone', zone: null, why: 'none' };
+  const can = game.canWall(p.id, z.index);
+  if (can.ok || can.reason === 'gold') return { kind: 'wall', zone: z.index };
+  const why = can.reason === 'walled' ? 'walled' : z.owner !== p.id ? 'notYours' : can.reason === 'zone' ? 'noRoad' : 'notYours';
+  return { kind: 'nozone', zone: z.index, why };
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -470,6 +535,13 @@ export function hintFor(view, game) {
   // An action with a ring lands at the cursor, so its words say "here": a child who reads only
   // the name fires it at home.
   const action = (rank) => add(['a'], ready ? (finite(p.action.radius) > 0 ? HINT_WORDS.fire(actName) : actName) : HINT_WORDS.soon(actName), ready ? rank : rank + 2);
+  // The super, right after the action, but only once its card is taken and only while it is
+  // ready: it comes back so slowly that "soon" would sit on the line for minutes.
+  const sup = superOf(p);
+  const superHint = (rank) => {
+    if (!sup || !superOn(p) || p.super.cooldown > 0) return;
+    add(['super'], superHere(p) ? HINT_WORDS.fire(sup.name) : sup.name, rank);
+  };
 
   if (picker && picker.kind === 'party') {
     // An empty party has nothing to march, so the line does not offer it.
@@ -512,6 +584,7 @@ export function hintFor(view, game) {
     add(['lt'], HINT_WORDS.letGo(partyLabel(view, view.party)), 2);
     where(2.5);
     action(3);
+    superHint(3.5);
     lookAround();
     return out;
   }
@@ -523,6 +596,7 @@ export function hintFor(view, game) {
     if (m.kind !== 'order') add(['rt'], rt, 1);
     where(1.5);
     action(2);
+    superHint(2.5);
     lookAround();
     return out;
   }
@@ -536,6 +610,7 @@ export function hintFor(view, game) {
   }
   where(1.5);
   action(2);
+  superHint(2.5);
   add(['lb', 'rb'], HINT_WORDS.pickCard, 3);
   lookAround();
   return out;
@@ -543,9 +618,14 @@ export function hintFor(view, game) {
 
 function rtText(m, view, game, actName) {
   const pid = view.player;
+  const sup = superOf(game.players[pid]);
   switch (m.kind) {
     case 'build': return HINT_WORDS.build(thingName(game, pid, 'building', m.key));
     case 'nospot': return m.why === 'taken' ? HINT_WORDS.taken : m.why === 'mine' ? HINT_WORDS.another : m.why === 'notYours' ? HINT_WORDS.notYours : HINT_WORDS.glowing;
+    case 'wall': return HINT_WORDS.wallHere;
+    case 'nozone': return m.why === 'notYours' ? HINT_WORDS.zoneNotYours : m.why === 'walled' ? HINT_WORDS.walled : m.why === 'noRoad' ? HINT_WORDS.noRoad : HINT_WORDS.wallPoint;
+    case 'aimSuper': return sup ? HINT_WORDS.aim(sup.name) : '';
+    case 'super': return sup ? HINT_WORDS.fire(sup.name) : '';
     case 'unitcard': return '';
     case 'confirm': return HINT_WORDS.sendThere;
     case 'card': {
@@ -608,6 +688,8 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
   const say = (name) => { if (typeof sfx === 'function') { try { sfx(name); } catch { /* sound is optional */ } } };
   let lastPhase = game.phase;
   let lastCooldown = me() ? me().action.cooldown : 0;
+  let lastSuperCd = me() && me().super ? me().super.cooldown : 0;
+  let superNews = false;         // the super's card was just taken: say so when the round starts
   let dragLook = false;          // RT went down on the minimap and is still held
   let lastPointer = null;        // where the mouse was last frame, in page px
   let mouseLed = false;          // the mouse moved the cursor last (so it may push the window's edge)
@@ -766,6 +848,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     if (i < 0) return false;
     view.armed = { kind, key };
     view.aiming = false;
+    view.aimingSuper = false;
     if (view.picker) closePicker();
     view.lastCard = i;
     view.freshFirst = false;
@@ -775,6 +858,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
   function putAway() {
     view.armed = null;
     view.aiming = false;
+    view.aimingSuper = false;
   }
 
   // LB, RB, and the D-pad's left and right: the card before or after, or the picker's choices.
@@ -935,11 +1019,24 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     const r = finite(p.action.radius);
     const someone = !(r > 0) || game.units.some((u) => u && !u.dead && u.team !== p.team && Math.hypot(u.x - c.x, u.y - c.y) <= r + finite(u.radius));
     if (send({ type: 'action', x: c.x, y: c.y })) {
-      view.aiming = false;
+      // The action was in hand, so it is spent. A super in hand stays there.
+      if (!view.aimingSuper) view.aiming = false;
       // "It is ready" is old news now.
       const ready = toast('ready', { name });
       view.toasts = view.toasts.filter((t) => t.text !== ready);
       if (!someone) addToast(UI_WORDS.caught(name));
+    }
+  }
+
+  // The super's button, or RT with the super in hand. While its card is not taken, nothing at all.
+  function fireSuper() {
+    const p = me();
+    if (!superOn(p)) return;
+    const c = view.cursor;
+    if (send({ type: 'super', x: c.x, y: c.y })) {
+      if (view.aimingSuper) { view.aiming = false; view.aimingSuper = false; }
+      const ready = toast('ready', { name: superOf(p).name });
+      view.toasts = view.toasts.filter((t) => t.text !== ready);
     }
   }
 
@@ -953,6 +1050,13 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
         return;
       case 'nospot':
         refuse(m.why === 'taken' ? UI_WORDS.taken : m.why === 'mine' ? UI_WORDS.mine : m.why === 'notYours' ? refusal('spot', info()) : UI_WORDS.noSpot);
+        return;
+      case 'wall':
+        // Like a building: it worked, so the card stays in hand and old refusals go.
+        if (send({ type: 'wall', zone: m.zone }, { key: 'wall' })) clearRefusals();
+        return;
+      case 'nozone':
+        refuse(m.why === 'notYours' ? refusal('zone', info()) : m.why === 'walled' ? refusal('walled', info()) : m.why === 'noRoad' ? UI_WORDS.noRoad : UI_WORDS.noZone);
         return;
       case 'unitcard': {
         const [b, y, x] = PARTY_BUTTONS.map(word);
@@ -978,8 +1082,16 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
         view.aiming = true;
         say('ui_pick');
         return;
+      case 'aimSuper':
+        if (me().super.cooldown > 0) { refuse(refusal('cooldown', info())); return; }
+        putAway();
+        view.aiming = true;
+        view.aimingSuper = true;
+        say('ui_pick');
+        return;
       case 'look': lookAtMinimap(); dragLook = true; return;
       case 'action': fireAction(); return;
+      case 'super': fireSuper(); return;
       case 'barracks': openBarracksPicker(m.building); return;
       case 'order': {
         // Which parties were out on a road: an order turns them round, and that should not be a surprise.
@@ -1056,8 +1168,8 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     if (m > 0) {
       mouseLed = false;
       const h = view.hoverHud;
-      const onTarget = (h && (h.type === 'card' || h.type === 'party' || h.type === 'action'))
-        || (view.armed && view.armed.kind === 'building' && view.hoverSpot >= 0 && game.canBuild(view.player, view.hoverSpot));
+      const onTarget = (h && (h.type === 'card' || h.type === 'party' || h.type === 'action' || h.type === 'super'))
+        || (view.armed && view.armed.kind === 'building' && !isWallCard(view.armed) && view.hoverSpot >= 0 && game.canBuild(view.player, view.hoverSpot));
       const speed = CURSOR_SPEED * (0.25 * m + 0.75 * m * m) * (onTarget ? FRICTION : 1);
       const nx = cursor.sx + (ax / Math.hypot(ax, ay)) * speed * dt;
       const ny = cursor.sy + (ay / Math.hypot(ax, ay)) * speed * dt;
@@ -1100,10 +1212,13 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     const c = view.cursor;
     const hov = hudUnder(layout, c.sx, c.sy, intermission);
     view.hoverHud = hov;
-    if (hov || intermission || !me()) { view.hoverSpot = -1; view.hoverBuilding = null; return; }
+    if (hov || intermission || !me()) { view.hoverSpot = -1; view.hoverBuilding = null; view.hoverZone = null; return; }
+    // The Wall card points at a whole zone, so the spots do not reach for it.
+    const wall = isWallCard(view.armed);
+    view.hoverZone = wall ? zoneUnder(game, c.x, c.y) : null;
     // Build spots reach out to the cursor a little when a building card is in hand, and they
     // prefer the ones we may build on, so a thumb on a stick can land on them.
-    const building = view.armed && view.armed.kind === 'building';
+    const building = view.armed && view.armed.kind === 'building' && !wall;
     const reach = building ? Math.max(STICKY, 56 / view.cam.zoom) : Math.max(40, 30 / view.cam.zoom);
     let best = -1, bestD = Infinity, mine = false;
     for (const s of game.spots) {
@@ -1224,6 +1339,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     view.party = null;
     view.armed = null;
     view.aiming = false;
+    view.aimingSuper = false;
   }
 
   function update(state, dt) {
@@ -1272,6 +1388,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     if (pr.rb || pr.right) step(1);
     for (let i = 0; i < 3; i++) if (pr[PARTY_BUTTONS[i]]) pressParty(i);
     if (pr.a) fireAction();
+    if (pr.super) fireSuper();
     if (pr.rt) pressRT();
     else if (dragLook && input.held.rt && view.hoverHud && view.hoverHud.type === 'minimap') lookAtMinimap();
     if (pr.l3) {
@@ -1289,6 +1406,13 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
       say('ready');
     }
     lastCooldown = cd;
+    // So is the super, once its card is taken, with a bigger sound.
+    const scd = p.super ? p.super.cooldown : 0;
+    if (superOn(p) && lastSuperCd > 0 && scd <= 0 && game.phase === 'fight') {
+      addToast(toast('ready', { name: superOf(p).name }));
+      say('super_ready');
+    }
+    lastSuperCd = scd;
 
     coachStep();
     view.away = !oursInView();
@@ -1342,8 +1466,27 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
           break;
         }
         case 'razed':
-          if (ev.owner === id && ev.kind !== 'keep' && p) addToast(toast('razed', { name: thingName(game, id, 'building', ev.kind) }));
+          // A gate falling takes its whole wall with it, and 'breach' says so, once.
+          if (ev.owner === id && ev.kind !== 'keep' && ev.kind !== 'wall' && p) addToast(toast('razed', { name: thingName(game, id, 'building', ev.kind) }));
           break;
+        case 'breach': {
+          // Our wall came down: news, and trouble R3 can take us to. Theirs, and it was us: happier news.
+          const zone = game.zones[ev.zone];
+          if (ev.owner === id) {
+            view.alerts.push({ x: ev.x, y: ev.y, t: 0, kind: 'breach' });
+            while (view.alerts.length > MAX_ALERTS) view.alerts.shift();
+            addToast(toast('wallDown', { zone: zone ? zone.name : undefined }));
+          } else if (ev.by === id && game.players[ev.owner]) addToast(toast('breach', { color: colorName(game, ev.owner) }));
+          break;
+        }
+        case 'super': {
+          // Everybody hears when somebody else sets off a super: who, by their color, and which.
+          const q = game.players[ev.player];
+          if (ev.player === id || !q || !p) break;
+          const s = superOf(q);
+          addToast(toast('super', { color: colorName(game, q.id), name: s ? s.name : undefined }));
+          break;
+        }
         case 'built': {
           // A new barracks picks its own road. Say which, and how to change it (that line first,
           // so it hangs under the news of where they go).
@@ -1371,6 +1514,8 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
           // A new card is news for the next round: it gets a tag, and the first RB lands on it.
           if (ev.player !== id || !p) break;
           const up = game.upgradeInfo(id, ev.upgrade);
+          // The super is no card in the panel: it gets its own news when the round starts.
+          if (up && up.kind === 'super') { superNews = true; break; }
           if (!up || up.kind !== 'unlock' || !up.key) break;
           view.fresh = { kind: FACTIONS[p.faction].units[up.key] ? 'unit' : 'building', key: up.key };
           break;
@@ -1382,6 +1527,8 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
             if (i >= 0) { view.lastCard = i; view.freshFirst = true; }
             addToast(toast('unlocked', { name: thingName(game, id, view.fresh.kind, view.fresh.key) }));
           }
+          if (superNews && superOn(p)) addToast(UI_WORDS.superUnlocked(superOf(p).name, word('super')), 'news', LIFE.coach);
+          superNews = false;
           break;
         case 'boom': {
           // A big bang on screen gives the window a little wobble. shake is in CSS px.

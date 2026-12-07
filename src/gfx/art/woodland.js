@@ -7,11 +7,11 @@
 import {
   OUTLINE, TAU, lerp, ease, wave, strike, loop, hash, shade, alpha, at, clipped, even,
   paint, rrect, ellipse, circle, poly, rpoly, soft, blob, limb, line, beam, dot, eyes, mouth, flag, banner,
-  sparkle, motif, rrectPath, ellipsePath, roundPath, smoothPath,
+  sparkle, motif, star, rrectPath, ellipsePath, roundPath, smoothPath,
 } from '../draw.js';
 import {
-  GOLD, ROPE, folk, idlePose, walkPose, chopPose, throwPose, beast, beastPose,
-  saddleCloth, log, gable, door, flagpole, rising, cracks, smoke,
+  GOLD, ROPE, folk, along, idlePose, walkPose, chopPose, throwPose, beast, beastPose,
+  saddleCloth, log, gable, door, flagpole, rising, cracks, smoke, wallGate,
 } from './shared.js';
 
 // The Woodland palette.
@@ -32,6 +32,9 @@ const W = {
   acorn: '#c98a3e', cap: '#7a5236',
   earth: '#9a7048', grass: '#78ad48', straw: '#e6c47c', honey: '#e9a21f',
   glass: '#3c3a4a', lamp: '#ffd36b', stone: '#aaa59c', stink: '#b5d36a',
+  badger: '#8d8782', badgerDark: '#3b3539', pin: '#e0b884', flour: '#fffdf5',
+  toad: '#a8924c', toadBelly: '#efe1a6', toadEye: '#f0b43a', reed: '#6f8f3a', cattail: '#7d4a2a',
+  crow: '#3d3b4c', beak: '#e9a23a', turnip: '#f6efe2', turnipTop: '#a8529a',
 };
 
 // Turn a point round a center by a (radians, clockwise on screen).
@@ -391,6 +394,313 @@ const squirrel = {
     const look = squirrelLook(p.color, { cheeks, holding, flap });
     look.back = (c) => squirrelTail(c, sway, flick);
     folk(ctx, look, pose);
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------
+// Badger (veteran): has kept this wood tidy for forty years, and has had quite enough. An apron,
+// a rolling pin, and flour on everything
+// ---------------------------------------------------------------------------------------------------
+
+// One eye under a heavy lid, on dark fur. lid 0 is wide open, 1 is shut. slant tips the lid down
+// toward the nose, for a cross look.
+function lidEye(c, x, y, rx, ry, lid, slant = 0) {
+  if (lid >= 1) { line(c, [[x - rx * 1.1, y], [x, y + ry * 0.5], [x + rx * 1.1, y]], W.white, 1.4, { smooth: true }); return; }
+  const e = (b) => ellipsePath(b, x, y, rx, ry);
+  const ly = y - ry + ry * 2 * lid;
+  paint(c, e, W.flour, { shade: false, light: false, lw: 1.2 });
+  clipped(c, e, (cc) => {
+    dot(cc, x + rx * 0.3, y + ry * 0.3, rx * 0.7, OUTLINE);
+    cc.beginPath(); cc.moveTo(x - rx - 2, y - ry - 2); cc.lineTo(x + rx + 2, y - ry - 2); cc.lineTo(x + rx + 2, ly + slant); cc.lineTo(x - rx - 2, ly - slant); cc.closePath();
+    cc.fillStyle = W.badgerDark; cc.fill();
+  });
+  if (lid > 0) line(c, [[x - rx * 1.2, ly - slant * 1.1], [x + rx * 1.2, ly + slant * 1.1]], OUTLINE, 1.4);
+}
+
+function badgerHead(c, H) {
+  const r = H.r, P = H.P;
+  // Small round ears, dark inside, pale round the rim.
+  for (const [x, y, k] of [[-r * 0.56, -r * 0.74, -0.16], [-r * 0.08, -r * 0.88, 0]]) {
+    circle(c, x, y, r * 0.3, shade(W.white, k - 0.04), { light: false, sd: 1, lw: 2 });
+    circle(c, x + 0.5, y + 0.7, r * 0.16, W.badgerDark, { outline: false, light: false, shade: false });
+  }
+  const hd = (b) => smoothPath(b, [[-r * 0.92, -r * 0.15], [-r * 0.5, -r * 0.92], [r * 0.45, -r * 0.82], [r * 1.5, -r * 0.04], [r * 1.64, r * 0.4], [r * 0.8, r * 0.86], [-r * 0.2, r * 0.96], [-r * 0.9, r * 0.52]]);
+  paint(c, hd, W.white, { shade: shade(W.white, -0.2), sd: 2.6, ld: 1.4, outline: false });
+  clipped(c, hd, (cc) => {
+    // A dark band from the nose, through the eye, back to the ear. White over it, the famous stripe,
+    // and white under it, the cheeks.
+    cc.beginPath();
+    cc.moveTo(r * 1.4, r * 0.02);
+    cc.quadraticCurveTo(r * 0.3, -r * 0.5, -r * 1.2, -r * 0.62);
+    cc.lineTo(-r * 1.2, r * 0.14);
+    cc.quadraticCurveTo(r * 0.3, r * 0.3, r * 1.5, r * 0.26);
+    cc.closePath();
+    cc.fillStyle = W.badgerDark; cc.fill();
+    // Grey at the back of the neck.
+    cc.beginPath(); ellipsePath(cc, -r * 1.08, r * 0.72, r * 0.5, r * 0.5); cc.fillStyle = W.badger; cc.fill();
+  });
+  paint(c, hd, null);
+  // Heavy lids, tipped down toward the nose.
+  const lid = P.eyes === 'shut' ? 1 : P.mouth === 'open' ? 0.08 : 0.42;
+  const slant = Math.max(0.6, P.brow || 0) * 0.9;
+  for (const [x, s] of [[r * 0.2, 1], [r * 0.62, 0.8]]) lidEye(c, x, -r * 0.14, 2.3 * s, 2.7 * s, lid, slant * s);
+  // A big black nose. She does not smile. She has not smiled since the spring.
+  ellipse(c, r * 1.58, r * 0.22, 2.9, 2.4, OUTLINE, { outline: false, shade: false, light: false });
+  dot(c, r * 1.5, r * 0.11, 0.8, '#ffffff');
+  if (P.mouth !== 'none') mouth(c, r * 1.02, r * 0.62, P.mouth === 'smile' ? 'flat' : P.mouth, r * 0.17);
+}
+
+// A big apron in the player color, tied in a bow at the back, with a spoon in the pocket.
+function apron(col) {
+  return (c, J) => {
+    const w = J.L.bodyW, h = J.L.bodyH;
+    const torso = (b) => roundPath(b, [[-w * 0.42, -h], [w * 0.4, -h], [w * 0.58, 2.5], [-w * 0.54, 2.5]], 6);
+    paint(c, torso, W.badger, { sd: 2.6, ld: 1.4 });
+    const bx = -w * 0.5, by = -h * 0.4;
+    limb(c, [[bx, by], [bx - 4, by + 9]], 3.2, col.dark, { lw: 2 });
+    limb(c, [[bx + 1, by], [bx - 1, by + 10]], 3.2, col.main, { lw: 2 });
+    ellipse(c, bx - 3.4, by - 2.2, 3.6, 2.4, col.main, { rot: -0.5, shade: col.dark, light: false, sd: 1.2, lw: 2 });
+    ellipse(c, bx - 3.4, by + 2.2, 3.6, 2.4, col.main, { rot: 0.5, shade: col.dark, light: false, sd: 1.2, lw: 2 });
+    circle(c, bx, by, 2.2, col.dark, { lw: 1.6, light: false, shade: false });
+    // The bib, and a skirt that comes down to the knees.
+    const ap = (b) => roundPath(b, [[-w * 0.12, -h + 2.5, 2], [w * 0.42, -h + 2.5, 2], [w * 0.5, -h * 0.42, 1], [w * 0.7, 5.5, 3], [-w * 0.52, 5.5, 3], [-w * 0.48, -h * 0.42, 1]], 3);
+    paint(c, ap, col.main, { shade: col.dark, light: col.light, sd: 2.8 });
+    line(c, [[-w * 0.46, -h * 0.42], [w * 0.5, -h * 0.42]], col.dark, 1.8);
+    limb(c, [[-w * 0.08, -h + 3], [-w * 0.2, -h - 2]], 2.4, col.dark, { lw: 1.6 });
+    // A pocket, with a wooden spoon in it.
+    limb(c, [[w * 0.3, -1], [w * 0.36, -9]], 1.8, W.wood, { lw: 1.6 });
+    ellipse(c, w * 0.37, -10.5, 2, 2.8, W.wood, { lw: 1.6, light: false, sd: 0.8, rot: 0.1 });
+    rrect(c, w * 0.1, -3, w * 0.36, 7, 2, col.main, { shade: col.dark, light: false, sd: 1.2, lw: 2 });
+    // Flour: a paw print where she wiped her hands.
+    c.fillStyle = alpha(W.flour, 0.85);
+    c.beginPath(); ellipsePath(c, w * 0.16, -h * 0.66, 2.4, 1.9); c.fill();
+    for (const [dx, dy] of [[-2.6, -2.6], [0, -3.6], [2.6, -2.6]]) dot(c, w * 0.16 + dx, -h * 0.66 + dy, 0.95, alpha(W.flour, 0.85));
+  };
+}
+
+// A rolling pin, held by one handle. Grip space: up the pin is -y.
+function rollingPin(c) {
+  limb(c, [[0, 4], [0, -5]], 3.2, W.wood);
+  limb(c, [[0, -24], [0, -30]], 3.2, W.wood);
+  const pin = (b) => rrectPath(b, -4.4, -25.5, 8.8, 21.5, 3.6);
+  paint(c, pin, W.pin, { sd: 2.2, ld: 1.2 });
+  clipped(c, pin, (cc) => line(cc, [[-1.6, -22], [-1.4, -12]], alpha(W.flour, 0.8), 2.2));
+  paint(c, pin, null);
+}
+
+// A cloud of flour on the ground where the pin landed. It stays there when the pin comes back up,
+// rising and spreading as u runs 0 to 1. Solid white, so on grass it is flour, not a skunk.
+function flourPuff(c, x, y, u) {
+  const s = 0.9 + u * 0.45, rise = u * 4;
+  paint(c, (b) => fleecePath(b, x, y - rise, 7.5 * s, 6 * s, 7, 0.4), W.flour, { lw: 1.8, line: '#9a8e80', light: false, sd: 2, shade: '#e9e1d2' });
+  for (const [dx, dy, r] of [[9, 3, 1.8], [-9, -5, 1.6], [3, -8.5, 1.5], [-6.5, 5, 1.4]]) {
+    circle(c, x + dx * (s + u * 0.3), y + dy * (s + u * 0.3) - rise, r * (1 - u * 0.25), W.flour, { lw: 1.2, line: '#9a8e80', light: false, shade: false });
+  }
+}
+
+function badgerLook(col) {
+  return {
+    headR: 11.5, bodyW: 21, bodyH: 17, legLen: 8, legW: 6.4, armLen: 14, armW: 5.6,
+    skin: W.white, hand: W.badgerDark, sleeve: W.badger, trousers: W.badgerDark, boots: shade(W.badgerDark, 0.14),
+    body: apron(col), head: badgerHead,
+    nearItem: rollingPin,
+  };
+}
+
+const badger = {
+  w: 108, h: 84,
+  draw(ctx, p) {
+    const t = p.t || 0;
+    let pose, puff = 0;
+    if (p.anim === 'attack') {
+      pose = chopPose(t, { restGrip: 0.9, backGrip: -1.9, hitGrip: 1.95 });
+      // The pin goes right up behind her head first, the paw up by her ear, clear of her eyes.
+      // Then: bonk.
+      if (pose._k < 0) pose.nearHand = [lerp(11, -5, -pose._k), lerp(-3, -24, -pose._k)];
+      if (t >= 0.5 && t < 0.88) puff = 0.02 + (t - 0.5) / 0.4;
+    } else if (p.anim === 'walk') {
+      pose = walkPose(t, { stride: 4.4, lift: 3, bounce: 1.4, swing: 3.6, lean: 0.06 });
+      pose.nearHand = [11, -3 - pose._s * 0.6];
+      pose.nearGrip = 0.9 + pose._s * 0.06;
+      pose.brow = 1; pose.mouth = 'flat';
+    } else {
+      // Had enough: a fist on the hip, the pin held out and tapping, and one foot tapping with it.
+      pose = idlePose(t, { breath: 0.5 });
+      const tap = Math.floor(t * 4) % 2 === 1;
+      pose.nearHand = [11, tap ? -4.5 : -3]; pose.nearGrip = tap ? 0.66 : 0.95;
+      pose.farHand = [-8, -6]; pose.farBend = 1;
+      pose.nearFoot = [4.5, tap ? -2.4 : 0];
+      pose.brow = 1; pose.mouth = 'flat';
+    }
+    at(ctx, 0, 0, 0, (c) => {
+      // The flour goes down first, on the ground where the pin lands, so the pin lands on it.
+      if (puff > 0) flourPuff(c, 29.5, -5, puff);
+      folk(c, badgerLook(p.color), pose);
+    }, 1.15);
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------
+// Wise Toad (mage): a robe with stars, a bulrush for a staff, and a hat that is much too small.
+// Mages turn people into frogs. He has heard about this. He takes it personally.
+// ---------------------------------------------------------------------------------------------------
+
+// A pointed hat, much too small, perched at the back of the head. Head space.
+function tinyHat(c, x, y, r, col) {
+  at(c, x, y, -0.34, (h) => {
+    ellipse(h, 0, 0, r * 0.62, r * 0.17, col.dark, { light: false, sd: 1, lw: 2 });
+    const cone = (b) => { b.moveTo(-r * 0.42, -r * 0.04); b.quadraticCurveTo(-r * 0.24, -r * 0.78, r * 0.14, -r * 1.36); b.quadraticCurveTo(r * 0.2, -r * 0.64, r * 0.42, -r * 0.04); b.closePath(); };
+    paint(h, cone, col.main, { shade: col.dark, light: col.light, sd: 2 });
+    line(h, [[-r * 0.38, -r * 0.2], [r * 0.39, -r * 0.2]], GOLD, 2);
+    star(h, r * 0.04, -r * 0.66, 2.3, GOLD, { lw: 1.2, light: false, shade: false });
+  });
+}
+
+function toadHead(col, puff) {
+  return (c, H) => {
+    const r = H.r, P = H.P;
+    const bump = (x, y, R, far) => circle(c, x, y, R, far ? shade(W.toad, -0.14) : W.toad, { sd: R * 0.35, ld: 1, light: !far });
+    const eye = (x, y, R) => {
+      if (P.eyes === 'shut') {
+        line(c, [[x - R, y - R * 0.1], [x, y + R * 0.45], [x + R, y - R * 0.1]], OUTLINE, 1.3, { smooth: true });
+        return;
+      }
+      circle(c, x, y, R, W.toadEye, { lw: 1.2, light: false, sd: R * 0.4, shade: shade(W.toadEye, -0.25) });
+      ellipse(c, x + R * 0.18, y + R * 0.1, R * 0.64, R * 0.3, OUTLINE, { outline: false, light: false, shade: false });
+      dot(c, x - R * 0.32, y - R * 0.42, R * 0.26, '#ffffff');
+      // A heavy lid: wise, or sleepy, or both. Cross, it comes down toward the nose.
+      const b = P.brow || 0;
+      const lid = (bb) => { bb.moveTo(x - R * 1.5, y - R * 0.25 - b * R * 0.15); bb.lineTo(x + R * 1.5, y - R * 0.25 + b * R * 0.4); bb.lineTo(x + R * 1.5, y - R * 1.6); bb.lineTo(x - R * 1.5, y - R * 1.6); bb.closePath(); };
+      clipped(c, (bb) => ellipsePath(bb, x, y, R + 0.5, R + 0.5), (cc) => paint(cc, lid, shade(W.toad, 0.06), { light: false, shade: false, lw: 1.3 }));
+    };
+    bump(r * 0.66, -r * 0.6, r * 0.32, true);
+    const hd = (b) => smoothPath(b, [[-r * 0.98, r * 0.12], [-r * 0.72, -r * 0.56], [r * 0.3, -r * 0.72], [r * 1.22, -r * 0.3], [r * 1.44, r * 0.2], [r * 1.06, r * 0.66], [0, r * 0.82], [-r * 0.86, r * 0.6]]);
+    paint(c, hd, W.toad, { sd: r * 0.28, ld: 1.6, outline: false });
+    clipped(c, hd, (cc) => { cc.beginPath(); ellipsePath(cc, r * 0.45, r * 0.95, r * 1.05, r * 0.42); cc.fillStyle = W.toadBelly; cc.fill(); });
+    paint(c, hd, null);
+    // Warts, which are distinguished.
+    for (const [x, y, s] of [[-r * 0.55, -r * 0.16, 1.3], [-r * 0.28, r * 0.18, 1], [-r * 0.66, r * 0.3, 0.9]]) dot(c, x, y, s, shade(W.toad, -0.28));
+    tinyHat(c, -r * 0.3, -r * 0.6, r, col);
+    bump(r * 0.1, -r * 0.62, r * 0.4, false);
+    eye(r * 0.66, -r * 0.64, r * 0.2);
+    eye(r * 0.1, -r * 0.66, r * 0.27);
+    dot(c, r * 1.2, -r * 0.06, 0.8, shade(W.toad, -0.5));
+    // A long, wide mouth. Open, it says something solemn, and the something is "ribbit".
+    if (P.mouth === 'open' || P.mouth === 'o') {
+      paint(c, (b) => { b.moveTo(r * 1.34, r * 0.2); b.quadraticCurveTo(r * 0.8, r * 0.8, r * 0.1, r * 0.3); b.quadraticCurveTo(r * 0.7, r * 0.38, r * 1.34, r * 0.2); b.closePath(); }, '#7a2e2a', { lw: 1.4, light: false, shade: false });
+    } else {
+      line(c, [[r * 1.34, r * 0.2], [r * 0.6, r * 0.38], [-r * 0.12, r * 0.3], [-r * 0.32, r * 0.1]], OUTLINE, 1.4, { smooth: true });
+    }
+    // The throat, which swells up when he has something to say.
+    if (puff > 0.05) {
+      const R = r * (0.2 + puff * 0.36);
+      ellipse(c, r * 0.86, r * 0.56 + R * 0.78, R * 1.12, R, W.toadBelly, { sd: R * 0.3, ld: 1, lw: 2 });
+      dot(c, r * 0.86 - R * 0.42, r * 0.56 + R * 0.4, R * 0.22, alpha('#ffffff', 0.8));
+    }
+  };
+}
+
+// A robe in the player color, with stars on it, open over a round pale belly. The robe is most of
+// him, so the player color is most of what you see.
+function toadRobe(col) {
+  return (c, J) => {
+    const w = J.L.bodyW, h = J.L.bodyH, hem = J.L.legLen - 2;
+    const robe = (b) => roundPath(b, [[-w * 0.42, -h, 7], [w * 0.3, -h, 7], [w * 0.56, -h * 0.3, 8], [w * 0.6, hem, 3], [-w * 0.68, hem, 3]]);
+    // The belly, which the robe has given up trying to cover. It pokes out in front.
+    const belly = (b) => ellipsePath(b, w * 0.56, -h * 0.4, w * 0.3, h * 0.56);
+    paint(c, belly, W.toadBelly, { sd: 2.4, ld: 1.2 });
+    line(c, [[w * 0.62, -h * 0.5], [w * 0.8, -h * 0.47]], shade(W.toadBelly, -0.25), 1.1);
+    line(c, [[w * 0.6, -h * 0.24], [w * 0.77, -h * 0.21]], shade(W.toadBelly, -0.25), 1.1);
+    paint(c, robe, col.main, { shade: col.dark, light: col.light, outline: false, sd: 3 });
+    clipped(c, robe, (cc) => { cc.fillStyle = col.dark; cc.fillRect(-w, hem - 3, w * 2, 3); });
+    paint(c, robe, null);
+    for (const [x, y, s] of [[-w * 0.16, -h * 0.68, 3.2], [-w * 0.44, -h * 0.2, 2.6], [w * 0.1, -h * 0.12, 2.4], [-w * 0.18, hem - 5, 2.2]]) star(c, x, y, s, col.light, { outline: false, light: false, shade: false });
+  };
+}
+
+// A webbed foot, three toes and a lot of opinion.
+function webbedFoot(c, x, y, near) {
+  const f = near ? W.toad : shade(W.toad, -0.16);
+  rpoly(c, [[x - 3.2, y], [x - 1.8, y - 3.6], [x + 3.4, y - 3.4], [x + 8.2, y - 1.4], [x + 6, y - 0.5], [x + 8.4, y + 0.6], [x + 2.6, y + 0.7]], 1.2, f, { lw: 2, light: false, sd: 1 });
+}
+
+// A bulrush for a staff. Grip space: up the stalk is -y. The brown head's middle is 32.75 up.
+const RUSH_HEAD = 32.75;
+function bulrush(c, glow) {
+  limb(c, [[0, 8], [0.6, -11], [0, -28]], 2.6, W.reed, { smooth: true });
+  rrect(c, -3.2, -39, 6.4, 12.5, 3.2, W.cattail, { sd: 1.8, ld: 1 });
+  limb(c, [[0, -39], [0.4, -44]], 1.4, W.reed, { lw: 1.6 });
+  if (glow > 0) {
+    for (const [x, y, s] of [[-6.5, -41, 4.2], [6, -34, 5], [-5, -26, 3.4], [3, -49, 3.6]]) sparkle(c, x, y, s * (0.5 + glow * 0.55), '#fffbe0');
+  }
+}
+
+// Sparkles along the arc the bulrush just swept, from over his head down to the front. Body
+// space, so it can sit on top of everything. u runs 1 (just now) to 0 (gone).
+function spellTrail(c, P, u) {
+  const d = RUSH_HEAD - (P.slide || 0), hd = P.farHand;
+  for (let i = 1; i <= 5; i++) {
+    const g = P.farGrip - i * 0.26;
+    if (g < -0.5 || i > 1 + u * 4.5) continue;
+    const x = hd[0] + Math.sin(g) * d, y = hd[1] - Math.cos(g) * d, s = 1 - i / 6;
+    // Outlined stars, so the spell still shows on snow, with plain sparkles between them.
+    if (i % 2) star(c, x, y, 2.2 + s * 2.8, '#fff3a6', { lw: 1.3, light: false, shade: false });
+    else sparkle(c, x, y, 2.4 + s * 3.6, '#f4f7b0');
+  }
+}
+
+function toadLook(col, o) {
+  return {
+    headR: 11.2, bodyW: 25, bodyH: 16, legLen: 6, legW: 5.4, armLen: 12, armW: 4.8,
+    skin: W.toad, hand: W.toad, sleeve: col.main, trousers: W.toad, boots: W.toad,
+    body: toadRobe(col), head: toadHead(col, o.puff), boot: webbedFoot,
+    farItem: (c) => bulrush(c, o.glow),
+    front: o.trail > 0 ? (c, J) => spellTrail(c, J.P, o.trail) : null,
+  };
+}
+
+const toad = {
+  w: 118, h: 84,
+  draw(ctx, p) {
+    const t = p.t || 0;
+    let pose, puff = 0, glow = 0, trail = 0;
+    if (p.anim === 'attack') {
+      // A slow, solemn wave of the bulrush: up and back, eyes closed, throat filling. Then down it
+      // comes at the enemy, and he says the word. The word is "ribbit".
+      const k = strike(t), w = Math.max(0, -k), h = Math.max(0, k);
+      pose = { ...idlePose(0), lean: k * 0.06, squash: k * 0.035, bob: -w * 1.6 };
+      pose.farHand = k < 0 ? [lerp(12, 6, w), lerp(-7, -13, w)] : [lerp(12, 15, h), lerp(-7, -10, h)];
+      pose.farGrip = k < 0 ? lerp(0.12, -0.45, w) : lerp(0.12, 0.86, h);
+      pose.slide = h * 12;
+      // Both paws on the bulrush for the solemn part. On the blow the near paw is over the far
+      // one, where the stalk comes out from behind his belly, so it is seen to hold something.
+      const two = Math.min(1, Math.abs(k) * 3);
+      const lower = along(pose.farHand, pose.farGrip, lerp(7, 1, h));
+      pose.nearHand = [lerp(7, lower[0], two), lerp(-5, lower[1], two)];
+      pose.eyes = k < -0.3 ? 'shut' : 'open';
+      pose.brow = h > 0.3 ? 1 : 0;
+      pose.mouth = h > 0.5 ? 'open' : 'smile';
+      puff = k < 0 ? w * 0.45 : h;
+      glow = h;
+      if (t >= 0.5 && t < 0.88) trail = 1 - (t - 0.5) / 0.38;
+    } else if (p.anim === 'walk') {
+      // A waddle, planting the bulrush: he squashes down on every step and the stalk rocks.
+      pose = walkPose(t, { stride: 4.4, lift: 3, bounce: 2.6, swing: 3, lean: 0.03 });
+      const down = 0.5 - 0.5 * Math.cos(t * TAU * 2);
+      pose.squash = down * 0.08 - 0.02;
+      pose.farHand = [12 + pose._s * 2.6, -7 - Math.abs(pose._s) * 1.2];
+      pose.farGrip = 0.12 + pose._s * 0.16;
+      pose.headTilt = pose._s * 0.07;
+    } else {
+      // A paw on the belly, a slow blink, and the throat going in and out.
+      pose = idlePose(t);
+      pose.nearHand = [7, -5 - wave(t) * 0.5];
+      pose.farHand = [12, -7];
+      pose.farGrip = 0.12;
+      if (Math.floor(t * 4) === 3) pose.eyes = 'shut';
+      puff = Math.max(0, wave(t)) * 0.35;
+    }
+    at(ctx, 0, 0, 0, (c) => folk(c, toadLook(p.color, { puff, glow, trail }), pose), 1.12);
   },
 };
 
@@ -1486,6 +1796,150 @@ const specialArt = {
 };
 
 // ---------------------------------------------------------------------------------------------------
+// Scarecrow (special2): a turnip for a head, a patched coat in the player color, and two crows who
+// are not scared of it in the slightest
+// ---------------------------------------------------------------------------------------------------
+
+// A fan of straw poking out of something, pointing along ang (0 is +x).
+function strawTuft(c, x, y, ang, len, seed = 1) {
+  at(c, x, y, ang, (k) => {
+    const n = 5, spread = 1.1, pts = [[0, -2.6]];
+    for (let i = 0; i < n; i++) {
+      const a = -spread / 2 + (spread * i) / (n - 1), L = len * (0.72 + hash(seed + i) * 0.4);
+      pts.push([Math.cos(a) * L, Math.sin(a) * L]);
+      if (i < n - 1) { const m = a + spread / (n - 1) / 2; pts.push([Math.cos(m) * len * 0.45, Math.sin(m) * len * 0.45]); }
+    }
+    pts.push([0, 2.6]);
+    poly(k, pts, W.straw, { lw: 1.6, light: false, sd: 1.2 });
+  });
+}
+
+// A crow sitting on something, feet at x, y, facing right (flip: left). asleep, caw, and leaf (a
+// stolen turnip leaf in its beak) say what it is up to. None of it is being scared.
+function crow(c, x, y, o = {}) {
+  at(c, x, y, 0, (k) => {
+    poly(k, [[-4, -4.5], [-13, -2], [-12, 1.5], [-3, -1]], shade(W.crow, -0.1), { lw: 1.8, light: false, sd: 1 });
+    ellipse(k, 0, -5.5, 7, 5.4, W.crow, { sd: 1.8, ld: 1.1 });
+    soft(k, [[-6, -7], [1.5, -8.5], [3.5, -4.5], [-1, -2.2], [-7, -3.5]], shade(W.crow, 0.16), { lw: 1.6, light: false, sd: 1 });
+    for (const fx of [-1.5, 1.8]) line(k, [[fx, -1.2], [fx, 0.6], [fx + 1.4, 0.8]], W.beak, 1.4);
+    const hx = 5, hy = o.asleep ? -9.5 : -11.5;
+    circle(k, hx, hy, 4.4, W.crow, { sd: 1.4, ld: 0.9 });
+    if (o.caw) {
+      poly(k, [[hx + 2.6, hy - 1.4], [hx + 9.5, hy - 3.6], [hx + 3.4, hy + 0.1]], W.beak, { lw: 1.4, light: false, sd: 0.8 });
+      poly(k, [[hx + 2.6, hy + 0.6], [hx + 8.5, hy + 2.6], [hx + 3, hy + 2]], shade(W.beak, -0.12), { lw: 1.4, light: false, shade: false });
+    } else poly(k, [[hx + 2.6, hy - 1.7], [hx + 9.5, hy + 0.2], [hx + 2.6, hy + 1.6]], W.beak, { lw: 1.4, light: false, sd: 0.8 });
+    if (o.leaf) leaf(k, hx + 8, hy + 1, 2.3, 9, W.leaf, { lw: 1.3, wide: 0.5 });
+    if (o.asleep) line(k, [[hx - 0.4, hy - 0.8], [hx + 1.2, hy + 0.3], [hx + 2.8, hy - 0.8]], W.flour, 1.3, { smooth: true });
+    else { dot(k, hx + 1.4, hy - 1.2, 1.5, W.flour); dot(k, hx + 1.9, hy - 1.1, 0.8, OUTLINE); }
+  }, o.flip ? [-1, 1] : 1);
+}
+
+// A turnip with its top just showing, for the patch.
+function smallTurnip(c, x, y) {
+  leaf(c, x - 1, y - 4, -0.45, 8, W.leafDark, { lw: 1.4, wide: 0.5 });
+  leaf(c, x + 1, y - 4, 0.4, 9, W.leaf, { lw: 1.4, wide: 0.5 });
+  const b = (k) => { k.moveTo(x - 5, y); k.quadraticCurveTo(x - 5, y - 6, x, y - 6); k.quadraticCurveTo(x + 5, y - 6, x + 5, y); k.closePath(); };
+  paint(c, b, W.turnip, { lw: 1.8, light: false, sd: 1.4 });
+  clipped(c, b, (k) => { k.fillStyle = W.turnipTop; k.fillRect(x - 6, y - 7, 12, 3.4); });
+  paint(c, b, null, { lw: 1.8 });
+}
+
+// The head: a turnip, purple on top, with its leaves for hair and a face somebody painted on.
+function turnipHead(c, x, y, r, boo, bitten) {
+  for (const [a, len, fill] of [[-0.6, 11, W.leafDark], [0.05, 12.5, W.leaf], [0.6, 10.5, W.leaf]]) leaf(c, x + a * 3, y - r * 0.88, a * (boo ? 1.35 : 1), len, fill, { wide: 0.5, lw: 1.6 });
+  // A bite out of the far side, when it has been a long day. Crows.
+  const side = bitten ? [[x + r * 0.96, y - r * 0.4], [x + r * 0.6, y - r * 0.22], [x + r * 0.78, y + r * 0.02], [x + r * 0.58, y + r * 0.22], [x + r * 0.9, y + r * 0.45]] : [[x + r * 0.96, y - r * 0.4], [x + r * 0.9, y + r * 0.45]];
+  const bulb = (b) => smoothPath(b, [[x, y - r], ...side, [x + r * 0.25, y + r], [x - r * 0.25, y + r], [x - r * 0.9, y + r * 0.45], [x - r * 0.96, y - r * 0.4]]);
+  paint(c, bulb, W.turnip, { sd: 3, ld: 1.6, outline: false });
+  clipped(c, bulb, (k) => {
+    k.beginPath(); k.moveTo(x - r * 1.2, y - r * 1.2); k.lineTo(x + r * 1.2, y - r * 1.2); k.lineTo(x + r * 1.2, y - r * 0.32);
+    for (let i = 4; i >= 0; i--) k.quadraticCurveTo(x - r * 1.2 + (i + 0.5) * r * 0.48, y - r * (i % 2 ? 0.5 : 0.18), x - r * 1.2 + i * r * 0.48, y - r * 0.34);
+    k.closePath(); k.fillStyle = W.turnipTop; k.fill();
+    k.fillStyle = shade(W.turnipTop, 0.3); k.beginPath(); ellipsePath(k, x - r * 0.45, y - r * 0.68, r * 0.3, r * 0.14); k.fill();
+  });
+  paint(c, bulb, null);
+  limb(c, [[x, y + r * 0.95], [x + 1.5, y + r * 1.35]], 1.6, shade(W.turnip, -0.2), { lw: 1.4 });
+  // The face, painted on, facing us. Shouting BOO, when it has been told to.
+  for (const ex of [-r * 0.36, r * 0.36]) {
+    dot(c, x + ex, y - r * 0.02 - (boo ? 1 : 0), boo ? 2.2 : 1.9, OUTLINE);
+    dot(c, x + ex - 0.6, y - r * 0.12 - (boo ? 1 : 0), 0.7, '#ffffff');
+    if (boo) line(c, [[x + ex - 2.6, y - r * 0.38 + (ex < 0 ? -1.4 : 0)], [x + ex + 2.6, y - r * 0.38 + (ex < 0 ? 0 : -1.4)]], OUTLINE, 1.3);
+  }
+  for (const ex of [-r * 0.6, r * 0.6]) { c.beginPath(); ellipsePath(c, x + ex, y + r * 0.3, r * 0.17, r * 0.1); c.fillStyle = alpha('#ff6f6f', 0.45); c.fill(); }
+  if (boo) {
+    ellipse(c, x, y + r * 0.48, r * 0.26, r * 0.3, '#7a2e2a', { lw: 1.5, light: false, shade: false });
+  } else {
+    line(c, [[x - r * 0.4, y + r * 0.3], [x, y + r * 0.58], [x + r * 0.4, y + r * 0.3]], OUTLINE, 1.6, { smooth: true });
+  }
+}
+
+function scarecrow(ctx, p) {
+  const col = p.color, hurt = p.hurt || 0, boo = (p.active || 0) > 0.25;
+  // The patch it is meant to be guarding, which is going fine, thank you.
+  ellipse(ctx, 0, -1, 52, 6.5, W.earth, { light: false, sd: 2 });
+  for (const [x, y] of [[-40, -2], [-26, -1], [27, -1], [41, -2]]) smallTurnip(ctx, x, y);
+  // The pole and the crossbar.
+  beam(ctx, 0, 2, 0, -98, 6, W.wood, { grain: true });
+  beam(ctx, -42, -81, 42, -81, 5, W.wood);
+  // Straw at the cuffs and under the coat, then the sleeves, then the coat.
+  strawTuft(ctx, -37, -81, Math.PI, 9, 3);
+  strawTuft(ctx, 37, -81, 0, 9, 5);
+  for (const [x, a, s] of [[-11, 1.9, 7], [-2, 1.6, 11], [9, 1.3, 9]]) strawTuft(ctx, x, -48, a, 9, s);
+  for (const sgn of [-1, 1]) {
+    const sl = (b) => roundPath(b, [[sgn * 9, -89], [sgn * 37, -87.5], [sgn * 38, -75], [sgn * 9, -73]], 3);
+    paint(ctx, sl, sgn < 0 ? shade(col.main, -0.08) : col.main, { shade: col.dark, light: col.light, sd: 2.4 });
+    clipped(ctx, sl, (k) => { k.fillStyle = col.dark; k.fillRect(sgn < 0 ? -38 : 33, -90, 5, 18); });
+    paint(ctx, sl, null);
+  }
+  const coat = (b) => roundPath(b, [[-15, -91, 4], [15, -91, 4], [20, -50, 1.5], [14, -45, 1], [8, -50, 1], [2, -45, 1], [-4, -50, 1], [-10, -45, 1], [-15, -50, 1], [-20, -48, 1.5]], 3);
+  paint(ctx, coat, col.main, { shade: col.dark, light: col.light, sd: 3 });
+  // Patches: one plaid, one plain, both sewn on by somebody in a hurry.
+  const plaid = (b) => rrectPath(b, -14, -72, 10, 10, 1);
+  paint(ctx, plaid, W.straw, { light: false, shade: false, lw: 1.6 });
+  motif(ctx, plaid, 'bands', alpha(W.rust, 0.6), 2, { x0: -16, x1: -2, y0: -74, y1: -60 });
+  motif(ctx, plaid, 'stripes', alpha(W.rust, 0.6), 2, { x0: -16, x1: -2, y0: -74, y1: -60 });
+  paint(ctx, plaid, null, { lw: 1.6 });
+  rrect(ctx, -32, -86, 7, 7, 1, W.earth, { light: false, shade: false, lw: 1.5 });
+  rrect(ctx, 6, -55, 8, 6, 1, W.leafDark, { light: false, shade: false, lw: 1.5 });
+  for (const [a, b] of [[[-15.5, -69], [-12.5, -69]], [[-15.5, -65], [-12.5, -65]], [[-5.5, -70], [-2.5, -70]], [[-33, -83], [-30, -83]], [[5, -52], [8, -52]]]) line(ctx, [a, b], OUTLINE, 0.9);
+  // Two buttons that do not match, and a bit of rope for a belt.
+  circle(ctx, 5, -78, 2.2, GOLD, { lw: 1.4, light: false, sd: 0.8 });
+  circle(ctx, 5, -68, 2, W.cream, { lw: 1.4, light: false, sd: 0.8 });
+  line(ctx, [[-18, -58], [0, -56.5], [18.5, -58.5]], ROPE, 2.6, { smooth: true });
+  limb(ctx, [[2, -57], [4, -51]], 1.8, ROPE, { lw: 1.4 });
+  // A straw collar, and the head on top.
+  for (const [x, a, s] of [[-7, -2.3, 2], [0, -1.57, 4], [7, -0.85, 6]]) strawTuft(ctx, x, -89, a, 8, s);
+  turnipHead(ctx, 0, -101, 13, boo, hurt > 0.5);
+  // The crows. One is asleep. The other has taken a leaf, and would like to see you try.
+  crow(ctx, -26, -88, { flip: true, asleep: true });
+  crow(ctx, 27, -88, { leaf: !boo, caw: boo });
+
+  cracks(ctx, hurt, [[-14, -86, 26, 26], [-34, -88, 16, 10], [18, -88, 14, 10]], 111);
+  gashes(ctx, hurt, [[-3, -40, 6, 30]], 112);
+}
+
+// The sleeping crow's snore: a z, drawn as three strokes.
+function zed(c, x, y, s, a) {
+  c.globalAlpha = Math.max(0, Math.min(1, a));
+  line(c, [[x - s, y - s], [x + s, y - s], [x - s, y + s], [x + s, y + s]], OUTLINE, 1.5);
+  c.globalAlpha = 1;
+}
+
+const scarecrowArt = {
+  w: 120, h: 140,
+  draw(ctx, p) { rising(ctx, p, 100, 126, (c) => scarecrow(c, p), scarecrowArt); },
+  live(ctx, p) {
+    if ((p.built ?? 1) < 1) return;
+    flagpole(ctx, 45, -4, 38, p.color, loop(p.time, 1.2), { w: 12, fh: 8, shape: 'pennant' });
+    // The sleeping crow snores. Even through the BOO.
+    const u = loop(p.time, 2.6);
+    for (let i = 0; i < 2; i++) { const v = (u + i * 0.5) % 1; zed(ctx, -34 - v * 9, -104 - v * 16, 1.4 + v * 1.4, v < 0.15 ? v / 0.15 : 1 - (v - 0.15) / 0.85); }
+    // Smoke goes up beside the head, in the air, not over the coat, where it looked like dirt.
+    if (p.hurt > 0.4) smoke(ctx, 17, -91, p.time, p.hurt);
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------
 // Money and crest
 // ---------------------------------------------------------------------------------------------------
 
@@ -1506,8 +1960,8 @@ function crest(ctx, size) {
 
 export default {
   faction: 'woodland',
-  units: { conscript: hedgehog, archer: squirrel, cavalry: foxRider, ram, catapult: flinger, bear, skunk, ent },
-  buildings: { keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, special: specialArt },
+  units: { conscript: hedgehog, archer: squirrel, veteran: badger, mage: toad, cavalry: foxRider, ram, catapult: flinger, bear, skunk, ent },
+  buildings: { keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, special: specialArt, special2: scarecrowArt, wall: wallGate('hedge') },
   currency,
   crest,
 };

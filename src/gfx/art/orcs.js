@@ -6,11 +6,11 @@
 import {
   OUTLINE, TAU, lerp, ease, easeIn, wave, strike, loop, hash, shade, alpha, at, clipped,
   paint, rrect, ellipse, circle, poly, rpoly, soft, blob, limb, line, beam, dot, flag, banner, pole,
-  sparkle, roundPath, rrectPath, ellipsePath, smoothPath, eyes, mouth,
+  sparkle, star, roundPath, rrectPath, ellipsePath, smoothPath, eyes, mouth,
 } from '../draw.js';
 import {
   ROPE, GOLD, folk, along, idlePose, walkPose, chopPose, throwPose, beast, beastPose, saddleCloth,
-  rock, log, door, flagpole, rising, cracks, smoke,
+  rock, log, door, flagpole, rising, cracks, smoke, wallGate,
 } from './shared.js';
 
 // The Orc palette.
@@ -51,12 +51,23 @@ function orcFace(c, r, P, o = {}) {
   if (o.wart !== false) dot(c, -r * 0.12, r * 0.3, Math.max(0.9, r * 0.08), shade(skin, -0.28));
   // The mouth: a wide line, or a shout. Tusks stand on the lower lip either way.
   const lip = (u) => [lerp(r * 0.2, r * 1.2, u), lerp(r * 0.5, r * 0.4, u) + Math.sin(u * Math.PI) * r * 0.08 + open * r * 0.42 * Math.sin(u * Math.PI)];
+  const grin = !open && P.mouth === 'grin';
   if (open) {
     rpoly(c, [[r * 0.18, r * 0.44], [r * 1.22, r * 0.34], lip(0.8), lip(0.5), lip(0.2)], 1.5, O.mouth, { lw: 1.6, light: false, shade: false });
+  } else if (grin) {
+    // A big toothy grin, up at the far corner. He is very pleased with himself.
+    const g = (cc) => { cc.moveTo(r * 0.14, r * 0.38); cc.quadraticCurveTo(r * 0.7, r * 0.5, r * 1.26, r * 0.18); cc.quadraticCurveTo(r * 0.82, r * 0.98, r * 0.14, r * 0.38); cc.closePath(); };
+    paint(c, g, O.mouth, { light: false, shade: false, outline: false });
+    clipped(c, g, (cc) => line(cc, [[r * 0.1, r * 0.4], [r * 0.7, r * 0.52], [r * 1.3, r * 0.18]], '#fffdf5', r * 0.34, { smooth: true }));
+    paint(c, g, null, { lw: 1.6 });
   } else {
     line(c, [lip(0), lip(0.35), lip(0.7), lip(1)], OUTLINE, 1.4, { smooth: true });
   }
-  if ((o.tusks ?? 2) === 1) {
+  if (grin && (o.tusks ?? 2) === 2) {
+    // The tusks stand on the bottom of the grin.
+    tusk(c, r * 0.48, r * 0.62, r * 0.42);
+    tusk(c, r * 0.98, r * 0.54, r * 0.34);
+  } else if ((o.tusks ?? 2) === 1) {
     rrect(c, r * 0.62, lip(0.45)[1] - r * 0.36, r * 0.32, r * 0.36, 1, O.tusk, { lw: 1.4, light: false, shade: false });
   } else {
     const a = lip(0.24), b = lip(0.78);
@@ -372,6 +383,259 @@ const berserker = {
         const [hx, hy] = J.head, r = J.L.headR, u = t < 0.45 ? 0.65 : 1;
         blob(c, hx - r * 1.8, hy - r * 0.9, 5.4 * u, 4 * u, '#f4f1ec', { lumps: 6, wobble: 0.25, seed: 3, lw: 1.6, light: false, sd: 1.2 });
         if (u === 1) blob(c, hx - r * 2.35, hy - r * 1.4, 4, 3, '#f4f1ec', { lumps: 5, wobble: 0.25, seed: 8, lw: 1.5, light: false, sd: 1 });
+      },
+    });
+    folk(ctx, look, pose);
+  },
+};
+
+// A frying pan, in grip space: the hand at 0, the pan up the handle (-y). Cast iron, well
+// seasoned. The near one still has a rasher of bacon stuck to it, from breakfast.
+const PAN = '#6a6670', LID = '#bcc3cb';
+function fryingPan(bacon = false) {
+  return (c) => {
+    limb(c, [[0, 5], [0, -7]], 3.4, O.darkwood);
+    limb(c, [[0, -6], [0, -11]], 2.6, PAN, { lw: 2 });
+    circle(c, 0, -19, 8.6, PAN, { sd: 2, ld: 1.4 });
+    circle(c, 0.3, -18.8, 6.1, shade(PAN, -0.28), { lw: 1.2, line: shade(PAN, -0.55), light: false, shade: false });
+    line(c, [[-4.8, -21.5], [-2.6, -24.4]], alpha('#ffffff', 0.55), 1.3);
+    if (bacon) {
+      const pts = [[-5, -16.5], [-2.5, -19.2], [0, -17.4], [2.5, -20.4], [5, -18.6]];
+      limb(c, pts, 4.6, '#d65a4e', { smooth: true, lw: 1.5, cap: 'butt' });
+      line(c, pts, '#fbe6d4', 1.3, { smooth: true });
+    }
+  };
+}
+
+// A hanky in the player color, polka-dotted, with a knot at each corner. Sun hat, battle hat.
+function hanky(col) {
+  return (c, H) => {
+    const r = H.r;
+    for (const [x, y, a] of [[-r * 0.78, -r * 0.92, -0.75], [r * 0.7, -r * 0.96, 0.65]]) {
+      at(c, x, y, a, (k) => {
+        rpoly(k, [[-2.4, 1.5], [0, -6.5], [2.4, 1.5]], 1.2, col.main, { shade: col.dark, light: false, sd: 1, lw: 2 });
+        circle(k, 0, -0.5, 2.1, col.dark, { lw: 1.6, light: false, shade: false });
+      });
+    }
+    const cap = (cc) => { cc.moveTo(-r * 1.0, -r * 0.3); cc.quadraticCurveTo(-r * 0.94, -r * 1.24, r * 0.1, -r * 1.18); cc.quadraticCurveTo(r * 0.96, -r * 1.08, r * 0.98, -r * 0.46); cc.quadraticCurveTo(r * 0.1, -r * 0.7, -r * 1.0, -r * 0.3); cc.closePath(); };
+    paint(c, cap, col.main, { shade: col.dark, light: col.light, sd: 2.2 });
+    clipped(c, cap, (cc) => { for (const [x, y] of [[-r * 0.5, -r * 0.62], [-r * 0.05, -r * 0.95], [r * 0.45, -r * 0.7], [-r * 0.55, -r * 1.05]]) dot(cc, x, y, r * 0.11, col.light); });
+    paint(c, cap, null);
+  };
+}
+
+// The Bruiser: the biggest orc who still fits through a door. A frying pan in each hand, a pot
+// lid strapped on for a shoulder guard, and a hanky on his head. He grins. He always grins.
+// His swing is a big overhead BONK with the near pan, the far one swung out behind for balance.
+const bruiser = {
+  w: 108, h: 94,
+  draw(ctx, p) {
+    const t = p.t || 0, col = p.color;
+    let pose, bonk = false;
+    if (p.anim === 'attack') {
+      pose = chopPose(t);
+      const k = pose._k;
+      // The near pan goes straight up first and then back. The hand climbs up the back of his
+      // head, so the arm never crosses the grin.
+      // The far pan swings the other way: low in front for the wind-up, out behind for the blow.
+      const up = ease(Math.min(1, -k * 1.6)), back = ease(Math.max(0, (-k - 0.5) * 2));
+      pose.nearHand = k < 0 ? [lerp(lerp(12, -7.5, up), -8.5, back), lerp(-6, -30, up) + back * 4] : [lerp(12, 17, k), lerp(-6, -9, k)];
+      pose.nearGrip = k < 0 ? lerp(lerp(1.15, 0, up), -1.3, back) : lerp(1.15, 1.95, k);
+      pose.farHand = k < 0 ? [lerp(-8, 6, -k), lerp(-5, -4, -k)] : [lerp(-8, -9, k), lerp(-5, -8, k)];
+      pose.farGrip = k < 0 ? lerp(-1.6, 1.6, -k) : lerp(-1.6, -1.2, k);
+      pose.mouth = k > 0.45 ? 'open' : 'grin';
+      pose.brow = 1.1;
+      bonk = t >= 0.5 && t < 0.7;
+    } else if (p.anim === 'walk') {
+      pose = walkPose(t, { stride: 4.4, bounce: 2.2, swing: 3, lean: 0.08 });
+      const s = pose._s;
+      pose.nearHand = [12 - s * 2, -6 - Math.abs(s)];
+      pose.nearGrip = 1.1 + s * 0.12;
+      pose.farHand = [-8 + s * 3, -5];
+      pose.farGrip = -1.6 - s * 0.15;
+      pose.mouth = 'grin';
+      pose.brow = 0.6;
+    } else {
+      // The far pan is held out behind, low, so its handle shows and it is clear of the lid.
+      pose = idlePose(t, { breath: 1.2 });
+      const b = wave(t);
+      pose.nearHand = [12, -6 - b];
+      pose.nearGrip = 1.15;
+      pose.farHand = [-8, -5 - b];
+      pose.farGrip = -1.6;
+      pose.mouth = 'grin';
+      pose.brow = 0.6;
+    }
+    const look = orcLook(col, {
+      headR: 13, bodyW: 27, bodyH: 20, legLen: 9.5, legW: 7, armLen: 14, armW: 7,
+      body: orcBody({ patch: false }), hat: hanky(col),
+      nearItem: fryingPan(true), farItem: fryingPan(false),
+      overBody: (c, J) => {
+        const w = J.L.bodyW, h = J.L.bodyH;
+        // The pot lid, strapped on the top of his shoulder: a dome, a rim, and a knob, tipped
+        // back so it stands up over the shoulder line where it shows, and not on his chest.
+        at(c, -w * 0.44, -h + 2.2, -0.72, (l) => {
+          const dome = (cc) => { cc.moveTo(-8, 1.5); cc.quadraticCurveTo(-7.1, -6.2, 0, -6.4); cc.quadraticCurveTo(7.1, -6.2, 8, 1.5); cc.closePath(); };
+          paint(l, dome, LID, { sd: 1.8, ld: 1.2 });
+          rrect(l, -9, 0.2, 18, 2.8, 1.4, shade(LID, -0.12), { lw: 1.8, light: false, shade: false });
+          circle(l, 0, -7.1, 2.3, O.darkwood, { lw: 1.6, light: false, sd: 0.7 });
+        });
+        // The strap that holds it on, across his chest and round under the near arm.
+        limb(c, [[-w * 0.36, -h + 3], [w * 0.05, -h * 0.55], [w * 0.5, -h * 0.22]], 2.6, O.leather, { smooth: true, lw: 2 });
+      },
+      front: (c, J) => {
+        if (!bonk) return;
+        // BONK: a star and a few lines where the pan lands.
+        const [px, py] = along(J.P.nearHand, J.P.nearGrip, -19);
+        for (let i = 0; i < 3; i++) {
+          const a = -2.75 + i * 0.48;
+          line(c, [[px + Math.cos(a) * 11.5, py + Math.sin(a) * 11.5], [px + Math.cos(a) * 18, py + Math.sin(a) * 18]], OUTLINE, 2.2);
+        }
+        star(c, px + 4, py - 14, 7, '#ffd84a', { lw: 2, light: false, sd: 1.2 });
+      },
+    });
+    // His head sits up out of his shoulders, so the lid shows under his ear.
+    pose.headY = (pose.headY || 0) - 2;
+    at(ctx, 0, 0, 0, (c) => folk(c, look, pose), 1.16);
+  },
+};
+
+// A feather, quill at 0 and a pointed tip up its -y. For masks and rattles.
+function feather(c, fill, len) {
+  const w = len * 0.22;
+  rpoly(c, [[0, 0.5, 1], [w, -len * 0.38, w], [w * 0.7, -len * 0.78, w * 0.6], [0, -len, 0.3], [-w * 0.7, -len * 0.78, w * 0.6], [-w, -len * 0.38, w]], 1, fill, { lw: 1.5, light: false, sd: 1 });
+  line(c, [[0, 0.5], [0, -len * 0.9]], shade(fill, -0.35), 0.9);
+}
+
+// A gourd rattle with a plume of feathers, in grip space: the hand at 0, the gourd up the stick.
+// shaking draws the little lines that say it is being shaken, very hard.
+const GOURD = '#e3aa45', MASK = '#d9a55e';
+function rattle(col, shaking = false) {
+  return (c) => {
+    limb(c, [[0, 5], [0, -9]], 2.4, O.pale, { lw: 2 });
+    for (const [a, fill, len] of [[-0.55, col.main, 10], [0.05, O.bone, 11], [0.6, col.light, 9.5]]) at(c, 0, -19.5, a, (f) => feather(f, fill, len));
+    const gourd = (cc) => ellipsePath(cc, 0, -14.5, 5.4, 6.2);
+    paint(c, gourd, GOURD, { sd: 1.8, ld: 1.1 });
+    clipped(c, gourd, (cc) => { for (const y of [-17, -12.5]) line(cc, [[-6, y], [0, y + 1.2], [6, y]], col.dark, 1.3, { smooth: true }); });
+    paint(c, gourd, null);
+    rrect(c, -2, -9.6, 4, 2.6, 1, O.rope, { lw: 1.3, light: false, shade: false });
+    if (shaking) {
+      for (const side of [-1, 1]) {
+        line(c, [[side * 8.4, -20], [side * 10.2, -14.5], [side * 8.4, -9]], OUTLINE, 1.8, { smooth: true });
+        line(c, [[side * 12, -18.5], [side * 13.6, -14.5], [side * 12, -10.5]], OUTLINE, 1.6, { smooth: true });
+      }
+    }
+  };
+}
+
+// A long robe in the player color, with a rope belt, a zigzag hem, and a necklace of teeth.
+function robe(col) {
+  return (c, J) => {
+    const { L } = J, w = L.bodyW, h = L.bodyH, hem = L.legLen - 4.6;
+    const build = (cc) => roundPath(cc, [[-w * 0.46, -h, 5], [w * 0.42, -h, 5], [w * 0.6, -h * 0.25, 4], [w * 0.74, hem, 1.5], [w * 0.36, hem - 2, 1], [w * 0.06, hem + 0.5, 1], [-w * 0.26, hem - 2, 1], [-w * 0.58, hem + 0.2, 1.5], [-w * 0.6, -h * 0.25, 4]], 4);
+    paint(c, build, col.main, { shade: col.dark, light: col.light, sd: 3, outline: false });
+    clipped(c, build, (cc) => {
+      const pts = [];
+      for (let i = 0; i <= 9; i++) pts.push([-w + i * w * 0.24, hem - 3.4 - (i % 2) * 2.8]);
+      line(cc, pts, col.light, 1.6);
+      cc.fillStyle = O.rope; cc.fillRect(-w, -h * 0.34 - 1.6, w * 2, 3.2);
+      cc.fillStyle = shade(O.rope, -0.3); cc.fillRect(-w, -h * 0.34 + 1, w * 2, 0.7);
+    });
+    paint(c, build, null);
+    for (let i = 0; i < 5; i++) {
+      const u = i / 4, x = lerp(-w * 0.28, w * 0.36, u), y = -h + 2.6 + Math.sin(u * Math.PI) * 4.4;
+      rpoly(c, [[x - 1.5, y - 0.6], [x + 1.5, y - 0.6], [x + 0.2, y + 3.4]], 0.6, O.tusk, { lw: 1.2, light: false, shade: false });
+    }
+  };
+}
+
+// The mask: carved wood, with the silliest face the carver could manage. Cross-eyed, eyebrows up
+// in surprise, and a tongue out. Feathers on top, and the orc's own tusks poke out underneath.
+function sillyMask(c, r, col) {
+  // The strap that ties it on, round the back of his head.
+  limb(c, [[r * 0.1, -r * 0.5], [-r * 0.5, -r * 0.42], [-r * 0.98, -r * 0.18]], 2.4, O.leather, { smooth: true, lw: 1.8 });
+  for (const [a, fill, len] of [[-0.85, col.dark, r * 1.1], [-0.35, col.main, r * 1.35], [0.15, col.light, r * 1.1]]) at(c, r * 0.35, -r * 0.92, a, (f) => feather(f, fill, len));
+  const m = (cc) => smoothPath(cc, [[r * 0.5, -r * 1.12], [r * 1.25, -r * 0.88], [r * 1.48, -r * 0.1], [r * 1.22, r * 0.52], [r * 0.5, r * 0.66], [-r * 0.06, r * 0.3], [-r * 0.14, -r * 0.42], [r * 0.04, -r * 0.98]]);
+  paint(c, m, MASK, { sd: 2.4, ld: 1.2 });
+  // Wood grain round the edge, and stripes on the cheeks in the player color.
+  clipped(c, m, (cc) => {
+    line(cc, [[r * 0.02, -r * 0.1], [r * 0.08, r * 0.2], [r * 0.3, r * 0.42]], shade(MASK, -0.25), 1, { smooth: true });
+    line(cc, [[r * 1.2, -r * 0.72], [r * 1.36, -r * 0.42]], shade(MASK, -0.25), 1);
+    for (const x of [r * 0.04, r * 1.3]) rrect(cc, x - r * 0.12, r * 0.0, r * 0.24, r * 0.36, 1, col.main, { outline: false, light: false, shade: false });
+  });
+  paint(c, m, null);
+  // Eyebrows, very high: he has just heard something astonishing.
+  line(c, [[r * 0.08, -r * 0.82], [r * 0.42, -r * 0.98], [r * 0.7, -r * 0.84]], OUTLINE, 1.5, { smooth: true });
+  line(c, [[r * 0.82, -r * 0.86], [r * 1.06, -r * 0.98], [r * 1.28, -r * 0.8]], OUTLINE, 1.5, { smooth: true });
+  // Big round eyes, looking at each other.
+  for (const [x, rr, look] of [[r * 0.4, r * 0.3, 1], [r * 1.02, r * 0.26, -1]]) {
+    circle(c, x, -r * 0.44, rr, '#fffdf5', { lw: 1.5, light: false, shade: false });
+    dot(c, x + look * rr * 0.42, -r * 0.4, rr * 0.48, OUTLINE);
+  }
+  // An O of a mouth, and the tongue out of it.
+  ellipse(c, r * 0.72, r * 0.18, r * 0.24, r * 0.2, O.mouth, { lw: 1.5, light: false, shade: false });
+  const tg = (cc) => roundPath(cc, [[r * 0.56, r * 0.2, 1], [r * 0.9, r * 0.2, 1], [r * 0.92, r * 0.7, r * 0.17], [r * 0.56, r * 0.72, r * 0.17]], 2);
+  paint(c, tg, '#e8737a', { lw: 1.5, light: false, sd: 1 });
+  line(c, [[r * 0.73, r * 0.3], [r * 0.74, r * 0.52]], shade('#e8737a', -0.3), 1);
+  tusk(c, r * 0.3, r * 0.84, r * 0.4);
+  tusk(c, r * 1.12, r * 0.74, r * 0.34);
+}
+
+// The Shaman: a skinny orc in a long robe and a very silly mask, with a feathered rattle. He
+// casts by shaking it: up over his head, shake shake shake, then point. Sparkles. Done.
+const shaman = {
+  w: 106, h: 92,
+  draw(ctx, p) {
+    const t = p.t || 0, col = p.color;
+    let pose, shaking = false, burst = 0;
+    if (p.anim === 'attack') {
+      pose = chopPose(t);
+      const k = pose._k;
+      if (k < 0) {
+        // Both arms up, and shake. The hand goes up the back of his head, so the arm never
+        // crosses the mask, and the rattle flips side to side every frame.
+        const up = ease(Math.min(1, -k * 1.5));
+        pose.nearHand = [lerp(13, -9, ease(Math.min(1, -k * 2))), lerp(-6, -30, up)];
+        pose.nearGrip = lerp(0.75, -0.1, -k) + Math.cos(t * TAU * 4) * 0.5 * -k;
+        pose.farHand = [lerp(-5, -10, -k), lerp(-4, -27, up)];
+        pose.lean = k * 0.08;
+        pose.headTilt = k * 0.12;
+        shaking = k < -0.3;
+      } else {
+        // Point it at them.
+        pose.nearHand = [lerp(13, 16, k), lerp(-6, -14, k)];
+        pose.nearGrip = lerp(0.75, 1.25, k);
+        pose.farHand = [lerp(-5, -9, k), lerp(-4, -7, k)];
+        pose.lean = k * 0.12;
+      }
+      burst = t >= 0.5 && t < 0.75 ? (t < 0.6 ? 1 : 2) : 0;
+    } else if (p.anim === 'walk') {
+      pose = walkPose(t, { stride: 4, bounce: 2, swing: 3.5, lean: 0.05 });
+      const s = pose._s;
+      pose.nearHand = [13, -7 - Math.abs(s) * 1.5];
+      pose.nearGrip = 0.7 + s * 0.3;
+    } else {
+      // A little dance on the spot, the rattle going tick, tick.
+      pose = idlePose(t, { breath: 1.4 });
+      pose.nearHand = [13, -6 - wave(t) * 1.5];
+      pose.nearGrip = 0.75 + wave(t) * 0.25;
+      pose.farHand = [-5, -4];
+      pose.headTilt = wave(t) * 0.06;
+    }
+    const look = orcLook(col, {
+      headR: 12, bodyW: 18, bodyH: 16, legLen: 10, legW: 4.8, armLen: 12.5, armW: 5,
+      body: robe(col),
+      head: (c, H) => { orcFace(c, H.r, H.P, { wart: false }); sillyMask(c, H.r, col); },
+      nearItem: rattle(col, shaking),
+      front: (c, J) => {
+        if (!burst) return;
+        // Sparkles out of the rattle, the size of the spell.
+        // A ring of stars out of the rattle: tight on the shake, then flying apart.
+        const [gx, gy] = along(J.P.nearHand, J.P.nearGrip, -15);
+        const d = burst === 1 ? 10 : 14.5, s = burst === 1 ? 1 : 0.95;
+        const ring = [[-1.6, '#ffd84a', 5], [-0.7, col.light, 4.2], [0.15, '#ffd84a', 4.6], [1.0, col.light, 4], [1.85, '#ffd84a', 3.6]];
+        for (const [a, fill, r] of ring) star(c, gx + Math.cos(a) * d * 0.9, gy + Math.sin(a) * d, r * s, fill, { lw: 1.6, light: false, sd: 0.8 });
+        sparkle(c, gx + d * 0.5, gy - d * 0.45, 3.4 * s, '#fffbe0');
       },
     });
     folk(ctx, look, pose);
@@ -1224,6 +1488,135 @@ const specialArt = {
   },
 };
 
+// The Rude Totem: three carved faces, one on another, each as rude as wood can be. The bottom one
+// blows a raspberry, the middle one sticks its tongue out as far as it goes, and the top one
+// pokes its tongue out of the side and wiggles its ears. A goblin at the foot is practising.
+// When it has just done its thing, the tongues come out further and the goblin jumps for joy.
+
+// A band round the pole in the player color, with a zigzag painted on in the light color.
+function totemBand(ctx, y, w, h, col) {
+  const build = (c) => rrectPath(c, -w / 2, y - h, w, h, 2.5);
+  paint(ctx, build, col.main, { shade: col.dark, light: col.light, sd: 2.2, outline: false });
+  clipped(ctx, build, (c) => {
+    const pts = [];
+    for (let i = 0; i <= 10; i++) pts.push([-w / 2 + (i * w) / 10, y - h / 2 + (i % 2 ? -h * 0.24 : h * 0.24)]);
+    line(c, pts, col.light, 1.5);
+  });
+  paint(ctx, build, null);
+}
+
+// A carved tongue, hanging down from x, y: w wide and len long, turned by rot. lw is its outline.
+const TONGUE = '#e8737a';
+function carvedTongue(ctx, x, y, w, len, rot = 0, lw = 2) {
+  at(ctx, x, y, rot, (c) => {
+    paint(c, (cc) => roundPath(cc, [[-w / 2, 0, 1], [w / 2, 0, 1], [w / 2, len, w / 2], [-w / 2, len, w / 2]], 2), TONGUE, { light: false, sd: Math.min(1.4, w * 0.25), lw });
+    if (lw >= 2) line(c, [[0, w * 0.3], [0, len - w * 0.55]], shade(TONGUE, -0.3), 1.1);
+  });
+}
+
+// One of the top face's ears, pegged on at the side, wiggling by wig radians, painted inside in
+// the player color. Drawn in live().
+function totemEar(ctx, side, wig, col) {
+  at(ctx, side * 13, -106, side * wig, (c) => {
+    rpoly(c, [[0, -5.5], [side * 25, -11, 2.5], [side * 19, -1, 2], [0, 5.5]], 2.5, O.wood, { light: false, sd: 1.8 });
+    rpoly(c, [[side * 4, -2.6], [side * 19.5, -8.4, 1.5], [side * 15.5, -2.6, 1.5], [side * 4, 2.2]], 1.5, col.main, { shade: col.dark, light: false, sd: 1, lw: 1.5 });
+    circle(c, side * 1.5, 0, 2.2, O.darkwood, { lw: 1.6, light: false, sd: 0.7 });
+  });
+}
+
+function rudeTotem(ctx, p) {
+  const col = p.color, hurt = p.hurt || 0;
+  const active = (p.active || 0) > 0.25, more = active ? 7 : 0;
+  // A mound of packed mud, a couple of rocks, and the pole behind the faces.
+  ellipse(ctx, 0, 0, 34, 5, shade(O.mud, 0.15), { light: false, sd: 2 });
+  rock(ctx, -27, -3, 4.5, O.stone, 3);
+  rock(ctx, 26, -3, 3.8, shade(O.stone, -0.06), 7);
+  rrect(ctx, -13, -118, 26, 116, 4, O.bark, { sd: 3 });
+
+  // The bottom face: eyes screwed shut, cheeks puffed out, blowing a raspberry.
+  rrect(ctx, -21, -41, 42, 38, 9, O.wood, { sd: 4, ld: 1.6 });
+  for (const side of [-1, 1]) {
+    line(ctx, [[side * 15, -35], [side * 8, -31.5], [side * 15, -28]], OUTLINE, 2.2);
+    line(ctx, [[side * 16, -38], [side * 8, -37]], OUTLINE, 1.5);
+    ellipse(ctx, side * 15.5, -20, 7.6, 6.4, shade(O.wood, 0.1), { sd: 1.8, ld: 1.2 });
+    ellipse(ctx, side * 16, -19, 3.4, 2.1, alpha('#ff6f6f', 0.45), { outline: false, light: false, shade: false });
+  }
+  ellipse(ctx, 0, -19.5, 6.2, 4.2, shade(O.wood, -0.12), { light: false, sd: 1.2, lw: 2 });
+  ellipse(ctx, 0, -19.5, 3.4, 1.5, O.mouth, { outline: false, light: false, shade: false });
+  carvedTongue(ctx, 0, -19, 6.6, 8 + more * 0.5);
+  line(ctx, [[-4, -6.5], [0, -5.5], [4, -6.5]], shade(O.wood, -0.35), 1.2, { smooth: true });
+  // Pfffft.
+  for (const side of [-1, 1]) {
+    line(ctx, [[side * 7.5, -14], [side * 11, -11]], OUTLINE, 1.4);
+    line(ctx, [[side * 9, -17], [side * 13.5, -15.5]], OUTLINE, 1.4);
+    if (active) for (const [dx, dy] of [[14, -12], [17.5, -8], [12, -7]]) dot(ctx, side * dx, dy, 1.4, '#bfe6f2');
+  }
+  totemBand(ctx, -41, 50, 11, col);
+
+  // The middle face: an orc, painted all over in the player color, cross-eyed, with the longest
+  // tongue in the valley.
+  rrect(ctx, -18, -85, 36, 33, 8, col.main, { shade: col.dark, light: col.light, sd: 3.5, ld: 1.6 });
+  rrect(ctx, -17.5, -81, 35, 6, 3, col.dark, { light: false, sd: 1.4, lw: 2 });
+  for (const side of [-1, 1]) {
+    circle(ctx, side * 7.5, -70, 4.6, '#fffdf5', { lw: 1.8, light: false, shade: false });
+    dot(ctx, side * 5.5, -69.5, 2.2, OUTLINE);
+  }
+  ellipse(ctx, 0, -63.5, 4.4, 3.5, col.light, { shade: col.main, sd: 1.2, lw: 2 });
+  rrect(ctx, -12, -59.5, 24, 6.5, 3, O.mouth, { light: false, shade: false, lw: 2 });
+  carvedTongue(ctx, 0, -56.5, 8.5, 21 + more);
+  tusk(ctx, -9.5, -53.5, 7.5);
+  tusk(ctx, 9.5, -53.5, 7.5);
+  totemBand(ctx, -85, 42, 9, col);
+
+  // The top face: eyebrows up, eyes on the enemy, tongue out of the corner of the mouth, and a
+  // topknot with a bow on, like the Grunt's. The ears are pegged on in live(), so they wiggle.
+  rrect(ctx, -15, -119, 30, 25, 10, O.wood, { sd: 3, ld: 1.4 });
+  soft(ctx, [[-6, -116], [-5.5, -122.5], [0, -126], [5.5, -122.5], [6, -116]], O.hair, { sd: 1.4, ld: 0.8 });
+  at(ctx, 0, -120, 0, (b) => {
+    rpoly(b, [[0, 0], [-6.5, -3.6], [-6.5, 3.6]], 1.5, col.main, { shade: col.dark, light: col.light, sd: 1.2, lw: 2 });
+    rpoly(b, [[0, 0], [6.5, -3.6], [6.5, 3.6]], 1.5, col.main, { shade: col.dark, light: col.light, sd: 1.2, lw: 2 });
+    circle(b, 0, 0, 2, col.dark, { lw: 1.6, light: false, shade: false });
+  });
+  for (const side of [-1, 1]) {
+    circle(ctx, side * 6, -107.5, 4.2, '#fffdf5', { lw: 1.8, light: false, shade: false });
+    dot(ctx, side * 6 + 1.8, -108, 2, OUTLINE);
+    line(ctx, [[side * 9.5, -114], [side * 6, -115.5], [side * 2.5, -114.5]], OUTLINE, 1.5, { smooth: true });
+  }
+  ellipse(ctx, 1, -100, 4.2, 2.6, O.mouth, { light: false, shade: false, lw: 1.8 });
+  limb(ctx, [[3, -99.5], [8 + more * 0.3, -98], [12 + more * 0.6, -101]], 4.2, TONGUE, { smooth: true, lw: 2 });
+  cracks(ctx, hurt, [[-18, -40, 36, 24], [-15, -82, 30, 22], [-11, -114, 22, 16]], 111);
+}
+
+// The goblin at the foot, tongue out at the totem. He is getting quite good. He is there from the
+// first stake, practising on the scaffold, so he stands outside the part that rises.
+function totemGoblin(ctx, p) {
+  const col = p.color, active = (p.active || 0) > 0.25;
+  at(ctx, -39, 0, 0, (c) => {
+    // Hands clasped, ever so innocent, chin up, tongue out. When the totem goes, he jumps for joy.
+    const pose = { ...idlePose(0), nearHand: [2.5, -1.5], farHand: [0, -1.5], eyes: active ? 'happy' : 'shut', mouth: 'open', brow: active ? -0.6 : 0.8, headTilt: -0.14, bob: active ? -6 : -0.4 };
+    folk(c, goblinLook(col, {
+      hat: (h, H) => { carvedTongue(h, H.r * 0.44, H.r * 0.6, H.r * 0.42, H.r * 0.62, 0, 1.3); beanie(col)(h, H); },
+    }), pose);
+  }, 0.86);
+}
+
+const special2Art = {
+  w: 120, h: 140,
+  draw(ctx, p) {
+    rising(ctx, p, 64, 124, (c) => rudeTotem(c, p), special2Art);
+    totemGoblin(ctx, p);
+  },
+  live(ctx, p) {
+    if ((p.built ?? 1) < 1) return;
+    // Wiggle, wiggle. Both ears flap together, quick, then rest a moment, then go again.
+    const u = loop(p.time, 1.8);
+    const wig = u < 0.6 ? Math.sin(u / 0.6 * TAU * 3) * 0.3 : 0;
+    totemEar(ctx, -1, wig, p.color);
+    totemEar(ctx, 1, wig, p.color);
+    if (p.hurt > 0.4) smoke(ctx, 6, -62, p.time, p.hurt);
+  },
+};
+
 // ---------------------------------------------------------------------------------------------------
 // Money and crest
 // ---------------------------------------------------------------------------------------------------
@@ -1279,10 +1672,13 @@ export function flungGoblin(ctx, color, size = 18, spin = 0) {
 export default {
   faction: 'orcs',
   units: {
-    conscript: grunt, archer: rockLobber, cavalry: hogRider, ram: bigLog, catapult: flinger,
+    conscript: grunt, archer: rockLobber, veteran: bruiser, mage: shaman, cavalry: hogRider, ram: bigLog, catapult: flinger,
     berserker, goblinstack: goblinStack, ogre, goblin,
   },
-  buildings: { keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, special: specialArt },
+  buildings: {
+    keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, special: specialArt, special2: special2Art,
+    wall: wallGate('wood'),
+  },
   currency,
   crest,
 };

@@ -49,6 +49,11 @@ export const REFUSALS = {
   empty: ({ party, partyLabel } = {}) => (party === null || party === undefined ? 'Nobody to send. Recruit somebody first.' : `Party ${partyLabel || partyName(party)} has nobody in it.`),
   cooldown: () => 'Not ready yet.',
   range: () => 'Too far from your stuff to shout.',
+  // Walls: a wall goes around a zone you own, and only one to a zone.
+  zone: () => 'You can only wall a zone you own.',
+  walled: () => 'That zone has a wall already.',
+  // Call to Arms, pointed inside somebody else's wall.
+  wall: () => 'Their wall is in the way. Try outside it.',
   bad: () => 'That did not work.',
 };
 
@@ -89,6 +94,7 @@ export const BARKS = {
   win: ['We get the concert.', 'Front row seats.', 'Play the hit.', 'Hooray, and so on.', 'Encore. Actually, no.'],
   couch: ['Nice couch.', 'We brought our own pillows.', 'Thanks for having us.', 'Where is the remote?'],
   idle: ['Lovely weather.', 'Is it lunch?', 'I spy a cloud.', 'Hum de hum.', 'Anyone got a deck of cards?'],
+  family: ['Everybody out.', 'Grandma first.', 'Mind the gate, Grandma.', 'The whole lot of us.'],
 };
 
 // Lines for one faction, said as well as the ones above. A kind that is missing here falls back to BARKS.
@@ -183,6 +189,11 @@ export const TOASTS = {
   eliminated: () => 'You are out. Everyone went home for a snack.',
   unlocked: ({ name } = {}) => `${name || 'Something new'} is unlocked.`,
   ready: ({ name } = {}) => `${name || 'Your action'} is ready.`,
+  // Walls. One gate down and the whole wall falls over: yours, or somebody else's.
+  wallDown: ({ zone } = {}) => `Your wall around ${zone || 'a zone'} fell over.`,
+  breach: ({ color } = {}) => `You knocked down ${color ? `${color}'s` : 'a'} wall. All of it.`,
+  // Somebody else set off their super. color is who, by their color, and name is the super.
+  super: ({ color, name } = {}) => `${color || 'Somebody'} used ${name || 'their super'}.`,
   welcomeBack: () => 'Welcome back. Your army missed you.',
   // In a fight while the browser still keeps the band quiet (see LOBBY.bandAsleep).
   bandWaiting: () => 'No sound yet. Press a key or click once to let the band in.',
@@ -202,6 +213,10 @@ export const FLOATERS = {
   captured: ['Ours.', 'Mine.'],
   razed: ['Timber.', 'Oops.', 'Crumble.'],
   built: ['Done.', 'Ta-da.'],
+  breach: ['So much for the wall.', 'Who left this open?', 'Wall, gone.'],
+  frog: ['Ribbit.', 'Croak.', 'Oh no. Ribbit.'],
+  gerald: ['Gerald.', 'Hello, Gerald.'],
+  lunch: ['Nom.', 'Crunch.', 'Saved by a sandwich.'],
 };
 
 // One floating word. n is any number from 0 to 1.
@@ -263,6 +278,11 @@ export const TIPS = [
   'The little map is top right. Point at it and press [RT], or click it, to jump there.',
   'Up to four people can play at once. Bring snacks for all of them.',
   'Peeking at someone else\'s window is allowed. Everyone does it.',
+  'A wall goes around a zone you own. Enemies have to knock down a gate to get in, and then the whole wall falls over.',
+  'Arrows and rocks fly over walls. Anyone with a sword has to knock on a gate.',
+  `After round ${RULES.superRound}, everyone gets a super. [Back] or [R] sets it off at the cursor. Then it needs a long rest.`,
+  'Mages throw hexes. Anyone they hit may burn, slow down, hit softer, or turn into a frog.',
+  'A frog cannot walk, fight, or dodge. It gets better soon. It is mostly embarrassed.',
 ];
 
 // A tip for a whole number n. The same n gives the same tip.
@@ -277,12 +297,13 @@ export function tip(n = 0) {
 export const CONTROLS = [
   { id: 'move', buttons: ['move'], pad: 'Left stick', kbm: 'W A S D', does: 'Slide your window around the map.' },
   { id: 'aim', buttons: ['aim'], pad: 'Right stick', kbm: 'Mouse', does: 'Move your cursor.' },
-  { id: 'rt', buttons: ['rt'], pad: 'RT', kbm: 'Click, or Enter', does: 'Pick a card, build on a spot, or send your parties to the cursor.' },
+  { id: 'rt', buttons: ['rt'], pad: 'RT', kbm: 'Click, or Enter', does: 'Pick a card, build on a spot, wall a zone, or send your parties to the cursor.' },
   { id: 'lt', buttons: ['lt'], pad: 'LT', kbm: 'Right click, or Backspace', does: 'Put it back. Never mind.' },
   { id: 'cards', buttons: ['lb', 'rb', 'left', 'right'], pad: 'LB and RB, or D-pad left and right', kbm: 'Q and E, or Left and Right', does: 'Step through your cards.' },
   { id: 'parties', buttons: ['b', 'y', 'x'], pad: 'B, Y, and X', kbm: '1, 2, and 3', does: 'Your three war parties. Press once to pick a road. Press again to march.' },
   { id: 'recruit', buttons: ['b', 'y', 'x'], pad: 'B, Y, or X with a unit card', kbm: '1, 2, or 3 with a unit card', does: 'Add one of that unit to that party.' },
   { id: 'action', buttons: ['a'], pad: 'A', kbm: 'Space', does: 'Your faction\'s big trick, at the cursor.' },
+  { id: 'super', buttons: ['super'], pad: 'Back', kbm: 'R', does: `Your faction's super, at the cursor. Its card comes after round ${RULES.superRound}.` },
   { id: 'zoom', buttons: ['up', 'down'], pad: 'D-pad up and down', kbm: 'Up and Down, or the wheel', does: 'Zoom in and out.' },
   { id: 'home', buttons: ['l3'], pad: 'L3 (press the left stick)', kbm: 'H', does: 'Jump to your keep.' },
   { id: 'trouble', buttons: ['r3'], pad: 'R3 (press the right stick)', kbm: 'G', does: 'Jump to the latest trouble.' },
@@ -322,6 +343,8 @@ export const LOBBY = {
   money: 'Money:',
   always: 'Always:',
   action: 'A button:',
+  // The super comes on a card later in the game, so its line says what it is, not which button.
+  super: 'Super:',
   specials: 'Specials:',
   // Under each seat. When the seats are packed tight (three on a team), one line for everyone
   // seated instead: 'both' when gamepads and the keyboard are sitting down together.
@@ -419,10 +442,13 @@ export const PAUSE = {
   controls: 'Controls',
   settings: 'Settings',
   moveHint: { pad: 'Up and down to move. [A] to press.', kbm: 'Up and down to move. [Space] to press. Or click.' },
-  // Whoever paused: their side, its always-on knack, and its big trick, in case they forgot.
+  // Whoever paused: their side, its always-on knack, its big trick, and its super, in case they
+  // forgot. The super says its button once its card is taken, and when its card comes before that.
   yours: (color, faction) => `${color} plays the ${faction}`,
   always: 'Always:',
   action: { pad: 'A button:', kbm: 'Space:' },
+  super: { pad: 'Back button:', kbm: 'R:' },
+  superLater: `Super, after round ${RULES.superRound}:`,
 };
 
 // ------------------------------------------------------------------------------------------------

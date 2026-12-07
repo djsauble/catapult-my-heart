@@ -7,6 +7,7 @@ import * as W from '../src/words.js';
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
 import { FACTION_ORDER, FACTIONS, RULES, UPGRADES, UPGRADE_ORDER, DIFFICULTY, DIFFICULTY_ORDER, PARTIES } from '../src/sim/config.js';
 import { createGame } from '../src/sim/game.js';
+import { LABELS } from '../src/input.js';
 import { TINY } from './helpers/tinymap.mjs';
 
 const {
@@ -59,7 +60,7 @@ const ALL = [...strings({ LOBBY, PAUSE, ENDINGS, TIPS, CONTROLS, AWARDS, TURNED_
 
 // The buttons a [mark] may name: a gamepad's, then the keyboard's.
 const PAD_MARKS = ['A', 'B', 'X', 'Y', 'RT', 'LT', 'LB', 'RB', 'L3', 'R3', 'Start', 'Back'];
-const KEY_MARKS = ['Space', 'Enter', 'Backspace', 'Esc', 'Tab', 'Q', 'E', 'H', 'G', 'P', 'F', '1', '2', '3'];
+const KEY_MARKS = ['Space', 'Enter', 'Backspace', 'Esc', 'Tab', 'Q', 'E', 'H', 'G', 'P', 'F', 'R', '1', '2', '3'];
 const marks = (s) => [...s.matchAll(/\[([^\]]*)\]/g)].map((m) => m[1]);
 
 test('the four old helpers keep their names and shapes', () => {
@@ -184,6 +185,21 @@ test('the controls table has every row filled, once', () => {
   assert.match(CONTROLS.find((r) => r.id === 'pause').kbm, /\bP\b/);
 });
 
+test('the super has its row, on the buttons src/input.js gives it, and the new refusals have words', () => {
+  const row = CONTROLS.find((r) => r.id === 'super');
+  assert.ok(row, 'a row for the super');
+  assert.deepEqual(row.buttons, ['super']);
+  assert.equal(row.pad, LABELS.pad.super);
+  assert.equal(row.kbm, LABELS.kbm.super);
+  assert.match(row.does, new RegExp(`after round ${RULES.superRound}\\.`), 'it says when its card comes');
+  // Back is the super in a fight, so it does not pause.
+  assert.doesNotMatch(CONTROLS.find((r) => r.id === 'pause').pad, /Back/);
+  for (const k of ['zone', 'walled', 'wall', 'locked', 'cooldown']) assert.notEqual(refusal(k), REFUSALS.bad(), `refusal ${k} has its own words`);
+  assert.match(PAUSE.superLater, new RegExp(`after round ${RULES.superRound}:$`));
+  assert.equal(toast('super', { color: 'Red', name: 'Static Shock' }), 'Red used Static Shock.');
+  assert.equal(toast('wallDown', { zone: 'the Hay Bales' }), 'Your wall around the Hay Bales fell over.');
+});
+
 test('prizes have one name each, and the ending says whose keeps stand', () => {
   const names = new Set();
   for (const a of [...AWARDS, TURNED_UP]) {
@@ -210,6 +226,8 @@ function factionLines(id) {
     const s = f[part];
     out.push([`${f.name} ${s.name} (${part})`, s.desc], [`${f.name} ${s.upgrade.name} (${part} card)`, s.upgrade.desc], [`${f.name} ${s.upgrade.name} (${part} card flavor)`, s.upgrade.flavor]);
   }
+  // The super is its own card: its name, desc, and flavor.
+  out.push([`${f.name} ${f.super.name} (super)`, f.super.desc], [`${f.name} ${f.super.name} (super flavor)`, f.super.flavor]);
   for (const [key, u] of Object.entries(f.units)) {
     out.push([`${f.name} ${u.name} (${key})`, u.desc]);
     if (u.flavor) out.push([`${f.name} ${u.name} (${key} flavor)`, u.flavor]);
@@ -329,6 +347,38 @@ test('every always-on knack and action, and its card, says the numbers the rules
   noProblems(problems);
 });
 
+// What each super says, by id. A new one needs a line here.
+const SUPER_SAYS = {
+  moonrise: () => ({ desc: [] }),
+  gerald: (s, f) => ({
+    desc: [[s.life, 'life']],
+    holds: [[!!f.units[s.unit] && f.units[s.unit].traits.buildingsOnly === true && f.units[s.unit].buyable === false, 'a mole who knocks on buildings, and cannot be bought']],
+  }),
+  lunch: (s) => ({ desc: [[s.duration, 'duration']] }),
+  family: (s, f) => ({
+    desc: [[s.count, 'count']],
+    holds: [[!!f.units[s.unit] && s.desc.includes(f.units[s.unit].name), 'the units it names']],
+  }),
+  overgrowth: (s) => ({ desc: [[s.duration, 'duration'], [s.keepDuration, 'keepDuration']], holds: [[s.radius > 0, 'a circle']] }),
+  shock: (s) => ({ desc: [[s.stun, 'stun']], holds: [[s.dmg > 0 && s.radius === 0, 'a jolt, everywhere on the map']] }),
+};
+
+test('every super has its words, and says the numbers the rules use', () => {
+  const problems = [];
+  const ids = new Set();
+  for (const id of FACTION_ORDER) {
+    const f = FACTIONS[id];
+    const s = f.super;
+    if (ids.has(s.id)) problems.push(`two supers called ${s.id}`);
+    ids.add(s.id);
+    for (const k of ['name', 'desc', 'flavor']) if (typeof s[k] !== 'string' || !s[k]) problems.push(`${f.name} super has no ${k}`);
+    if (!SUPER_SAYS[s.id]) { problems.push(`${f.name} ${s.name} (super ${s.id}) has no line in the test's super table`); continue; }
+    const c = SUPER_SAYS[s.id](s, f);
+    checkClaim(problems, { where: `${f.name} ${s.name} (super)`, line: s.desc, says: c.desc, holds: c.holds });
+  }
+  noProblems(problems);
+});
+
 // What special units say, by key. Any unit not here may say no numbers at all.
 const UNIT_SAYS = {
   bladedancer: (u) => [[u.traits.dodge, 'traits.dodge']],
@@ -344,8 +394,12 @@ const PICTURE = {
   'woodland catapult': ['two'],     // Beaver Flinger: two beavers work it
 };
 
-// Words on a unit that promise something its traits must do.
+// Words on a unit that promise something its traits must do. The check gets the unit and its faction.
 const UNIT_PROMISES = [
+  [/turn into a frog/i, (u) => !!u.traits.hex && u.traits.hex.frogChance > 0 && u.traits.hex.frog > 0, 'a frog now and then'],
+  [/may burn, slow down, hit softer/i, (u) => !!u.traits.hex && ['burn', 'slow', 'weak'].every((k) => u.traits.hex[k] > 0), 'a burn, a slow, or a weak spell'],
+  [/hits hard, and takes a lot of hitting/i, (u, f) => u.hp >= f.units.conscript.hp * 1.5 && u.dmg >= f.units.conscript.dmg * 1.5, 'more health and harm than the first unit'],
+  [/only for a while/i, (u) => u.tags.includes('summon') && u.buyable === false, 'a summoned unit that goes home'],
   [/only (hits|butts|head-butts) buildings/i, (u) => u.traits.buildingsOnly === true, 'it hits only buildings'],
   [/mostly at buildings/i, (u) => u.traits.prefersBuildings === true, 'it picks buildings first'],
   [/hard on archers and siege/i, (u) => u.traits.bonus && u.traits.bonus.archer > 1 && u.traits.bonus.siege > 1, 'extra harm to archers and siege'],
@@ -363,7 +417,7 @@ test('every unit card says the numbers its traits use, and does what its words p
     const f = FACTIONS[id];
     for (const [key, u] of Object.entries(f.units)) {
       const where = `${f.name} ${u.name} (${key})`;
-      const holds = UNIT_PROMISES.filter(([re]) => re.test(u.desc)).map(([, ok, what]) => [ok(u), what]);
+      const holds = UNIT_PROMISES.filter(([re]) => re.test(u.desc)).map(([, ok, what]) => [ok(u, f), what]);
       // A ram that hits only buildings says so, or a child sends it at an army.
       if (u.traits.buildingsOnly) holds.push([/\bonly\b/i.test(u.desc), 'to say it hits only buildings']);
       checkClaim(problems, { where, line: u.desc, says: UNIT_SAYS[key] ? UNIT_SAYS[key](u) : [], picture: PICTURE[`${id} ${key}`], holds });
@@ -385,6 +439,8 @@ test('every building card says the numbers the rules use, from the first second 
     say('mine', [[b.mine.income * mods.mine, 'income, at the faction\'s own digging speed']]);
     say('tower', []);
     say('keep', []);
+    // A wall says what it does, and no numbers: its price and its gates' health change with the rules.
+    say('wall', [], /\bgate/.test(b.wall.desc) ? [[RULES.wall.gateRadius > 0 && b.wall.hp > 0, 'gates to break']] : []);
     const t = b.special.traits, s = b.special.shoots;
     const says = [], holds = [];
     if (t.healAura) says.push([t.healAura.rate, 'healAura.rate']);
@@ -395,6 +451,22 @@ test('every building card says the numbers the rules use, from the first second 
     if (/cannot hit what is close/.test(b.special.desc)) holds.push([s && s.minRange > 0, 'a blind spot up close']);
     if (/wide hits/.test(b.special.desc)) holds.push([s && s.splash > 0, 'a splash']);
     say('special', says, holds);
+    // The second special building. A new trait needs a branch here.
+    const t2 = b.special2.traits, d2 = b.special2.desc;
+    const says2 = [], holds2 = [];
+    if (!['volley', 'repairAura', 'snack', 'scare', 'decoy', 'quicken'].some((k) => t2[k])) problems.push(`${f.name} ${b.special2.name} (special2) has a trait the test's table does not know`);
+    if (t2.volley) says2.push([t2.volley, 'volley']);
+    if (t2.repairAura) {
+      says2.push([t2.repairAura.rate, 'repairAura.rate']);
+      holds2.push([t2.repairAura.range > 0, 'buildings near it']);
+    }
+    if (t2.snack) says2.push([1 / t2.snack, 'one time in (1 / snack)']);
+    if (t2.scare) holds2.push([t2.scare.range > 0 && t2.scare.seconds > 0 && RULES.status.weak < 1, 'enemies near it hit softer']);
+    if (t2.decoy) holds2.push([t2.decoy > 0 && b.special2.hp > b.tower.hp, 'a sturdy thing enemies go for first']);
+    if (t2.quicken) says2.push([t2.quicken, 'quicken']);
+    // These do not stack, and say so.
+    if (/one is plenty/i.test(d2)) holds2.push([!!(t2.volley || t2.quicken), 'one is enough']);
+    say('special2', says2, holds2);
   }
   noProblems(problems);
 });
@@ -456,7 +528,7 @@ test('each bot level says who it is for, and does what its words promise', () =>
 });
 
 test('the tips quote the rules, not numbers typed by hand', () => {
-  const fromRules = new Set([RULES.rounds, RULES.barracks.every, RULES.costStep.barracks, RULES.captureTime]);
+  const fromRules = new Set([RULES.rounds, RULES.barracks.every, RULES.costStep.barracks, RULES.captureTime, RULES.superRound]);
   for (const t of TIPS) {
     for (const m of t.replace(/\[[^\]]*\]/g, '').matchAll(/\d+(?:\.\d+)?/g)) {
       assert.ok(fromRules.has(Number(m[0])), `a tip says ${m[0]}, which is not a number from RULES: ${t}`);
@@ -465,6 +537,11 @@ test('the tips quote the rules, not numbers typed by hand', () => {
   assert.ok(TIPS.some((t) => t.includes(`After ${RULES.rounds} rounds`)), 'a tip says how many rounds there are');
   assert.ok(TIPS.some((t) => t.includes(`every ${RULES.barracks.every} seconds`) && t.includes(`${RULES.costStep.barracks} more than the last`)), 'a tip says what a barracks does, and what the next one costs');
   assert.ok(TIPS.some((t) => t.includes(`for ${RULES.captureTime} seconds`)), 'a tip says how long it takes to take a zone');
+  // The new toys each have a tip: walls, the super (and when its card comes, and its button), mages, and frogs.
+  assert.ok(TIPS.some((t) => /\bwall\b/i.test(t) && /\bgate\b/.test(t)), 'a tip says what a wall does');
+  assert.ok(TIPS.some((t) => t.includes(`After round ${RULES.superRound}`) && /\[Back\]/.test(t) && /\[R\]/.test(t)), 'a tip says when the super comes, and which button sets it off');
+  assert.ok(TIPS.some((t) => /Mages/.test(t) && /frog/.test(t)), 'a tip says what a mage does');
+  assert.ok(TIPS.some((t) => /^A frog cannot/.test(t)), 'a tip says what a frog cannot do');
   // 'Three roads make three headaches': one road for each war party.
   assert.equal(COUNTS.three, PARTIES.length, 'the three-roads tip counts the war parties');
   // A child who builds only towers wins one game in ten against easy. No tip may send them there.
@@ -482,7 +559,7 @@ test('the words say four people at most, as the title page does', () => {
 });
 
 test("a faction's words name only its own units, and the shared cards name nobody's", () => {
-  const all = new Set(['Archer', 'Conscript', 'Cavalry']);   // the common keys, as words
+  const all = new Set(['Archer', 'Conscript', 'Cavalry', 'Mage']);   // the common keys, as words
   for (const id of FACTION_ORDER) for (const u of Object.values(FACTIONS[id].units)) all.add(u.name);
   const names = (line, list) => list.filter((n) => new RegExp(`\\b${n}s?\\b`).test(line));
   const problems = [];

@@ -1,5 +1,6 @@
-// The little map in the corner: the whole map at a glance, with zones tinted by owner, buildings
-// as squares, units as dots, trouble blinking, and a frame for every window looking at it. For
+// The little map in the corner: the whole map at a glance, with zones tinted by owner (a walled zone
+// gets a second ring, where its wall stands), buildings as squares (a wall's gates as small ones),
+// units as dots, trouble blinking, and a frame for every window looking at it. For
 // the view's own player it also shows the road being picked, the roads its parties are marching,
 // and its war parties as bigger dots in the party colors.
 //
@@ -14,7 +15,7 @@
 // when the rect changes size. Nothing here touches the page until draw() is called.
 
 import { drawIcon } from './sprites.js';
-import { PLAYER_COLORS, PARTIES } from '../sim/config.js';
+import { PLAYER_COLORS, PARTIES, RULES } from '../sim/config.js';
 
 const OUTLINE = '#2b2420';
 const OFF_WHITE = '#faf9f6';
@@ -92,6 +93,17 @@ export function createMinimap(terrain) {
         } else {
           ctx.globalAlpha = 0.75; ctx.lineWidth = big ? 2 : 1.5; ctx.strokeStyle = OFF_WHITE; ctx.stroke();
         }
+        // A wall: a second ring outside the first, in the wall owner's color. Faint while it goes up.
+        if (z.wall !== null && z.wall !== undefined) {
+          const w = game.wallById ? game.wallById(z.wall) : null;
+          const wr = Math.max(r + 2.5, (w && finite(w.r) ? w.r : z.r + RULES.wall.pad) * s);
+          const wc = colorAt(colorIndexOf(game, w ? w.owner : z.owner));
+          ctx.globalAlpha = w && w.built < 1 ? 0.5 : 1;
+          ctx.beginPath(); ctx.arc(X(z.x), Y(z.y), wr, 0, TAU);
+          ctx.lineWidth = big ? 5 : 3.4; ctx.strokeStyle = OUTLINE; ctx.stroke();
+          ctx.lineWidth = big ? 3 : 2; ctx.strokeStyle = wc.main; ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
         const cap = z.capture;
         if (cap && cap.by !== null && cap.by !== undefined && cap.progress > 0) {
           ctx.globalAlpha = 1;
@@ -139,7 +151,7 @@ export function createMinimap(terrain) {
           ctx.fillStyle = c.main; ctx.fillRect(bx, by, bw * hpF, 4);
           continue;
         }
-        const sz = keep ? Math.max(7, 150 * s) : Math.max(4, 70 * s);
+        const sz = keep ? Math.max(7, 150 * s) : b.kind === 'wall' ? Math.max(3, 44 * s) : Math.max(4, 70 * s);
         ctx.globalAlpha = b.built < 1 ? 0.6 : 1;
         ctx.fillStyle = OUTLINE;
         ctx.fillRect(X(b.x) - sz / 2 - 1, Y(b.y) - sz / 2 - 1, sz + 2, sz + 2);

@@ -384,7 +384,8 @@ export class GameAudio {
 
   // Plays the sounds for a frame's worth of game events. audible(x, y) says whether a human can
   // see that spot: true, false, or a number from 0 to 1. Pass the game, too, so march horns know
-  // whose faction is marching, and so bots do not set off the alarms meant for people.
+  // whose faction is marching, so bots do not set off the alarms meant for people, and so a hex
+  // that makes a frog can say ribbit.
   // `at` plays them at a set time on the audio clock instead of now (for offline renders).
   // panFor(playerId) gives a pan from -1 to 1 for that person's own news (their alarm, their
   // refusal, their recruit), so on a couch each person hears their trouble on their own side.

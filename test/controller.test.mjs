@@ -11,7 +11,7 @@ import {
   createController, createSpectator, rtMeaning, hintFor, cardList, glyphKind, colorName, partyLabel, barracksRoad, LIFE, ZOOMS, UI_WORDS, HINT_WORDS,
 } from '../src/ui/controller.js';
 import { refusal, toast } from '../src/words.js';
-import { FACTIONS } from '../src/sim/config.js';
+import { FACTIONS, FACTION_ORDER } from '../src/sim/config.js';
 import { padStyle, buttonWord } from '../src/ui/glyphs.js';
 
 const FACTIONS_MEN = FACTIONS.men;
@@ -25,8 +25,9 @@ function press(...names) {
 }
 const idle = () => ({});
 
-// A HUD layout we control: twelve cards along the bottom left, three badges and the action button
-// along the bottom right, a minimap in the top right, and three upgrade cards in the middle.
+// A HUD layout we control: sixteen cards along the bottom left (six buildings over ten units),
+// three badges and the action button along the bottom right, the super's badge over the action
+// once its card is taken, a minimap in the top right, and three upgrade cards in the middle.
 function fakeHud() {
   const cards = [];
   return {
@@ -34,18 +35,22 @@ function fakeHud() {
     layout(view, game) {
       this.calls++;
       cards.length = 0;
-      cardList(game, view.player).forEach((c, i) => {
+      const list = cardList(game, view.player);
+      const buildings = list.filter((c) => c.kind === 'building').length;
+      list.forEach((c, i) => {
         const row = c.kind === 'building' ? 0 : 1;
-        const col = c.kind === 'building' ? i : i - 4;
+        const col = c.kind === 'building' ? i : i - buildings;
         cards.push({ kind: c.kind, key: c.key, locked: c.locked, x: 10 + col * 50, y: 400 + row * 60, w: 46, h: 56 });
       });
+      const p = game.players[view.player];
       return {
         scale: 1,
         cards: [...cards],
         parties: [0, 1, 2].map((party) => ({ party, x: 600 + party * 80, y: 440, w: 74, h: 90 })),
         action: { x: 850, y: 440, w: 100, h: 90 },
+        super: p && p.super && p.super.unlocked ? { x: 850, y: 340, w: 100, h: 90 } : null,
         minimap: { x: 780, y: 10, w: 170, h: 170 },
-        panel: { x: 0, y: 390, w: 420, h: 150 },
+        panel: { x: 0, y: 390, w: 520, h: 150 },
         upgrades: [0, 1, 2].map((index) => ({ index, x: 120 + index * 250, y: 150, w: 220, h: 240 })),
       };
     },
@@ -100,18 +105,19 @@ test('a new controller looks at its own keep, with the cursor in the middle', ()
 test('LB, RB, and the D-pad step through the cards, skip locked ones, and wrap', () => {
   const { c, v, sounds } = setup();
   const seen = [];
-  for (let i = 0; i < 6; i++) { c.update(press('rb'), 1 / 60); seen.push(v.armed.key); }
-  // Men start with barracks, tower, mine, Militia, and Bowman. The Market and the rest are locked.
-  // The first press lands on the first unit, so "RB, then B" buys somebody.
-  assert.deepEqual(seen, ['conscript', 'archer', 'barracks', 'tower', 'mine', 'conscript']);
+  for (let i = 0; i < 7; i++) { c.update(press('rb'), 1 / 60); seen.push(v.armed.key); }
+  // Men start with barracks, tower, mine, the wall, Militia, and Bowman. The Market, the Snack Bar,
+  // the Veteran, the Wizard, and the rest are locked. The first press lands on the first unit, so
+  // "RB, then B" buys somebody.
+  assert.deepEqual(seen, ['conscript', 'archer', 'barracks', 'tower', 'mine', 'wall', 'conscript']);
   c.update(press('lb'), 1 / 60);
-  assert.equal(v.armed.key, 'mine');
+  assert.equal(v.armed.key, 'wall');
   c.update(press('left'), 1 / 60);
-  assert.equal(v.armed.key, 'tower');
-  c.update(press('right'), 1 / 60);
   assert.equal(v.armed.key, 'mine');
+  c.update(press('right'), 1 / 60);
+  assert.equal(v.armed.key, 'wall');
   assert.equal(v.armed.kind, 'building');
-  assert.ok(sounds.filter((s) => s === 'ui_move').length >= 9);
+  assert.ok(sounds.filter((s) => s === 'ui_move').length >= 10);
 });
 
 test('with a card put away, the next step starts from it once somebody is in a party', () => {
@@ -321,7 +327,7 @@ test('RT on a card picks it up, and on a locked card says it is locked', () => {
   cursorAt(c, 10 + 2 * 50 + 10, 410); // mine
   c.update(press('rt'), 1 / 60);
   assert.deepEqual(v.armed, { kind: 'building', key: 'mine' });
-  cursorAt(c, 10 + 6 * 50 + 10, 470); // the seventh unit card: Knight, locked
+  cursorAt(c, 10 + 8 * 50 + 10, 470); // the ninth unit card: Knight, locked
   c.update(press('rt'), 1 / 60);
   assert.deepEqual(v.armed, { kind: 'building', key: 'mine' });
   assert.equal(lastToast(v), refusal('locked', { faction: 'men', key: 'knight' }));
@@ -1214,6 +1220,240 @@ test('a controller with no HUD still plays from the map', () => {
 });
 
 // ------------------------------------------------------------------------------------------------
+// New toys: the Wall card, the super's button, and the news they make
+// ------------------------------------------------------------------------------------------------
+
+test('the Wall card: step to it, point inside a zone we own, and RT walls it', () => {
+  const { c, v, game, p, sounds } = setup();
+  for (let i = 0; i < 6; i++) c.update(press('rb'), 1 / 60);
+  assert.deepEqual(v.armed, { kind: 'building', key: 'wall' });
+  // A spot does not reach for the cursor: the card is for the whole zone.
+  aimAt(c, game.spots[0].x + 55, game.spots[0].y);
+  assert.equal(v.hoverSpot, -1);
+  assert.equal(v.hoverZone, 0);
+  aimAt(c, 700, 1400);
+  assert.equal(v.hoverZone, 0);
+  assert.deepEqual(rtMeaning(v, game), { kind: 'wall', zone: 0 });
+  assert.equal(lineOf(v, game), '[rt] Wall this zone   [lt] Put it away   [lb][rb] Other cards');
+  const gold = p.gold, cost = game.costOf(0, 'wall');
+  game.takeEvents();
+  c.update(press('rt'), 1 / 60);
+  assert.equal(game.walls.length, 1);
+  assert.equal(game.zones[0].wall, game.walls[0].id);
+  assert.equal(p.gold, gold - cost);
+  assert.ok(game.takeEvents().some((e) => e.type === 'build' && e.kind === 'wall' && e.owner === 0), 'the command went out');
+  assert.deepEqual(v.armed, { kind: 'building', key: 'wall' }, 'the card stays in hand');
+  // Again: it has a wall already.
+  assert.deepEqual(rtMeaning(v, game), { kind: 'nozone', zone: 0, why: 'walled' });
+  assert.equal(hintFor(v, game)[0].text, HINT_WORDS.walled);
+  c.update(press('rt'), 1 / 60);
+  assert.equal(lastToast(v), refusal('walled'));
+  assert.equal(game.walls.length, 1);
+  // A zone that is not ours, and no zone at all.
+  aimAt(c, 700, 900);
+  assert.equal(v.hoverZone, 2);
+  assert.deepEqual(rtMeaning(v, game), { kind: 'nozone', zone: 2, why: 'notYours' });
+  assert.equal(hintFor(v, game)[0].text, HINT_WORDS.zoneNotYours);
+  c.update(press('rt'), 1 / 60);
+  assert.equal(lastToast(v), refusal('zone'));
+  aimAt(c, 120, 900);
+  assert.equal(v.hoverZone, null);
+  assert.deepEqual(rtMeaning(v, game), { kind: 'nozone', zone: null, why: 'none' });
+  assert.equal(hintFor(v, game)[0].text, HINT_WORDS.wallPoint);
+  c.update(press('rt'), 1 / 60);
+  assert.equal(lastToast(v), UI_WORDS.noZone);
+  assert.ok(sounds.filter((s) => s === 'denied').length >= 3);
+  assert.ok(p.parties.every((q) => q.order === null), 'and the army stays home');
+  // With the card put away, there is no zone under the cursor.
+  c.update(press('lt'), 1 / 60);
+  aimAt(c, 700, 1400);
+  assert.equal(v.hoverZone, null);
+});
+
+test('the Wall card short of money: RT asks anyway, and the rules say how short', () => {
+  const { c, v, game, p } = setup({ factions: ['elves', 'orcs'] });
+  c.arm('building', 'wall');
+  p.gold = 10;
+  aimAt(c, 700, 1400);
+  assert.deepEqual(rtMeaning(v, game), { kind: 'wall', zone: 0 });
+  c.update(press('rt'), 1 / 60);
+  assert.equal(game.walls.length, 0);
+  assert.equal(lastToast(v), 'Not enough Moonpetals.');
+  // The info box shows its name and its price, in red, and the cursor carries its picture.
+  const hud = createHud();
+  const d = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: 960, h: 540 }, hud, coach: false });
+  d.arm('building', 'wall');
+  d.pointAt(700, 1400);
+  const { ctx, texts } = fakeCtx();
+  hud.draw(ctx, d.view, game, 1, { views: [d.view] });
+  assert.ok(texts.some((t) => t.str === 'Thorn Hedge'), 'its name');
+  assert.ok(texts.some((t) => t.str === String(game.costOf(0, 'wall'))), 'its price');
+});
+
+test('the super\'s button: silent while locked; at the cursor when ready; "not yet" after', () => {
+  const { c, v, game, p, sounds } = setup();
+  aimAt(c, 700, 1100);
+  game.takeEvents();
+  c.update(press('super'), 1 / 60);
+  assert.equal(game.takeEvents().filter((e) => e.type === 'denied' || e.type === 'super').length, 0, 'locked: no command at all');
+  assert.equal(v.toasts.length, 0, 'and not a word');
+  assert.ok(!sounds.includes('denied'));
+  assert.ok(!lineOf(v, game).includes('[super]'));
+  // Its card is taken. When it is ready there is news, with a sound of its own, and the hint line says so.
+  game.unlock(0, 'super');
+  p.super.cooldown = 0.01;
+  c.update(idle(), 1 / 60);
+  p.super.cooldown = 0;
+  c.update(idle(), 1 / 60);
+  assert.equal(lastToast(v), toast('ready', { name: 'Packed Lunch' }));
+  assert.ok(sounds.includes('super_ready'));
+  assert.match(lineOf(v, game), /\[super\] Packed Lunch(   |$)/);
+  c.update(press('super'), 1 / 60);
+  const ev = game.takeEvents().find((e) => e.type === 'super');
+  assert.ok(ev && ev.player === 0 && ev.id === 'lunch', 'the command went out');
+  assert.ok(Math.abs(ev.x - 700) < 1 && Math.abs(ev.y - 1100) < 1, 'at the cursor');
+  assert.equal(p.super.cooldown, p.super.max);
+  assert.ok(!v.toasts.some((t) => t.text === toast('ready', { name: 'Packed Lunch' })), 'the ready news is old news');
+  assert.ok(!lineOf(v, game).includes('[super]'), 'coming back: off the line');
+  c.update(press('super'), 1 / 60);
+  assert.equal(lastToast(v), refusal('cooldown'));
+  assert.equal(v.toasts[v.toasts.length - 1].kind, 'no');
+  // A super that lands at the cursor says "here".
+  for (const [faction, words] of [['dwarves', 'Gerald here'], ['woodland', 'Overgrowth here'], ['elementals', 'Static Shock']]) {
+    const t = setup({ factions: [faction, 'men'] });
+    t.game.unlock(0, 'super');
+    assert.ok(hintFor(t.v, t.game).some((h) => h.buttons[0] === 'super' && h.text === words), `${faction}: ${lineOf(t.v, t.game)}`);
+  }
+});
+
+test('RT on the super\'s badge picks it up; RT on the map sets it off; LT puts it down', () => {
+  const { c, v, game, p } = setup({ factions: ['woodland', 'orcs'] });
+  cursorAt(c, 900, 380);
+  assert.equal(v.hoverHud, null, 'no badge before its card');
+  game.unlock(0, 'super');
+  cursorAt(c, 900, 380);
+  assert.deepEqual(v.hoverHud, { type: 'super' });
+  assert.equal(rtMeaning(v, game).kind, 'aimSuper');
+  assert.match(lineOf(v, game), /\[rt\] Aim Overgrowth/);
+  c.update(press('rt'), 1 / 60);
+  assert.equal(v.aiming, true);
+  assert.equal(v.aimingSuper, true);
+  c.update(press('lt'), 1 / 60);
+  assert.equal(v.aiming, false);
+  assert.equal(v.aimingSuper, false);
+  c.update(press('rt'), 1 / 60);
+  // A in the meantime uses the action, and the super stays in hand.
+  p.action.cooldown = 0;
+  aimAt(c, 700, 1200);
+  c.update(press('a'), 1 / 60);
+  assert.ok(p.action.cooldown > 0);
+  assert.equal(v.aimingSuper, true);
+  aimAt(c, 700, 300);
+  assert.equal(rtMeaning(v, game).kind, 'super');
+  assert.match(lineOf(v, game), /^\[rt\] Overgrowth here/);
+  c.update(press('rt'), 1 / 60);
+  assert.equal(v.aiming, false);
+  assert.equal(v.aimingSuper, false);
+  assert.ok(game.areas.some((a) => a.kind === 'overgrowth'));
+  cursorAt(c, 900, 380);
+  c.update(press('rt'), 1 / 60);
+  assert.equal(v.aiming, false, 'coming back: it stays put');
+  assert.equal(lastToast(v), refusal('cooldown'));
+});
+
+test('the HUD draws the super\'s badge and its words, at every size, in big enough letters', () => {
+  const game = volcano4();
+  const hud = createHud();
+  for (const [W, H] of EVERY_SIZE) {
+    for (const device of ['pad0', 'kbm']) {
+      for (const cd of [0, 40]) {
+        game.unlock(0, 'super');
+        game.players[0].super.cooldown = cd;
+        const c = createController(game, { player: 0, device, rect: { x: 0, y: 0, w: W, h: H }, hud, coach: false });
+        const L = hud.layout(c.view, game);
+        c.update({ pointer: { x: L.super.x + 5, y: L.super.y + 5, moved: true } }, 1 / 60);
+        const { ctx, fonts, texts } = fakeCtx();
+        hud.draw(ctx, c.view, game, 1, { views: [c.view], deviceKind: c.view.deviceKind });
+        const small = Math.min(...fonts.map(pxOf));
+        assert.ok(small >= (W >= 958 && H >= 538 ? 13 : 10), `${W}x${H} ${device}: smallest text is ${small} px`);
+        // Its info box: the name, what it does, and how long it takes to come back.
+        assert.ok(texts.some((t) => t.str === 'The Whole Family'), `${W}x${H}: its name`);
+        assert.ok(texts.some((t) => /^Comes back \d+ seconds/.test(t.str)), `${W}x${H}: when it comes back`);
+        if (cd) assert.ok(texts.some((t) => t.str === String(cd)), `${W}x${H}: the seconds to wait`);
+      }
+    }
+  }
+});
+
+test('a wall that falls, a wall we knock down, and a super somebody else sets off are news', () => {
+  const { c, v, game } = setup();
+  const zone = game.zones[0];
+  // Our wall: one line for it, not one for each gate, and trouble R3 goes to.
+  assert.ok(game.command(0, { type: 'wall', zone: 0 }).ok);
+  game.step(5);
+  game.takeEvents();
+  raze(game, game.buildingById(game.walls[0].gates[0]), 1);
+  c.onEvents(game.takeEvents());
+  assert.deepEqual(v.toasts.map((t) => t.text), [toast('wallDown', { zone: zone.name })]);
+  assert.equal(v.toasts[0].text, 'Your wall around South Yard fell over.');
+  assert.equal(v.alerts.length, 1);
+  assert.match(lineOf(v, game), /\[r3\] Go see/);
+  c.jumpTo(700, 300);
+  c.update(press('r3'), 1 / 60);
+  assert.ok(Math.hypot(v.cam.x - zone.x, v.cam.y - zone.y) < 200, `R3 went to the wall: ${v.cam.x}, ${v.cam.y}`);
+  // Theirs, and we did it: happier news, and no trouble.
+  assert.ok(game.command(1, { type: 'wall', zone: 1 }).ok);
+  game.takeEvents();
+  raze(game, game.buildingById(game.walls[0].gates[0]), 0);
+  c.onEvents(game.takeEvents());
+  assert.equal(lastToast(v), toast('breach', { color: colorName(game, 1) }));
+  assert.equal(lastToast(v), 'You knocked down Red\'s wall. All of it.');
+  assert.equal(v.alerts.length, 1);
+  // Somebody else sets off their super: everyone hears who, and what. Our own needs no news.
+  c.onEvents([{ type: 'super', player: 1, id: 'family', x: 1, y: 2 }]);
+  assert.equal(lastToast(v), 'Red used The Whole Family.');
+  const n = v.toasts.length;
+  c.onEvents([{ type: 'super', player: 0, id: 'lunch', x: 1, y: 2 }, { type: 'breach', zone: 2, owner: 1, by: 1, x: 0, y: 0, r: 1 }]);
+  assert.equal(v.toasts.length, n);
+});
+
+test('the cards between rounds: a new unit or building is tagged New, and the super is not a card', () => {
+  for (const [id, fresh] of [['u_veteran', { kind: 'unit', key: 'veteran' }], ['u_mage', { kind: 'unit', key: 'mage' }], ['u_building2', { kind: 'building', key: 'special2' }]]) {
+    const { c, v, game } = setup();
+    game.applyUpgrade(0, id);
+    c.onEvents([{ type: 'pick', player: 0, upgrade: id }]);
+    assert.deepEqual(v.fresh, fresh, id);
+    c.onEvents([{ type: 'round_start', round: 2 }]);
+    assert.equal(v.lastCard, cardList(game, 0).findIndex((k) => k.key === fresh.key), `${id}: first in line`);
+  }
+  // The super's card: crest and star, no price, no level. Taken, it is no card in the panel, and
+  // the round starts with its news.
+  const { c, v, game, p } = setup();
+  game.skipTo(4);
+  c.update(idle(), 1 / 60);
+  assert.equal(p.offers[0], 'u_super');
+  const hud = createHud();
+  const d = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: 960, h: 540 }, hud, coach: false });
+  let f = fakeCtx();
+  hud.draw(f.ctx, d.view, game, 0);
+  assert.ok(f.texts.some((t) => t.str === 'Super'), 'its label');
+  assert.ok(f.texts.some((t) => t.str === 'Packed Lunch'), 'its name');
+  const info = game.upgradeInfo(0, 'u_super');
+  assert.equal(info.key, null);
+  assert.ok(!f.texts.some((t) => /^1 of 1$/.test(t.str)), 'no level');
+  c.update(press('a'), 1 / 60);
+  c.onEvents(game.takeEvents());
+  assert.equal(p.super.unlocked, true);
+  assert.equal(v.fresh, null, 'no New tag on any card');
+  game.skipTo('fight');
+  c.onEvents(game.takeEvents());
+  assert.ok(v.toasts.some((t) => t.text === UI_WORDS.superUnlocked('Packed Lunch', 'Back')), v.toasts.map((t) => t.text).join(' | '));
+  f = fakeCtx();
+  hud.draw(f.ctx, d.view, game, 0);
+  assert.ok(hud.layout(d.view, game).super, 'its badge is in the dock');
+});
+
+// ------------------------------------------------------------------------------------------------
 // The spectator
 // ------------------------------------------------------------------------------------------------
 
@@ -1297,31 +1537,83 @@ const pxOf = (f) => parseFloat(f.match(/(\d+(\.\d+)?)px/)[1]);
 const overlap = (a, b) => a && b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 const inside = (r, W, H) => r.x >= -0.01 && r.y >= -0.01 && r.x + r.w <= W + 0.01 && r.y + r.h <= H + 0.01;
 const SIZES = [[640, 360], [800, 900], [960, 540], [1280, 720], [1920, 1080]];
+// Every window the game makes: one player on a 720p, 768p, 900p, or 1080p screen; two side by side
+// (638 x 718, 958 x 1078, and 800 x 900 for a tall pair); and a quarter each for three or four.
+const EVERY_SIZE = [[640, 360], [638, 358], [958, 538], [960, 540], [638, 718], [800, 900], [958, 1078], [1280, 720], [1366, 768], [1600, 900], [1920, 1080]];
+const holds = (outer, r) => r.x >= outer.x - 0.01 && r.y >= outer.y - 0.01 && r.x + r.w <= outer.x + outer.w + 0.01 && r.y + r.h <= outer.y + outer.h + 0.01;
 
 test('the HUD layout fits every window size, with nothing on top of anything else', () => {
-  for (const mapId of ['meadow', 'volcano', 'desert']) {
+  // Two, three, four, and six keeps on the top bar; one to four people at the screen; and every
+  // card and the super's badge, or none of them yet.
+  for (const mapId of ['desert', 'snow', 'meadow', 'volcano']) {
     const map = MAPS[mapId];
-    const game = createGame({ map, seed: 1, players: map.slots.map((s, i) => ({ slot: i, faction: 'dwarves', kind: i === 0 ? 'human' : 'bot' })) });
-    const hud = createHud();
-    for (const [W, H] of SIZES) {
-      const c = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: W, h: H }, hud });
-      const L = hud.layout(c.view, game);
-      assert.equal(L.scale, hudScale({ w: W, h: H }));
-      const named = { panel: L.panel, dock: L.dock, top: L.top, money: L.money, minimap: L.minimap, hint: L.hint };
-      for (const [k, r] of Object.entries(named)) assert.ok(inside(r, W, H), `${mapId} ${W}x${H}: ${k} is inside`);
-      const keys = Object.keys(named);
-      for (let i = 0; i < keys.length; i++) {
-        for (let j = i + 1; j < keys.length; j++) assert.ok(!overlap(named[keys[i]], named[keys[j]]), `${mapId} ${W}x${H}: ${keys[i]} and ${keys[j]} overlap`);
-      }
-      assert.equal(L.cards.length, 12);
-      for (const card of L.cards) assert.ok(card.x >= L.panel.x && card.x + card.w <= L.panel.x + L.panel.w + 0.01, 'cards sit in the panel');
-      assert.deepEqual(L.parties.map((p) => p.party), [0, 1, 2]);
-      for (const r of [...L.parties, L.action]) assert.ok(inside(r, W, H) && r.x >= L.dock.x - 0.01, 'badges sit in the dock');
-      for (const u of L.upgrades) {
-        assert.ok(inside(u, W, H), `${W}x${H}: upgrade card inside`);
-        assert.ok(!overlap(u, L.top) && !overlap(u, L.hint), `${W}x${H}: upgrade cards clear of the top bar and the hint`);
+    const people = Math.min(4, map.slots.length);
+    for (const all of [false, true]) {
+      const game = createGame({ map, seed: 1, players: map.slots.map((s, i) => ({ slot: i, faction: FACTION_ORDER[i % FACTION_ORDER.length], kind: i < people ? 'human' : 'bot' })) });
+      if (all) for (let i = 0; i < people; i++) game.unlock(i, 'all');
+      const hud = createHud();
+      for (const [W, H] of EVERY_SIZE) {
+        for (let pl = 0; pl < people; pl++) {
+          const at = `${mapId} p${pl} ${all ? 'all' : 'first'} ${W}x${H}`;
+          const c = createController(game, { player: pl, device: 'pad0', rect: { x: 0, y: 0, w: W, h: H }, hud, coach: false });
+          const L = hud.layout(c.view, game);
+          const s = L.scale;
+          assert.equal(s, hudScale({ w: W, h: H }));
+          const named = { panel: L.panel, dock: L.dock, top: L.top, money: L.money, minimap: L.minimap, hint: L.hint };
+          for (const [k, r] of Object.entries(named)) assert.ok(inside(r, W, H), `${at}: ${k} is inside`);
+          const keys = Object.keys(named);
+          for (let i = 0; i < keys.length; i++) {
+            for (let j = i + 1; j < keys.length; j++) assert.ok(!overlap(named[keys[i]], named[keys[j]]), `${at}: ${keys[i]} and ${keys[j]} overlap`);
+          }
+          // Sixteen cards, every one whole, in the panel, on nothing else, and never smaller than a compact card.
+          assert.equal(L.cards.length, 16);
+          const others = { dock: L.dock, action: L.action, super: L.super, info: L.info, hint: L.hint, minimap: L.minimap, top: L.top, money: L.money, ...Object.fromEntries(L.parties.map((p) => [`badge ${p.party}`, p])) };
+          L.cards.forEach((card, i) => {
+            assert.ok(inside(card, W, H) && holds(L.panel, card), `${at}: ${card.key} sits in the panel, in the window`);
+            assert.ok(card.w >= 42 * s - 1e-9 && card.h >= 56 * s - 1e-9, `${at}: ${card.key} is ${card.w.toFixed(0)} x ${card.h.toFixed(0)}`);
+            for (const [k, r] of Object.entries(others)) assert.ok(!overlap(card, r), `${at}: ${card.key} is on the ${k}`);
+            for (let j = i + 1; j < L.cards.length; j++) assert.ok(!overlap(card, L.cards[j]), `${at}: ${card.key} and ${L.cards[j].key}`);
+          });
+          // The buildings come first, and never share a row with the units.
+          const rowOf = (k) => L.cards.filter((x) => x.kind === k).map((x) => x.y);
+          if (new Set(L.cards.map((x) => x.y)).size > 1) assert.ok(Math.max(...rowOf('building')) < Math.min(...rowOf('unit')), `${at}: buildings over units`);
+          assert.deepEqual(L.parties.map((p) => p.party), [0, 1, 2]);
+          for (const r of [...L.parties, L.action]) assert.ok(inside(r, W, H) && holds(L.dock, r), `${at}: badges sit in the dock`);
+          // The super's badge, beside the action, once its card is taken.
+          if (all) {
+            assert.ok(L.super && holds(L.dock, L.super) && !overlap(L.super, L.action) && L.parties.every((b) => !overlap(L.super, b)), `${at}: the super's badge`);
+            assert.ok(Math.abs(L.super.y - L.action.y) < 0.01 && L.super.x > L.action.x, `${at}: beside the action`);
+          } else assert.equal(L.super, null, `${at}: no super's badge before its card`);
+          assert.ok(L.clear.y + L.clear.h <= Math.min(L.panel.y, L.dock.y) + 0.01, `${at}: the clear band ends over the bottom block`);
+          assert.ok(!overlap(L.info, L.dock), `${at}: the info box is clear of the dock`);
+          for (const u of L.upgrades) {
+            assert.ok(inside(u, W, H), `${at}: upgrade card inside`);
+            assert.ok(!overlap(u, L.top) && !overlap(u, L.hint), `${at}: upgrade cards clear of the top bar and the hint`);
+          }
+        }
       }
     }
+  }
+});
+
+test('the cards stay put when the super comes, and the mouse lands on the card it is over', () => {
+  const map = MAPS.meadow;
+  for (const [W, H] of EVERY_SIZE) {
+    const game = createGame({ map, seed: 1, players: map.slots.map((s, i) => ({ slot: i, faction: 'woodland', kind: i === 0 ? 'human' : 'bot' })) });
+    const hud = createHud();
+    const c = createController(game, { player: 0, device: 'kbm', rect: { x: 0, y: 0, w: W, h: H }, hud, coach: false });
+    const before = hud.layout(c.view, game).cards.map(({ x, y, w, h }) => ({ x, y, w, h }));
+    game.unlock(0, 'all');
+    const L = hud.layout(c.view, game);
+    assert.deepEqual(L.cards.map(({ x, y, w, h }) => ({ x, y, w, h })), before, `${W}x${H}: the cards did not move`);
+    assert.ok(L.super, `${W}x${H}: the badge came`);
+    // The controller hit-tests the same rects: the middle of each card is that card.
+    for (const card of L.cards) {
+      c.update({ pointer: { x: card.x + card.w / 2, y: card.y + card.h / 2, moved: true } }, 1 / 60);
+      assert.deepEqual(c.view.hoverHud, { type: 'card', kind: card.kind, key: card.key, locked: false }, `${W}x${H}: ${card.key}`);
+    }
+    c.update({ pointer: { x: L.super.x + L.super.w / 2, y: L.super.y + L.super.h / 2, moved: true } }, 1 / 60);
+    assert.deepEqual(c.view.hoverHud, { type: 'super' });
   }
 });
 
@@ -1429,17 +1721,21 @@ test('short windows get the compact HUD; two players at 1080p and big single win
   for (const [w, h] of [[638, 358], [681, 382], [718, 448], [958, 538], [1280, 720], [1366, 768], [1440, 900]]) assert.ok(isCompact({ w, h }) && !isNarrow({ w, h }), `${w}x${h}`);
   for (const [w, h] of [[958, 1078], [1920, 1080], [800, 900], [798, 898]]) assert.ok(!isCompact({ w, h }) && !isNarrow({ w, h }), `${w}x${h}`);
   const game = volcano4();
+  game.unlock(0, 'all');
   const hud = createHud();
-  for (const [W, H] of [[638, 358], [958, 538], [1280, 720]]) {
+  // Sixteen cards and the dock fit one strip only on a big screen. Elsewhere the buildings go on a
+  // row of their own over the units: the bands take a bit over a third of the window then.
+  for (const [W, H, rows] of [[638, 358, 2], [958, 538, 2], [1280, 720, 2], [1366, 768, 2], [1600, 900, 1]]) {
     const c = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: W, h: H }, hud, coach: false });
     const L = hud.layout(c.view, game);
     assert.equal(L.compact, true);
-    // The bands take about a third of the window, not the 40 to 55% they took before.
-    assert.ok(L.clear.h / H > 0.65, `${W}x${H}: clear band ${L.clear.h.toFixed(0)} of ${H}`);
+    assert.ok(L.clear.h / H > (rows === 1 ? 0.7 : 0.55), `${W}x${H}: clear band ${L.clear.h.toFixed(0)} of ${H}`);
     assert.ok(L.top.h < 45 * L.scale && L.money.h < 45 * L.scale);
     assert.ok(L.panel.y >= L.clear.y + L.clear.h && L.dock.y >= L.clear.y + L.clear.h);
-    assert.equal(new Set(L.cards.map((k) => k.y)).size, 1, 'one row of cards');
+    assert.equal(new Set(L.cards.map((k) => k.y)).size, rows, `${W}x${H}: ${rows} rows of cards`);
+    if (rows === 2) assert.deepEqual(L.cards.filter((k) => k.y === L.cards[0].y).map((k) => k.kind), Array(6).fill('building'), 'the buildings on top');
     assert.ok(L.panel.x + L.panel.w < L.dock.x, 'the cards and the dock share the strip');
+    assert.ok(Math.abs(L.dock.y + L.dock.h - (L.panel.y + L.panel.h)) < 0.01, 'the dock sits on the bottom row');
     c.update(idle(), 1 / 60);
     assert.deepEqual(c.view.clear, L.clear, 'the view tells the renderer what the HUD leaves clear');
   }
@@ -1468,7 +1764,8 @@ test('two players side by side on a 720p screen get the compact HUD, its badges 
         for (let j = i + 1; j < keys.length; j++) assert.ok(!overlap(named[keys[i]], named[keys[j]]), `${mapId} ${faction}: ${keys[i]} and ${keys[j]} overlap`);
       }
       assert.ok(L.dock.y + L.dock.h <= L.panel.y, 'the badges sit on a row over the cards');
-      assert.equal(new Set(L.cards.map((k) => k.y)).size, 1, 'one row of cards');
+      assert.equal(new Set(L.cards.map((k) => k.y)).size, 2, 'two rows of cards: the buildings over the units');
+      assert.ok(L.super && holds(L.dock, L.super), 'the super\'s badge fits on the badges\' row');
       for (const card of L.cards) assert.ok(card.x + card.w <= L.panel.x + L.panel.w + 0.01 && card.x + card.w <= W);
       assert.ok(L.clear.y + L.clear.h <= L.dock.y && L.clear.h / H > 0.6, `the world keeps ${(L.clear.h / H * 100).toFixed(0)}% of the window`);
       for (const u of L.upgrades) assert.ok(inside(u, W, H) && !overlap(u, L.top) && !overlap(u, L.hint));
@@ -1496,7 +1793,7 @@ test('a new controller in a small window frames its keep and every home spot in 
       const c = createController(game, { player: pl, device: 'pad0', rect: { x: 0, y: 0, w: W, h: H }, hud, coach: false });
       const v = c.view, L = hud.layout(v, game);
       assert.equal(v.zoomStep, step, `${W}x${H} p${pl}: zoom step`);
-      if (L.compact) assert.ok(Math.abs(v.cam.zoom - ZOOMS[step] * Math.min(1, Math.max(0.7, L.clear.h / 350))) < 1e-9);
+      if (L.compact) assert.ok(Math.abs(v.cam.zoom - ZOOMS[step] * Math.min(1, Math.max(0.6, L.clear.h / 350))) < 1e-9);
       const keep = game.buildingById(game.players[pl].keep);
       const zone = game.zones.find((z) => z.home === pl);
       for (const t of [keep, ...zone.spots.map((i) => game.spots[i])]) {

@@ -36,7 +36,11 @@
 //   ?t=0.4           freezes the clock at 0.4 s, for screenshots. Without it, things move.
 //   ?bg=grass|sand|snow|rock   the ground color.   ?box=1   draws each thing's box and ground line.
 //   ?color=2         the first player color for ?faction=all (0 blue, 1 red, 2 gold, ...)
-//   ?only=archer     just that unit or building.   ?scale=6   the size of the big unit rows (3 by default)
+//   ?only=archer     just that unit or building, or a few: ?only=veteran,mage,wall,special2.
+//   ?scale=6         the size of the big unit rows (3 by default)
+//   ?faction=kit     the shared kit (src/gfx/art/shared.js): every wall material's gate and pieces,
+//                    rings of pieces round a zone, each faction's wall as the game draws it, and the
+//                    frog. ?only=hedge shows one material. ?gates=0 leaves the gates out of the rings.
 //   ?check=1         the box check: every cached picture of ?faction (or all six with ?faction=all),
 //                    drawn with room to spare, and a list of any ink that pokes out of its box.
 //                    Spills are printed with console.error, so tools/shot.mjs exits 1 when there are any.
@@ -49,10 +53,11 @@ function trouble(text) {
 
 // The art is loaded with a dynamic import, so a broken faction file says what is wrong here
 // instead of leaving a blank page.
-let S = null, D = null;
+let S = null, D = null, K = null;
 try {
   S = await import('../src/gfx/sprites.js');
   D = await import('../src/gfx/draw.js');
+  K = await import('../src/gfx/art/shared.js');
 } catch (err) {
   const text = `The art did not load: ${err && err.message ? err.message : err}. To find the file, run node --test test/art.test.mjs.`;
   console.error('[art]', text);
@@ -60,13 +65,15 @@ try {
 }
 
 const q = new URLSearchParams(location.search);
-const FACTIONS = ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals'];
+const FACTIONS = ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals', 'nutria', 'werewolves', 'mythical'];
 const faction = q.get('faction') || 'men';
 const frozen = q.has('t') ? Number(q.get('t')) || 0 : null;
 const showBox = q.get('box') === '1';
 const checking = q.get('check') === '1';
 const firstColor = Number(q.get('color') || 0);
 const only = q.get('only');
+const onlyList = only ? only.split(',') : [];
+const picked = (key) => !only || onlyList.includes(key);
 const bigScale = Number(q.get('scale')) || 3;
 const GROUNDS = { grass: '#87b55a', sand: '#e5cf98', snow: '#eef2f5', rock: '#4f4846' };
 const bg = GROUNDS[q.get('bg')] ? q.get('bg') : 'grass';
@@ -84,13 +91,13 @@ const NAMES = {
   elementals: { conscript: 'Pebble', archer: 'Ember', ram: 'Boulder', catapult: 'Lava Lobber', cavalry: 'Gale', frostling: 'Frostling', magmabrute: 'Magma Brute', stormcaller: 'Stormcaller', keep: 'the Standing Stones', barracks: 'Summoning Ring', tower: 'Flame Pillar', mine: 'Spark Well', special: 'Storm Spire' },
 };
 const nameOf = (f, k) => (NAMES[f] && NAMES[f][k]) || k;
-const COMMON = ['conscript', 'archer', 'cavalry', 'ram', 'catapult'];
+const COMMON = ['conscript', 'archer', 'veteran', 'mage', 'cavalry', 'ram', 'catapult'];
 // Units in panel order: the five common ones, then the specials, then anything extra (goblins).
 function unitKeys(f) {
   const keys = Object.keys((S && S.FACTION_ART[f] && S.FACTION_ART[f].units) || {});
   return [...COMMON.filter((k) => keys.includes(k)), ...keys.filter((k) => !COMMON.includes(k))];
 }
-const BUILDINGS = ['keep', 'barracks', 'tower', 'mine', 'special'];
+const BUILDINGS = ['keep', 'barracks', 'tower', 'mine', 'wall', 'special', 'special2'];
 // Room over the box for live() parts, which are not cut to the box: steam and sparks on units,
 // and flags and chimney smoke on buildings. The box check (?check=1) says how far they reach.
 const HEADROOM = 16;
@@ -103,7 +110,7 @@ const ROOF_ROOM = 36;
 const top = document.getElementById('top');
 const link = (params, text, on) => `<a class="${on ? 'on' : ''}" href="?${new URLSearchParams({ ...Object.fromEntries(q), ...params })}">${text}</a>`;
 top.innerHTML = `<strong>Gallery</strong>
-  <span>${[...FACTIONS, 'all'].map((f) => link({ faction: f }, f, f === faction)).join(' ')}</span>
+  <span>${[...FACTIONS, 'all', 'kit'].map((f) => link({ faction: f }, f, f === faction)).join(' ')}</span>
   <span>ground: ${Object.keys(GROUNDS).map((g) => link({ bg: g }, g, g === bg)).join(' ')}</span>
   <span>${link({ box: showBox ? '0' : '1' }, showBox ? 'hide boxes' : 'show boxes', false)}</span>
   <span>${link({ check: checking ? '0' : '1' }, checking ? 'back to the pictures' : 'box check', checking)}</span>
@@ -188,7 +195,7 @@ const clock = (now, period) => ((now / period) % 1 + 1) % 1;
 
 function onePage(f) {
   const { drawUnit, drawBuilding, drawIcon, drawCurrency, drawCrest, unitBox, buildingBox } = S;
-  const units = unitKeys(f).filter((k) => !only || k === only);
+  const units = unitKeys(f).filter(picked);
   const S1 = bigScale;
   if (units.length) heading(`${f}: units at ${S1}x. Top row blue, facing right. Bottom row red, facing left.`);
   const samples = [
@@ -221,7 +228,7 @@ function onePage(f) {
     });
   }
 
-  if (only && !units.length && !BUILDINGS.includes(only)) heading(`Nothing called ${only} here.`);
+  if (only && !units.length && !BUILDINGS.some(picked)) heading(`Nothing called ${only} here.`);
   if (units.length) heading('True size (1x): idle in blue, walking in red, fighting in gold, purple, teal, and pink. This is how big they are in the game.');
   const row = units.reduce((sum, k) => sum + Math.max(44, unitBox(f, k).w * 0.8), 0) + 40;
   const tallest = Math.max(0, ...units.map((k) => unitBox(f, k).h - 12)) + HEADROOM;
@@ -242,8 +249,8 @@ function onePage(f) {
     });
   });
 
-  if (!only || BUILDINGS.includes(only)) heading('Buildings at 1.5x: built 0.35, built 0.7, finished, finished and hurt (0.7), and just fired (active 1).');
-  for (const kind of BUILDINGS.filter((k) => !only || k === only)) {
+  if (BUILDINGS.some(picked)) heading('Buildings at 1.5x: built 0.35, built 0.7, finished, finished and hurt (0.7), and just fired (active 1).');
+  for (const kind of BUILDINGS.filter(picked)) {
     const box = buildingBox(f, kind);
     const S2 = only ? bigScale / 2 : 1.5;
     heading(`${nameOf(f, kind)} (${kind}), box ${box.w} x ${box.h}`, 3);
@@ -329,6 +336,150 @@ function allPage() {
       }
     });
   }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// ?faction=kit: the shared kit in src/gfx/art/shared.js
+// ---------------------------------------------------------------------------------------------------
+
+const kitTold = new Set();
+// Draws an art entry as the cache would, cut to its box, then its live part on top, uncut.
+function boxed(ctx, entry, x, y, s, p) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(s, s);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(-entry.w / 2, -entry.h + 12, entry.w, entry.h);
+  ctx.clip();
+  D.artFrame(ctx);
+  try { entry.draw(ctx, p); if (entry.live) entry.live(ctx, p); } catch (err) {
+    const text = `kit: ${err && err.message ? err.message : err}`;
+    if (!kitTold.has(text)) { kitTold.add(text); console.error('[art]', text); trouble(text); }
+  }
+  ctx.restore();
+  ctx.restore();
+}
+
+// Where the pieces and gates of a ring of radius r stand. Gates at the given angles (radians:
+// 0 is east, PI / 2 is south, toward the viewer). Between two gates the arc is filled with pieces
+// at most step apart, the first and last `gap` from the gates, so their ends tuck behind the
+// gate's towers. Sorted by y, as the renderer sorts them. With no gates, an even ring.
+function ringLayout(r, step, gateAngles, gap = 50) {
+  const out = [];
+  const TAU = Math.PI * 2;
+  const gates = [...gateAngles].sort((a, b) => a - b);
+  if (!gates.length) {
+    const n = Math.max(3, Math.round((TAU * r) / step));
+    for (let i = 0; i < n; i++) out.push({ kind: 'piece', a: (i / n) * TAU, v: i });
+  } else {
+    gates.forEach((g, i) => {
+      out.push({ kind: 'gate', a: g });
+      const next = i + 1 < gates.length ? gates[i + 1] : gates[0] + TAU;
+      const a0 = g + gap / r, a1 = next - gap / r;
+      if (a1 <= a0) return;
+      const n = Math.ceil(((a1 - a0) * r) / step);
+      for (let k = 0; k <= n; k++) out.push({ kind: 'piece', a: a0 + ((a1 - a0) * k) / n, v: i * 7 + k });
+    });
+  }
+  for (const o of out) { o.x = Math.cos(o.a) * r; o.y = Math.sin(o.a) * r; }
+  return out.sort((a, b) => a.y - b.y);
+}
+
+function kitPage() {
+  const { WALL_MATERIALS, wallGate, frogArt } = K;
+  const { drawBuilding, drawWallPiece, drawFrog, drawUnit, wallPieceBox } = S;
+  const frogOnly = only === 'frog';
+  const mats = frogOnly ? [] : WALL_MATERIALS.filter((m) => !only || m === only);
+  const S2 = only ? bigScale / 2 : 1.5;
+  const R = (30 * 40) / (2 * Math.PI);    // 30 pieces, 40 apart, make a ring this big
+  const withGates = q.get('gates') !== '0';
+
+  if (mats.length) heading(`The kit: walls in ${mats.length === 1 ? mats[0] : 'every material'}, drawn straight from shared.js and cut to their boxes. Gates at ${S2}x: built 0.5, finished, hurt 0.7. Then six pieces in an arc, and six in a row: built 0.25, 0.5, 0.75, then hurt 1/3, 2/3, 1.`);
+  for (const m of mats) {
+    const gate = wallGate(m), piece = gate.piece;
+    heading(`${m}: gate box ${gate.w} x ${gate.h}, piece box ${piece.w} x ${piece.h}, ${piece.step} apart`, 3);
+    const gw = gate.w * S2 + 14;
+    const arcW = 230 * S2, rowW = (piece.step * 5 + piece.w) * S2 + 20;
+    const H = (gate.h + 24) * S2 + 20;
+    sheet(Math.min(maxWidth(), gw * 3 + arcW + rowW + 40), H, (ctx, now) => {
+      const ground = (gate.h - 12 + 20) * S2;
+      [{ built: 0.5 }, {}, { hurt: 0.7 }].forEach((st, i) => {
+        const x = 10 + gw * (i + 0.5);
+        boxOutline(ctx, x, ground, gate, S2);
+        boxed(ctx, gate, x, ground, S2, { built: 1, hurt: 0, active: 0, ...st, color: S.colorOf(i % 2 ? 1 : 0), time: now });
+        label(ctx, st.built ? `built ${st.built}` : st.hurt ? `hurt ${st.hurt}` : 'finished', x, ground + 12 * S2 - 2);
+      });
+      // Six pieces round the lower right of a ring: the ring's middle is up and to the left.
+      const cx = 10 + gw * 3 + 10 + 34 * S2, cy = ground - R * S2;
+      const arc = [0, 1, 2, 3, 4, 5].map((i) => { const a = 0.55 + (i * piece.step) / R; return { x: cx + Math.cos(a) * R * S2, y: cy + Math.sin(a) * R * S2, v: i }; }).sort((a, b) => a.y - b.y);
+      for (const o of arc) boxed(ctx, piece, o.x, o.y, S2, { color: S.colorOf(0), built: 1, hurt: 0, variant: o.v });
+      // And six in a row, going up and getting hurt.
+      const x0 = 10 + gw * 3 + arcW + 30 + (piece.w / 2) * S2;
+      [{ built: 0.25 }, { built: 0.5 }, { built: 0.75 }, { hurt: 1 / 3 }, { hurt: 2 / 3 }, { hurt: 1 }].forEach((st, i) => {
+        boxed(ctx, piece, x0 + i * piece.step * S2, ground, S2, { color: S.colorOf(1), built: 1, hurt: 0, variant: i, ...st });
+      });
+    });
+  }
+
+  if (mats.length) heading(`Rings at 1x: ${withGates ? 'gates where three roads cross (south, east, and west-southwest), and a Militia walking through each' : 'thirty pieces round a circle, no gates'}. Colors in turn.`);
+  const ringW = R * 2 + 130, ringH = R * 2 + 140;
+  const per = Math.max(1, Math.floor((maxWidth() - 20) / ringW));
+  const rows = Math.ceil(mats.length / per);
+  if (mats.length) sheet(Math.min(maxWidth(), per * ringW + 20), rows * ringH + 10, (ctx, now) => {
+    mats.forEach((m, n) => {
+      const gate = wallGate(m), piece = gate.piece;
+      const cx = 10 + ringW * ((n % per) + 0.5), cy = Math.floor(n / per) * ringH + 110 + R;
+      const color = S.colorOf(n % 6);
+      label(ctx, m, cx, cy - 12, 13);
+      const things = ringLayout(R, piece.step, withGates ? [Math.PI / 2, -0.15, 3.55] : [], 50);
+      // Walkers, put in the list by their y so they are drawn in turn with the wall.
+      const walkers = [];
+      if (withGates) for (const o of things) if (o.kind === 'gate') {
+        const out = Math.cos(o.a) * Math.cos(o.a) > 0.5;   // east or west: the road runs across
+        const u = ((now * 0.4) % 2) - 1;
+        walkers.push({ kind: 'unit', x: o.x + (out ? u * 50 : 0), y: o.y + (out ? 0 : u * 40), facing: out ? 1 : (n % 2 ? 1 : -1) });
+      }
+      for (const o of [...things, ...walkers].sort((a, b) => a.y - b.y)) {
+        if (o.kind === 'gate') boxed(ctx, gate, cx + o.x, cy + o.y, 1, { built: 1, hurt: 0, active: 0, color, time: now });
+        else if (o.kind === 'piece') boxed(ctx, piece, cx + o.x, cy + o.y, 1, { color, built: 1, hurt: 0, variant: o.v });
+        else drawUnit(ctx, 'men', 'conscript', (n + 3) % 6, 'walk', (now / 0.55) % 1, cx + o.x, cy + o.y, { facing: o.facing, time: now });
+      }
+    });
+  });
+
+  if (only && !frogOnly) return;
+  if (!frogOnly) heading('Each faction\'s wall as the game draws it, through the sprite cache: drawBuilding(f, \'wall\') and drawWallPiece(f, ...). A faction with no wall art of its own gets stone.');
+  const fw = 120 + 5 * 40 + 60;
+  const fper = Math.max(1, Math.floor((maxWidth() - 20) / fw));
+  if (!frogOnly) sheet(Math.min(maxWidth(), fper * fw + 20), Math.ceil(FACTIONS.length / fper) * 170, (ctx, now) => {
+    FACTIONS.forEach((f, n) => {
+      const x = 10 + (n % fper) * fw + 60, y = Math.floor(n / fper) * 170 + 140;
+      const box = wallPieceBox(f);
+      for (let i = 0; i < 6; i++) drawWallPiece(ctx, f, n % 6, x + 40 + i * box.step, y - 4, { variant: i });
+      drawBuilding(ctx, f, 'wall', n % 6, x, y, { time: now });
+      label(ctx, f, x + 110, y + 14);
+    });
+  });
+
+  const FS = frogOnly ? bigScale : 1.6;
+  heading(`The frog, through drawFrog: its four idle frames at ${FS}x in two colors (the third blinks), then at 1x beside a Militia and an Ogre, scale 1 and 1.4.`);
+  const slot = frogArt.w * FS + 10, fy = (frogArt.h - 12) * FS + 30;
+  sheet(Math.min(maxWidth(), slot * 8 + 300), fy + 12 * FS + 30, (ctx, now) => {
+    for (let c = 0; c < 2; c++) {
+      for (let i = 0; i < 4; i++) {
+        const x = 10 + slot * (c * 4 + i + 0.5);
+        boxOutline(ctx, x, fy, frogArt, FS);
+        drawFrog(ctx, c ? 5 : 0, x, fy, FS, (i + 0.5) * 0.4, c ? -1 : 1);
+        label(ctx, `frame ${i}`, x, fy + 12 * FS - 4);
+      }
+    }
+    const x0 = 10 + slot * 8 + 30;
+    drawUnit(ctx, 'men', 'conscript', 0, 'idle', 0, x0, fy, { time: now });
+    drawFrog(ctx, 0, x0 + 45, fy, 1, now);
+    drawUnit(ctx, 'orcs', 'ogre', 1, 'idle', 0, x0 + 110, fy, { time: now });
+    drawFrog(ctx, 1, x0 + 175, fy, 1.4, now + 0.3, -1);
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -449,8 +600,22 @@ function record(results, id, what, box, state, m) {
   if (!r.worst || m.count > r.worst.count) r.worst = { count: m.count, state };
 }
 
+// The kit, shaped like a faction for the box check: the frog as a unit, and each material's gate
+// and its piece in every variant as buildings.
+function kitArt() {
+  const buildings = {};
+  for (const m of K.WALL_MATERIALS) {
+    const gate = K.wallGate(m);
+    buildings[`${m} gate`] = gate;
+    for (let v = 0; v < 6; v++) buildings[`${m} piece ${v}`] = { w: gate.piece.w, h: gate.piece.h, draw: (g, p) => gate.piece.draw(g, { ...p, variant: v }) };
+  }
+  return { units: { frog: K.frogArt }, buildings };
+}
+
 async function checkPage(list) {
-  const { FACTION_ART, ANIM, colorOf } = S;
+  const { ANIM, colorOf } = S;
+  const kit = list.includes('kit') ? kitArt() : null;
+  const FACTION_ART = { ...S.FACTION_ART, kit };
   heading(`Box check: ${list.join(', ')}. Every cached picture, drawn with ${MARGIN} px to spare round its box. Ink out there gets cut off in the game.`);
   const status = document.createElement('div');
   status.className = 'report';
@@ -572,9 +737,10 @@ async function checkPage(list) {
 // ---------------------------------------------------------------------------------------------------
 
 if (S && checking) {
-  window.boxCheckDone = checkPage(faction === 'all' ? FACTIONS : [FACTIONS.includes(faction) ? faction : 'men']);
+  window.boxCheckDone = checkPage(faction === 'all' ? FACTIONS : faction === 'kit' ? ['kit'] : [FACTIONS.includes(faction) ? faction : 'men']);
 } else if (S) {
-  if (faction === 'all') allPage();
+  if (faction === 'kit') kitPage();
+  else if (faction === 'all') allPage();
   else onePage(FACTIONS.includes(faction) ? faction : 'men');
 
   let shown = 0;

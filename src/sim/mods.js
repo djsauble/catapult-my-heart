@@ -1,6 +1,7 @@
 // A player's numbers: everything that upgrades, static abilities, and special buildings change.
 // They live in player.mods and are made fresh by refreshMods() whenever something that feeds them
-// changes: an upgrade, a building finished or fallen, or anything the special rules care about.
+// changes: an upgrade, a building finished, fallen, or wrapped in vines (or out of them), or
+// anything the special rules care about.
 import { RULES, FACTIONS, UPGRADES } from './config.js';
 import { hooks } from './specials.js';
 
@@ -20,6 +21,8 @@ export function makeMods(game, p) {
     troopRoom: U.b_bunks.room * lvl('b_bunks'),           // more barracks troops alive at once
     popCap: RULES.popCap + U.b_muster.room * lvl('b_muster'),
     actionCd: Math.pow(1 - U.b_quick.amount, lvl('b_quick')),
+    superCd: 1,       // the super's cooldown, as a share (Quick Thinking is for the action alone)
+    shotDmg: 1,       // harm that shooters, towers, and the keep do, on top of the rest
     loot: 1 + U.b_loot.amount * lvl('b_loot'),            // bounties
     unitCost: Math.pow(1 - U.b_bulk.amount, lvl('b_bulk')),
     buildCost: 1,     // every building
@@ -47,6 +50,11 @@ export function refreshMods(game, p) {
   p.action.strong = (p.upgrades.s_action || 0) > 0;
   p.action.radius = p.action.strong && fa.strongRadius ? fa.strongRadius : fa.radius;
   p.action.reach = fa.reach || 0;
+  // The super, likewise.
+  const fs = FACTIONS[p.faction].super;
+  p.super.max = fs.cooldown * mods.superCd;
+  if (p.super.cooldown > p.super.max) p.super.cooldown = p.super.max;
+  p.super.radius = fs.radius;
   const unitRatio = old ? mods.unitHp / old.unitHp : 1;
   const buildingRatio = old ? mods.buildingHp / old.buildingHp : 1;
   for (const u of game.units) {
@@ -75,4 +83,5 @@ export function refreshUnit(game, u) {
   u.notice = u.ranged ? u.range + RULES.noticeRanged : RULES.noticeMelee;
   u.minRange = def.traits.minRange || 0;
   u.fights = def.dmg > 0 && !def.tags.includes('support');
+  u.flies = !!def.traits.flies;   // over walls and buildings, as if they were not there
 }

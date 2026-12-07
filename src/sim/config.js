@@ -2,13 +2,16 @@
 // The rules (game.js and friends) read this file and never keep numbers of their own.
 //
 // What is in here:
-//   RULES           the tunable numbers of section 3: money, rounds, units, buildings, zones
+//   RULES           the tunable numbers of section 3: money, rounds, units, buildings, walls, zones
 //   PLAYER_COLORS   the six player colors
 //   PARTIES         the three war parties, B, Y, and X
 //   PROJECTILES     how fast each kind of shot flies, and how high it arcs
-//   FACTIONS        the six factions, with every unit and building, final numbers included
+//   FACTIONS        the six factions, with every unit and building, final numbers included, and each
+//                   one's static (always on), action (a button), and super (a bigger button, unlocked
+//                   by a card)
 //   FACTION_ORDER   the six faction ids, in menu order
-//   UNIT_KEYS       the five common unit keys
+//   UNIT_KEYS       the seven common unit keys
+//   BUILDING_KINDS  every kind of building; BUILD_KINDS, the ones that go on a spot; WALL_MATERIALS
 //   UPGRADES        the upgrade cards, and UPGRADE_ORDER, the order to list them in
 //   DIFFICULTY      the three bot levels
 
@@ -21,6 +24,8 @@ export const RULES = {
   botPickWait: 0.5,        // a bot that has not picked by itself after this long gets its first card
   offerCount: 3,           // cards on offer after each round
   secondUnlockChance: 0.5, // the odds that card 2 is an unlock, when one is left
+  superRound: 3,           // after this round, everyone without their super is offered it as card 1. Never before.
+  superFirstWait: 20,      // seconds before a super is ready, once its card is taken
 
   // Money
   startGold: 200,
@@ -53,8 +58,12 @@ export const RULES = {
   buildingRadius: 40,
   // Added to the cost for each one you already have. Barracks was 30, then 60: a barracks on every spot,
   // all pointed at one keep, beat hard bots nine games in ten with troops that need no room in a party.
-  costStep: { barracks: 100, tower: 20, mine: 40, special: 50 },
+  // A wall's step counts the zones you have walled, not its gates.
+  costStep: { barracks: 100, tower: 20, mine: 40, wall: 80, special: 50, special2: 50 },
   barracks: { unit: 'conscript', every: 9, maxAlive: 6 },        // one free troop every 9 s, at most 6 alive
+  // Walls. A wall rings a zone you own, this far past the zone's edge, with a gate where each road
+  // crosses the ring. Crossings closer than mergeGap along the ring share one gate.
+  wall: { pad: 40, gateRadius: 34, mergeGap: 110 },
 
   // Zones
   captureTime: 5,          // seconds of standing in a zone to take it
@@ -120,15 +129,17 @@ export const PROJECTILES = {
   spark: { speed: 1400, arc: 0 },
   pod: { speed: 380, arc: 0.4 },
   goblin: { speed: 340, arc: 0.45 },
+  hex: { speed: 500, arc: 0.1 },
 };
 
 export const FACTION_ORDER = ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals'];
-export const UNIT_KEYS = ['conscript', 'archer', 'cavalry', 'ram', 'catapult'];
-export const BUILDING_KINDS = ['keep', 'barracks', 'tower', 'mine', 'special'];
-export const BUILD_KINDS = ['barracks', 'tower', 'mine', 'special'];   // the ones a player can put on a spot
+export const UNIT_KEYS = ['conscript', 'archer', 'veteran', 'mage', 'cavalry', 'ram', 'catapult'];
+export const BUILDING_KINDS = ['keep', 'barracks', 'tower', 'mine', 'wall', 'special', 'special2'];
+export const BUILD_KINDS = ['barracks', 'tower', 'mine', 'special', 'special2'];   // the ones a player can put on a spot
+// A wall goes round a zone, not on a spot: { type: 'wall', zone }. Its gates are buildings of kind 'wall'.
 
 // ------------------------------------------------------------------------------------------------
-// The five common units, before any faction leanings. Each faction gives them a name and a look.
+// The seven common units, before any faction leanings. Each faction gives them a name and a look.
 //
 // Unit fields, for every unit in every faction:
 //   key, base (the common key it skins, or null for a special), name, desc (one short HUD line),
@@ -138,10 +149,11 @@ export const BUILD_KINDS = ['barracks', 'tower', 'mine', 'special'];   // the on
 //   vsBuildings (harm done to buildings, as a share), traits (what makes it special).
 //
 // Tags: 'melee' or 'ranged'; 'archer' (a bow, or near enough); 'mounted'; 'siege';
-// 'support' (does not fight); 'summon' (cannot be bought).
+// 'support' (does not fight); 'summon' (cannot be bought); 'magic' (its shots are magic, for resist).
 //
 // Traits the core rules already understand:
 //   splash: 60              harm everything within 60 of where the blow or shot lands
+//   boom: 'hex'             the blast a splash shot makes, for the pictures (else 'rock')
 //   minRange: 90            cannot hit anything closer than this
 //   prefersBuildings: true  picks a building over a unit whenever it can see one
 //   buildingsOnly: true     ignores units altogether
@@ -149,6 +161,7 @@ export const BUILD_KINDS = ['barracks', 'tower', 'mine', 'special'];   // the on
 //                           'sting' (bees), or 'root' (Tangle's squeeze)
 //   bonus: { mounted: 2.2 } does this many times the harm to units with that tag
 //   reach: 12               melee reach, on top of the usual
+//   flies: true             goes over walls, and over buildings, as if they were not there (no unit has it yet)
 // Traits the special rules (src/sim/specials.js) understand:
 //   dodge: 0.35             dodges this share of blows and shots (RULES.dodgeable)
 //   healer: { range, rate, stay }      mends the most hurt friend in range, rate a second, and
@@ -164,19 +177,34 @@ export const BUILD_KINDS = ['barracks', 'tower', 'mine', 'special'];   // the on
 //   chill: 2                           what it hits is `slow` for this long
 //   burnAura: { range, seconds }       enemies near it `burn`
 //   chain: { jumps, range, falloff }   its spark jumps on to more enemies, weaker each time
+//   hex: { burn, slow, weak, frogChance, frog }   every enemy unit its shot harms gets one of these:
+//                                      a frog (frogChance of the time) for `frog` seconds, or else
+//                                      burn, slow, or weak, even odds, for the seconds given
 // Special buildings: healAura { range, rate }, income, discount, drums { range, speed, rate },
 // bees { range, dps, slow, tick }, and chain (as above, for the Storm Spire's spark).
+// Second special buildings (kind 'special2'): volley (shooters, towers, and the keep do this share
+// more harm), repairAura { range, rate } (mends its owner's other buildings, but never a keep),
+// snack (the odds a beaten party unit goes straight back to its reserve), scare { range, seconds }
+// (enemies near it are weak), decoy (enemies that fight, this near it, go for it first), and quicken
+// (the action and the super come back this share sooner). Of volley, snack, and quicken, one is enough.
 // Special buildings stand about as long as a tower now (they had 380 to 500 health, and a tower 1000),
 // and each does a little more: a bot that took the card did worse than one that passed it over.
+//
+// A super: { id, name, desc, flavor, cooldown, radius (0 if it has no circle), ...its own numbers }.
+// Its card is u_super. What each one does is in src/sim/specials.js (SUPERS).
 // ------------------------------------------------------------------------------------------------
 
 // The balance pass changed: archer cost 35 and harm 9 (they lost four matchups in five for their
 // money, even behind a front line); cavalry health 150; catapult health 120, harm 40, splash 60, and
 // twice harm on buildings (it beat 90% of everything for its money). A catapult still does 80 to a
 // building, as before.
+// A Veteran is a strong fighter for the front, and a Mage throws hexes that splash and do odd things.
 const COMMON = {
   conscript: { cost: 25, hp: 100, dmg: 10, cd: 1.0, range: 0, speed: 62, radius: 12, pop: 1, tags: ['melee'], vsBuildings: 0.5, traits: {} },
   archer: { cost: 30, hp: 60, dmg: 12, cd: 1.3, range: 180, speed: 60, radius: 12, pop: 1, tags: ['ranged', 'archer'], vsBuildings: 0.3, traits: {} },
+  veteran: { cost: 70, hp: 230, dmg: 20, cd: 1.0, range: 0, speed: 58, radius: 14, pop: 1, tags: ['melee'], vsBuildings: 0.5, unlock: 'u_veteran', traits: {} },
+  mage: { cost: 75, hp: 65, dmg: 14, cd: 1.8, range: 190, speed: 56, radius: 12, pop: 1, tags: ['ranged', 'magic'], vsBuildings: 0.3, unlock: 'u_mage',
+    projectile: 'hex', traits: { splash: 30, boom: 'hex', hex: { burn: 3, slow: 3, weak: 3, frogChance: 0.1, frog: 2 } } },
   cavalry: { cost: 60, hp: 180, dmg: 15, cd: 1.0, range: 0, speed: 112, radius: 15, pop: 2, tags: ['melee', 'mounted'], vsBuildings: 0.5, unlock: 'u_cavalry',
     traits: { bonus: { archer: 1.5, siege: 1.5 } } },
   ram: { cost: 80, hp: 380, dmg: 55, cd: 2.4, range: 0, speed: 40, radius: 18, pop: 2, tags: ['melee', 'siege'], vsBuildings: 1, unlock: 'u_ram',
@@ -205,7 +233,11 @@ const COMMON_BUILDINGS = {
   // A tower was 120, 450 health, and 14 harm: one ram or one Ogre knocked it down in under 30 seconds.
   tower: { cost: 150, hp: 1000, unlock: null, shoots: { dmg: 18, cd: 0.9, range: 230 } },
   mine: { cost: 120, hp: 350, unlock: null, income: RULES.mineIncome },
+  // A wall: cost is for the whole ring, hp for each of its gates.
+  wall: { cost: 140, hp: 1100, unlock: null },
 };
+// What each faction's wall is made of, for the pictures: 'hedge', 'stone', 'wood', or 'rock'.
+export const WALL_MATERIALS = ['hedge', 'stone', 'wood', 'rock'];
 
 // ------------------------------------------------------------------------------------------------
 // The factions, as written. makeFaction below fills in the numbers.
@@ -229,6 +261,10 @@ const SPECS = {
     skins: {
       conscript: { name: 'Glade Guard', desc: 'A spear, a leaf for a shield, and very good posture.' },
       archer: { name: 'Longbow', desc: 'Shoots far. Mentions it often.', projectile: 'arrow' },
+      veteran: { name: 'Oakshield', desc: 'An old guard with an oak shield. Hits hard, and takes a lot of hitting.',
+        flavor: 'Has guarded the same tree for a very long time. The tree is grateful.' },
+      mage: { name: 'Moonweaver', desc: 'Throws hexes. Anyone hit may burn, slow down, hit softer, or turn into a frog.',
+        flavor: 'Weaves moonlight into little hats. The hats are mostly for frogs.' },
       cavalry: { name: 'Stag Rider', desc: 'Fast, proud, and hard on archers and siege.', flavor: 'The stag does the steering. The rider does the waving.' },
       ram: { name: 'Root Ram', desc: 'A great log that walks on its own roots. Only hits buildings.', flavor: 'It used to be a tree. It still has feelings about doors.' },
       catapult: { name: 'Seed Slinger', desc: 'A bent sapling that flings seed pods, mostly at buildings.', projectile: 'pod', flavor: 'Each pod could grow a forest. It mostly grows bruises.' },
@@ -251,9 +287,18 @@ const SPECS = {
       barracks: { name: 'Bower', desc: 'Sends out a Glade Guard every 9 seconds, free.' },
       tower: { name: 'Lookout Bough', desc: 'Elves in a tree, shooting anyone who comes near.', projectile: 'arrow' },
       mine: { name: 'Petal Garden', desc: 'Grows 2 more Moonpetals a second. Water it with compliments.' },
+      wall: { name: 'Thorn Hedge', material: 'hedge', desc: 'A ring of thorns around a zone you own. Enemies must break a gate to get in.',
+        flavor: 'Break one gate and the whole hedge sulks and lies down.' },
       special: { name: 'Moonwell', desc: 'Friends near it get back 12 health a second.',
         flavor: 'The water tastes like moonlight, and a little like pennies.',
         cost: 160, hp: 900, traits: { healAura: { range: 200, rate: 12 } } },
+      special2: { name: 'Fletchery', desc: 'Your shooters, towers, and keep do 15% more harm. One is plenty.',
+        flavor: 'Fresh arrows, still warm. Please do not sniff them.',
+        cost: 170, hp: 850, traits: { volley: 0.15 } },
+    },
+    super: {
+      id: 'moonrise', name: 'Moonrise', desc: 'Every unit on your side, wherever it is, is mended all the way.',
+      flavor: 'The moon came out early to say well done.', cooldown: 150, radius: 0,
     },
   },
 
@@ -274,6 +319,10 @@ const SPECS = {
     skins: {
       conscript: { name: 'Axebeard', desc: 'An axe, a beard, and no plans to move.' },
       archer: { name: 'Crossbeard', desc: 'A crossbow, and a beard to rest it on.', projectile: 'bolt' },
+      veteran: { name: 'Greybeard', desc: 'An old dwarf with a big hammer. Hits hard, and takes a lot of hitting.',
+        flavor: 'His beard has its own beard.' },
+      mage: { name: 'Runebeard', desc: 'Throws glowing runes. Anyone hit may burn, slow down, hit softer, or turn into a frog.',
+        flavor: 'Writes his spells in his beard, so he never forgets them.' },
       cavalry: { name: 'Boar Rider', desc: 'A boar with opinions. Hard on archers and siege.', flavor: 'The boar knows the way. The boar does not care.' },
       ram: { name: 'Iron Goat', desc: 'A clanking mechanical goat. Only butts buildings.', flavor: 'Wind it up and point it at a wall. Never at you.' },
       catapult: { name: 'Boulder Chucker', desc: 'Throws boulders, mostly at buildings.', projectile: 'rock', flavor: 'Rocks are free. Throwing them is the costly part.' },
@@ -291,15 +340,31 @@ const SPECS = {
         // Was 150, 520 health, and 30 harm: it beat four matchups in five for its money.
         cost: 160, hp: 460, dmg: 26, cd: 1.6, speed: 42, radius: 20, pop: 3, tags: ['melee'], vsBuildings: 1, traits: { splash: 45 } },
     ],
+    extras: [
+      // The super's mole. He comes when called, and tunnels home when his time is up.
+      { key: 'gerald', name: 'Gerald', desc: 'A very large mole. Only hits buildings, and only for a while.',
+        flavor: 'He does not like buildings. He does not like much.', cost: 0, hp: 900, dmg: 60, cd: 1.5, speed: 70, radius: 22, pop: 0, tags: ['melee', 'siege', 'summon'], vsBuildings: 1,
+        traits: { buildingsOnly: true }, buyable: false },
+    ],
     buildings: {
       keep: { name: 'the Hall Under the Hill', desc: 'Your home. It shoots back from under a hill.', projectile: 'bolt' },
       barracks: { name: 'Mead Hall', desc: 'Sends out an Axebeard every 9 seconds, free.' },
       tower: { name: 'Ballista Post', desc: 'A giant crossbow on a post. Shoots anyone who comes near.', projectile: 'bolt' },
       // With Deep Veins, from the first second: 2, and 30% more.
       mine: { name: 'Deep Dig', desc: 'Digs 2.6 more Nuggets a second. Hard hats, please.' },
+      wall: { name: 'Stone Wall', material: 'stone', desc: 'A stone wall around a zone you own. Enemies must break a gate to get in.',
+        flavor: 'Every stone has a name. Knock out one gate and they all go home in a huff.' },
       special: { name: 'Bombard', desc: 'A cannon. Big, wide hits, but it cannot hit what is close.',
         flavor: 'Loud enough to wake the neighbors. The neighbors have complained.',
         cost: 190, hp: 1000, shoots: { dmg: 60, cd: 3.2, range: 330, projectile: 'cannonball', splash: 60, minRange: 80 }, traits: {} },
+      special2: { name: 'Mason\'s Hut', desc: 'Mends your other buildings near it, 8 health a second, all but the keep.',
+        flavor: 'The masons will fix anything but the keep. The keep is too proud to ask.',
+        cost: 150, hp: 900, traits: { repairAura: { range: 320, rate: 8 } } },
+    },
+    super: {
+      id: 'gerald', name: 'Gerald', desc: 'Gerald the mole pops up at the cursor and knocks buildings about for 20 seconds.',
+      flavor: 'He was down there all along, waiting for his moment.', cooldown: 160, radius: 0,
+      unit: 'gerald', life: 20,
     },
   },
 
@@ -320,6 +385,10 @@ const SPECS = {
     skins: {
       conscript: { name: 'Militia', desc: 'A pitchfork, and a pot for a helmet.' },
       archer: { name: 'Bowman', desc: 'Shoots arrows. Practiced on hay bales.', projectile: 'arrow' },
+      veteran: { name: 'Veteran', desc: 'Has seen a few fights. Hits hard, and takes a lot of hitting.',
+        flavor: 'Tells everyone about the old days. Twice.' },
+      mage: { name: 'Wizard', desc: 'Throws hexes. Anyone hit may burn, slow down, hit softer, or turn into a frog.',
+        flavor: 'The hat is pointy for reasons he will not explain.' },
       cavalry: { name: 'Horseman', desc: 'A horse, a man, and a plan. Hard on archers and siege.', flavor: 'Brings his own horse. Leaves his own mess.' },
       ram: { name: 'Battering Ram', desc: 'A log on wheels under a little roof. Only hits buildings.', flavor: 'The little roof is for rain. The log is for doors.' },
       catapult: { name: 'Catapult', desc: 'The band is named after it. Flings rocks, mostly at buildings.', projectile: 'rock', flavor: 'The band asked us to stop using their name. We said no.' },
@@ -344,9 +413,19 @@ const SPECS = {
       barracks: { name: 'Barracks', desc: 'Sends out a free Militia every 7 seconds. The Sergeant sees to it.' },
       tower: { name: 'Watch Tower', desc: 'Watches. Also shoots anyone who comes near.', projectile: 'arrow' },
       mine: { name: 'Gold Mine', desc: 'Digs 2 more Crowns a second. They come out a little bent.' },
+      wall: { name: 'Castle Wall', material: 'stone', desc: 'A wall around a zone you own, with a gate on every road. Enemies must break one to get in.',
+        flavor: 'Knock down one gate and the rest give up. They were only being polite.' },
       special: { name: 'Market', desc: 'Earns 3 Crowns a second, and makes everything 10% cheaper.',
         flavor: 'Everything must go. Some things twice.',
         cost: 170, hp: 800, traits: { income: 3, discount: 0.1 } },   // income was 4: Men out-earned everyone
+      special2: { name: 'Snack Bar', desc: 'One time in four, a war party unit sent home grabs a snack here and pops back into its reserve.',
+        flavor: 'Soup, pie, and a nice sit-down. Then back to work.',
+        cost: 160, hp: 800, traits: { snack: 0.25 } },
+    },
+    super: {
+      id: 'lunch', name: 'Packed Lunch', desc: 'For 8 seconds, none of your units can be sent home. The snack came to them.',
+      flavor: 'Sandwiches, an apple, and a note from home.', cooldown: 150, radius: 0,
+      duration: 8,
     },
   },
 
@@ -370,6 +449,10 @@ const SPECS = {
     skins: {
       conscript: { name: 'Grunt', desc: 'A club, and a grunt. Mostly the grunt.' },
       archer: { name: 'Rock Lobber', desc: 'Throws rocks. Small ones.', projectile: 'rock' },
+      veteran: { name: 'Bruiser', desc: 'A big orc who has done this before. Hits hard, and takes a lot of hitting.',
+        flavor: 'Cracks his knuckles before every fight. It takes a while.' },
+      mage: { name: 'Shaman', desc: 'Shakes a rattle and throws hexes. Anyone hit may burn, slow down, hit softer, or turn into a frog.',
+        flavor: 'The rattle is full of teeth. Nobody asks whose.' },
       cavalry: { name: 'Hog Rider', desc: 'Rides a hog. Hard on archers and siege.', flavor: 'The hog is the brains of the outfit.' },
       ram: { name: 'Big Log', desc: 'Four goblins and a log. Only hits buildings.', flavor: 'The goblin at the back cannot see a thing.' },
       catapult: { name: 'Flinger', desc: 'Flings a goblin in a helmet, mostly at buildings.', projectile: 'goblin', flavor: 'The goblin bought the helmet himself. He seems to enjoy this.' },
@@ -395,9 +478,19 @@ const SPECS = {
       barracks: { name: 'Mud Pit', desc: 'Sends out a Grunt every 9 seconds, free.' },
       tower: { name: 'Lobber Perch', desc: 'Orcs on a perch, throwing rocks at passers-by.', projectile: 'rock' },
       mine: { name: 'Tooth Quarry', desc: 'Pulls 2 more Teeth a second. Do not ask from where.' },
+      wall: { name: 'Spiky Fence', material: 'wood', desc: 'Sharp sticks around a zone you own. Enemies must break a gate to get in.',
+        flavor: 'The spikes point out. We checked. Break one gate and the lot falls over.' },
       special: { name: 'War Drums', desc: 'Your units near it walk and attack 30% faster.',
         flavor: 'Boom. Boom. Boom-boom. Everyone walks in time.',
         cost: 160, hp: 850, traits: { drums: { range: 320, speed: 0.3, rate: 0.3 } } },
+      special2: { name: 'Rude Totem', desc: 'Enemies near it hit softer. It makes faces at them.',
+        flavor: 'It sticks its tongue out at everyone. Even the wind.',
+        cost: 150, hp: 850, traits: { scare: { range: 220, seconds: 0.6 } } },
+    },
+    super: {
+      id: 'family', name: 'The Whole Family', desc: 'Twelve Grunts pour out of your gate and march on the nearest enemy keep. They are free.',
+      flavor: 'Uncles, cousins, and Grandma. Mostly Grandma.', cooldown: 160, radius: 0,
+      count: 12, unit: 'conscript', abreast: 3, gap: 26,   // they come out in rows of 3, 26 apart
     },
   },
 
@@ -422,6 +515,10 @@ const SPECS = {
     skins: {
       conscript: { name: 'Hedgehog', desc: 'A twig for a sword. Prickly about it.' },
       archer: { name: 'Squirrel', desc: 'Throws acorns. Keeps the good ones.', projectile: 'acorn' },
+      veteran: { name: 'Badger', desc: 'A grumpy old badger. Hits hard, and takes a lot of hitting.',
+        flavor: 'Does not care. Has never cared. Will not start now.' },
+      mage: { name: 'Wise Toad', desc: 'Croaks hexes. Anyone hit may burn, slow down, hit softer, or turn into a frog.',
+        flavor: 'Turns enemies into frogs. Says it is an improvement.' },
       cavalry: { name: 'Fox Rider', desc: 'A mouse in a tiny helmet, on a fox. Hard on archers and siege.', flavor: 'The mouse is in charge. The fox lets him think so.' },
       ram: { name: 'Ram', desc: 'An actual ram, and a grumpy one. Only butts buildings.', flavor: 'It has been asked politely to stop. It will not.' },
       catapult: { name: 'Beaver Flinger', desc: 'Two beavers and a springy branch. Flings logs, mostly at buildings.', projectile: 'log', flavor: 'They meant to build a dam. This was more fun.' },
@@ -447,9 +544,19 @@ const SPECS = {
       barracks: { name: 'Burrow', desc: 'Sends out a Hedgehog every 9 seconds, free.' },
       tower: { name: 'Owl Roost', desc: 'Owls drop acorns on anyone who comes near.', projectile: 'acorn' },
       mine: { name: 'Acorn Hoard', desc: 'Gathers 2 more Acorns a second. Forgets where it put the rest.' },
+      wall: { name: 'Bramble Ring', material: 'hedge', desc: 'Brambles around a zone you own. Enemies must break a gate to get in.',
+        flavor: 'Free blackberries for friends. Break one gate and the brambles wander off.' },
       special: { name: 'Beehive', desc: 'Bees sting and slow every enemy near it.',
         flavor: 'The bees are on your side. Mostly.',
         cost: 160, hp: 750, traits: { bees: { range: 190, dps: 10, slow: 1, tick: 0.5 } } },
+      special2: { name: 'Scarecrow', desc: 'Very sturdy. Enemies near it cannot help going for it first.',
+        flavor: 'Stuffed with straw and very strong opinions.',
+        cost: 130, hp: 1500, traits: { decoy: 250 } },
+    },
+    super: {
+      id: 'overgrowth', name: 'Overgrowth', desc: 'Vines wrap enemy buildings in a circle. They do nothing for 12 seconds, and a keep for 6.',
+      flavor: 'The weeds won. They usually do.', cooldown: 150, radius: 240,
+      duration: 12, keepDuration: 6,
     },
   },
 
@@ -472,6 +579,10 @@ const SPECS = {
     skins: {
       conscript: { name: 'Pebble', desc: 'A small stone golem. Solid, mostly.' },
       archer: { name: 'Ember', desc: 'A fire sprite that throws fire.', projectile: 'fire' },
+      veteran: { name: 'Crag', desc: 'A big old rock that has seen it all. Hits hard, and takes a lot of hitting.',
+        flavor: 'Older than the mountains, with the dents to prove it.' },
+      mage: { name: 'Wisp', desc: 'A floating light that throws hexes. Anyone hit may burn, slow down, hit softer, or turn into a frog.',
+        flavor: 'It bobs. It glows. It hexes. Mostly it bobs.' },
       cavalry: { name: 'Gale', desc: 'A little whirlwind with eyes. Hard on archers and siege.', flavor: 'Nobody knows where it keeps its eyes.' },
       ram: { name: 'Boulder', desc: 'A round golem that rolls. Only head-butts buildings.', flavor: 'It rolls. It butts. It rolls again. It is very happy.' },
       catapult: { name: 'Lava Lobber', desc: 'A small volcano on legs. Lobs fire, mostly at buildings.', projectile: 'fire', flavor: 'Hot takes only. Leaves warm footprints.' },
@@ -495,10 +606,20 @@ const SPECS = {
       barracks: { name: 'Summoning Ring', desc: 'Sends out a Pebble every 9 seconds, free.' },
       tower: { name: 'Flame Pillar', desc: 'A pillar of fire. Shoots fire. Consistent.', projectile: 'fire' },
       mine: { name: 'Spark Well', desc: 'Draws 2 more Sparks a second. Do not lick it.' },
+      wall: { name: 'Ring of Rocks', material: 'rock', desc: 'Floating rocks around a zone you own. Enemies must break a gate to get in.',
+        flavor: 'The rocks hum. Break one gate and they all forget the tune and drop.' },
       special: { name: 'Storm Spire', desc: 'Zaps enemies. The spark jumps to three more.',
         flavor: 'A lightning rod that fights back.',
         cost: 190, hp: 850, shoots: { dmg: 26, cd: 1.6, range: 260, projectile: 'spark' },
         traits: { chain: { jumps: 3, range: 90, falloff: 0.7 } } },
+      special2: { name: 'Humming Crystal', desc: 'Your action and your super come back 25% sooner. One is plenty.',
+        flavor: 'It hums one note. It is a very good note.',
+        cost: 160, hp: 800, traits: { quicken: 0.25 } },
+    },
+    super: {
+      id: 'shock', name: 'Static Shock', desc: 'Every enemy unit on the map gets a jolt and is stunned for 2 seconds.',
+      flavor: 'Somebody shuffled across the carpet in socks.', cooldown: 170, radius: 0,
+      dmg: 30, stun: 2,
     },
   },
 };
@@ -525,7 +646,7 @@ function makeFaction(id, spec) {
       cd: base.cd, range: base.range,
       speed: round1(base.speed * (lean.speed || 1) * (by.speed || 1)),
       radius: base.radius, pop: base.pop, tags: [...base.tags],
-      projectile: base.range > 0 ? (skin.projectile || 'arrow') : null,
+      projectile: base.range > 0 ? (skin.projectile || base.projectile || 'arrow') : null,
       unlock: base.unlock || null, buyable: true,
       vsBuildings: base.vsBuildings, traits: structuredClone(base.traits),
     };
@@ -555,11 +676,21 @@ function makeFaction(id, spec) {
       traits: {},
     };
   }
-  const sb = spec.buildings.special;
-  buildings.special = {
-    kind: 'special', name: sb.name, desc: sb.desc, flavor: sb.flavor || '', cost: sb.cost, hp: sb.hp, radius: RULES.buildingRadius,
-    unlock: 'u_building', shoots: sb.shoots ? { ...sb.shoots } : null, income: 0, train: null, traits: structuredClone(sb.traits || {}),
+  // The wall: its gates are buildings of this kind, one where each road crosses the ring.
+  const wb = spec.buildings.wall, wc = COMMON_BUILDINGS.wall;
+  buildings.wall = {
+    kind: 'wall', name: wb.name, desc: wb.desc, flavor: wb.flavor || '', material: wb.material,
+    cost: wc.cost, hp: wc.hp, radius: RULES.wall.gateRadius, unlock: wc.unlock,
+    shoots: null, income: 0, train: null, traits: {},
   };
+  // The two special buildings, each with its own card.
+  for (const [kind, unlock] of [['special', 'u_building'], ['special2', 'u_building2']]) {
+    const sb = spec.buildings[kind];
+    buildings[kind] = {
+      kind, name: sb.name, desc: sb.desc, flavor: sb.flavor || '', cost: sb.cost, hp: sb.hp, radius: RULES.buildingRadius,
+      unlock, shoots: sb.shoots ? { ...sb.shoots } : null, income: 0, train: null, traits: structuredClone(sb.traits || {}),
+    };
+  }
 
   return {
     id, name: spec.name, blurb: spec.blurb,
@@ -567,8 +698,9 @@ function makeFaction(id, spec) {
     palette: { ...spec.palette },
     static: structuredClone(spec.static),
     action: structuredClone(spec.action),
-    unitOrder: [...UNIT_KEYS.slice(0, 2), 'cavalry', 'ram', 'catapult', ...specialKeys],
-    buildingOrder: ['barracks', 'tower', 'mine', 'special'],
+    super: structuredClone(spec.super),
+    unitOrder: [...UNIT_KEYS, ...specialKeys],
+    buildingOrder: ['barracks', 'tower', 'mine', 'wall', 'special', 'special2'],
     units, buildings,
   };
 }
@@ -596,9 +728,14 @@ export const FACTIONS = Object.fromEntries(FACTION_ORDER.map((id) => [id, makeFa
 // An unlock card opens up the unit or building in the player's faction whose `unlock` names it,
 // so its words come from that unit or building. s_static and s_action take their words from the
 // faction's static and action. Boosts carry their own words, and the numbers they change.
+// The super card (kind 'super') unlocks the faction's super, and takes its words from it. It is
+// card 1 for everyone without it after round RULES.superRound, never offered before, and offered
+// like any unlock after.
 // ------------------------------------------------------------------------------------------------
 
 export const UPGRADES = {
+  u_veteran: { id: 'u_veteran', kind: 'unlock', max: 1 },
+  u_mage: { id: 'u_mage', kind: 'unlock', max: 1 },
   u_cavalry: { id: 'u_cavalry', kind: 'unlock', max: 1 },
   u_ram: { id: 'u_ram', kind: 'unlock', max: 1 },
   u_catapult: { id: 'u_catapult', kind: 'unlock', max: 1 },
@@ -606,6 +743,8 @@ export const UPGRADES = {
   u_special2: { id: 'u_special2', kind: 'unlock', max: 1 },
   u_special3: { id: 'u_special3', kind: 'unlock', max: 1 },
   u_building: { id: 'u_building', kind: 'unlock', max: 1 },
+  u_building2: { id: 'u_building2', kind: 'unlock', max: 1 },
+  u_super: { id: 'u_super', kind: 'super', max: 1 },
 
   b_blades: { id: 'b_blades', kind: 'boost', max: 3, amount: 0.15, name: 'Sharper Stuff',
     desc: 'Your units do 15% more harm.', flavor: 'Someone finally found the whetstone.' },
@@ -636,9 +775,9 @@ export const UPGRADES = {
 };
 
 export const UPGRADE_ORDER = [
-  'u_cavalry', 'u_ram', 'u_catapult', 'u_special1', 'u_special2', 'u_special3', 'u_building',
+  'u_veteran', 'u_mage', 'u_cavalry', 'u_ram', 'u_catapult', 'u_special1', 'u_special2', 'u_special3', 'u_building', 'u_building2',
   'b_blades', 'b_armor', 'b_boots', 'b_income', 'b_mines', 'b_towers', 'b_bricks', 'b_bunks',
-  'b_muster', 'b_quick', 'b_loot', 'b_bulk', 's_static', 's_action',
+  'b_muster', 'b_quick', 'b_loot', 'b_bulk', 's_static', 's_action', 'u_super',
 ];
 
 // ------------------------------------------------------------------------------------------------
@@ -659,7 +798,14 @@ export const UPGRADE_ORDER = [
 //   actionUse   how keen it is to use its action when it could, 0 to 1
 //   defend      how quickly it runs home when its keep is in trouble, 0 to 1
 //   plays       what a level does that those five do not say: numbers laid over the behavior they
-//               make (src/sim/bots.js, behaviour()). firstWave and waveGap are seconds.
+//               make (src/sim/bots.js, behaviour()). firstWave and waveGap are seconds. Walls are
+//               off unless a level's plays turn them on:
+//                 wallAfter   it walls its home zone once real trouble has come there this many times
+//                             (0, the usual, never)
+//                 wallRound   or from this round on, trouble or not (the usual: never)
+//                 wallTowers  but only once the towers it wants at home are up (the usual: true)
+//                 wallZones   it walls a zone it holds and has built in, too, with money to spare
+//                             (the usual: false)
 //
 // Measured against scripted people (tools/strategies.mjs, the styles and couch probes): a small
 // child should usually beat easy, a first-time parent should win about half the time against
@@ -692,7 +838,8 @@ export const DIFFICULTY = {
   // Normal gives a new player three minutes before its first wave, and two before its barracks. It
   // puts two towers where the roads come in, comes to a friend's keep with a crowd at it, visits
   // anyone digging a second mine with nobody to guard it, gathers big waves from round 2, and from
-  // round 4 it sends everyone.
+  // round 4 it sends everyone. Once its towers are up and real trouble has come home twice, or from
+  // round 6 anyway, it walls its home zone. (Easy never walls: its door stays open for a child.)
   // Against people it earns a little over half of what a person earns (it was two thirds, before the
   // towers). Without its towers, a crowd sent to stand at its door in round 2 won nineteen games in
   // twenty: it had spent its money on mines, and had nothing at home. With nobody but bots against it
@@ -700,17 +847,18 @@ export const DIFFICULTY = {
   // before: no towers to start with, and no running to a friend's keep.
   normal: { id: 'normal', name: 'Normal', desc: 'For a grown-up\'s first game. It builds towers at home and helps its friends.',
     income: 0.55, think: 1.5, partySize: 7, buildRate: 0.7, actionUse: 0.7, defend: 0.7,
-    plays: { firstWave: 180, barracksAt: 120, punish: 2, pushRound: 2, lateRound: 4, towers: 2 },
+    plays: { firstWave: 180, barracksAt: 120, punish: 2, pushRound: 2, lateRound: 4, towers: 2, wallAfter: 2, wallRound: 6 },
     bots: { income: 0.65, plays: { towers: 0, help: 0 } } },
   // Hard thinks fast, puts a tower where the road comes in, and gathers big waves from round 2. It
   // earns four fifths of what a person earns. In a game of bots alone it puts up no tower to start
   // with, and does not run to a friend's keep; the rest of its plays still hold there. Its knobs make
   // a skill of 0.9 exactly, where all-in (party B joining a big push when money is no object) would
   // only just switch on: it was measured without it, so its plays say so (turning it on needs the
-  // people probes run again).
+  // people probes run again). It walls its home zone the first time trouble comes, towers or not,
+  // or from round 4 anyway, and then a zone it holds and has built in.
   hard: { id: 'hard', name: 'Hard', desc: 'For someone who has played before. It thinks fast and misses very little.',
     income: 0.8, think: 0.6, partySize: 9, buildRate: 0.9, actionUse: 0.9, defend: 0.9,
-    plays: { punish: 2, pushRound: 2, lateRound: 4, towers: 1, allIn: false },
+    plays: { punish: 2, pushRound: 2, lateRound: 4, towers: 1, allIn: false, wallAfter: 1, wallRound: 4, wallTowers: false, wallZones: true },
     bots: { plays: { towers: 0, help: 0 } } },
 };
 export const DIFFICULTY_ORDER = ['easy', 'normal', 'hard'];

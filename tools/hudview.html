@@ -24,8 +24,11 @@
 //   &factions=men,orcs factions in seat order (the rest cycle)
 //   &seed=7  &t=90     the seed, and seconds to play forward before showing
 //   &round=3           start in the intermission before round 3
-//   &rich=1            plenty of money, and everything unlocked, for every human
-//   &armed=tower       human 1 starts holding that card (a building kind or a unit key)
+//   &rich=1            plenty of money, and everything unlocked (the super too), for every human
+//   &armed=tower       human 1 starts holding that card (a building kind, wall too, or a unit key)
+//   &hover=super       human 1 starts with the cursor on that part of the HUD: super, action, or a
+//                      party badge (0, 1, or 2), so its info box shows
+//   &ready=1           every human's action and super are ready (with &rich=1, the super is)
 //   &party=1           human 1 starts with that party picked (0 is B)
 //   &picker=party      human 1 starts with a picker open: 'party' or 'barracks'
 //   &watch=1           no humans: one spectator window
@@ -38,9 +41,9 @@
 // not, this page draws the ground itself, with plain dots for units, and the bots stay home.
 import { MAPS } from '../src/sim/maps.js';
 import { createGame } from '../src/sim/game.js';
-import { FACTION_ORDER, FACTIONS, BUILD_KINDS, PLAYER_COLORS } from '../src/sim/config.js';
+import { FACTION_ORDER, FACTIONS, PLAYER_COLORS } from '../src/sim/config.js';
 import { Input } from '../src/input.js';
-import { createController, createSpectator } from '../src/ui/controller.js';
+import { createController, createSpectator, toWorld } from '../src/ui/controller.js';
 import { createHud } from '../src/ui/hud.js';
 import { createTerrain } from '../src/gfx/terrain.js';
 import { drawBuilding } from '../src/gfx/sprites.js';
@@ -134,11 +137,19 @@ const stepSim = (seconds) => {
 };
 if (num('t', 0) > 0) stepSim(num('t', 0));
 if (q.get('rich') === '1') for (let i = 0; i < humans; i++) { game.grant(i, 5000); game.unlock(i, 'all'); }
+if (q.get('ready') === '1') for (let i = 0; i < humans; i++) { game.players[i].action.cooldown = 0; game.players[i].super.cooldown = 0; }
 if (num('round', 0) >= 2) game.skipTo(Math.floor(num('round', 0)));
 const c0 = controllers[0];
 if (c0) {
   const armed = q.get('armed');
-  if (armed) c0.arm(BUILD_KINDS.includes(armed) ? 'building' : 'unit', armed);
+  if (armed) c0.arm(FACTIONS[game.players[0].faction].buildings[armed] ? 'building' : 'unit', armed);
+  // The cursor on a part of the HUD, put there once the layout is known.
+  const hover = q.get('hover');
+  if (hover) {
+    const L = hud.layout(c0.view, game);
+    const r = hover === 'super' ? L.super : hover === 'action' ? L.action : L.parties[Number(hover)] || null;
+    if (r) { const w = toWorld(c0.view, r.x + r.w / 2, r.y + r.h / 2); c0.pointAt(w.x, w.y); }
+  }
   if (q.has('party')) c0.view.party = Math.max(0, Math.min(2, Math.floor(num('party', 0))));
   if (q.get('picker') === 'party') c0.openPartyPicker(c0.view.party ?? 0);
   if (q.get('picker') === 'barracks') {
@@ -175,7 +186,16 @@ function plainWorld(ctx, view, time) {
     ctx.strokeStyle = z.owner === null ? 'rgba(250,249,246,0.6)' : PLAYER_COLORS[z.owner].main;
     ctx.stroke();
   }
-  const armed = view.armed && view.armed.kind === 'building';
+  // The Wall card lights the ring of the zone under the cursor, and no spots.
+  if (view.hoverZone !== null && view.hoverZone !== undefined && game.zones[view.hoverZone]) {
+    const z = game.zones[view.hoverZone], plan = game.wallPlan(z.index);
+    ctx.beginPath();
+    ctx.arc(z.x, z.y, plan ? plan.r : z.r, 0, Math.PI * 2);
+    ctx.lineWidth = 9;
+    ctx.strokeStyle = me !== null && game.canWall(me, z.index).ok ? '#32cd32' : '#e0453a';
+    ctx.stroke();
+  }
+  const armed = view.armed && view.armed.kind === 'building' && view.armed.key !== 'wall';
   for (const s of game.spots) {
     if (s.building !== null) continue;
     const ok = armed && me !== null && game.canBuild(me, s.index);

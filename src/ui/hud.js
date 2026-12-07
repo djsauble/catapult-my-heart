@@ -12,11 +12,17 @@
 // ctx is in CSS pixels. Everything is scaled by one number taken from the window's size, so the same
 // layout works from a 640 x 360 quarter of a small screen up to a whole 1920 x 1080 one. The design
 // is drawn for a 960 x 540 window; text is never under 10 px, and never under 13 px at 960 wide.
-// A short window (isCompact) gets a compact layout: one row at the top, one strip at the bottom.
+// A short window (isCompact) gets a compact layout: one row at the top, one strip at the bottom,
+// with the building cards on a row over the unit cards where they will not all fit in one.
 // A narrow one (isNarrow: two players side by side on a 720p screen) gets the compact layout too,
 // with the party badges on a row of their own over the cards, so it can all be drawn bigger.
+// A full layout puts the buildings over the units, and wraps the units on to a third row where
+// the panel would meet the dock. Cards never get smaller to fit: they take another row.
+// The dock: three party badges, the action, and the super's badge, once its card is taken. The
+// cards keep clear of the super's place from the start, so they never move when it comes.
 //
-// Beyond SPEC2 C.3, layout() also gives: compact (true or false); narrow (true or false); clear,
+// Beyond SPEC2 C.3, layout() also gives: super (the super's badge, or null while its card is not
+// taken); compact (true or false); narrow (true or false); clear,
 // the band of world between the HUD's top and bottom, { x, y, w, h } (the controller frames home
 // and roads in it); news, where the news toasts hang right now ({ x, y, w, h, n }, or null when
 // none show); banner, where a picker's banner hangs; and dock, top, money, hint, info, and blocks
@@ -43,6 +49,7 @@ const MUTED = '#c9c3b8';
 const SHORT = '#ff9c8f';     // a cost you cannot pay yet
 const OUTLINE = '#1d1b1a';
 const CARD = '#4a4644';
+const GOLD = '#e3b23c';      // the super, ready
 // The parties' colors, lightened, for words on a dark panel.
 const PARTY_TEXT = ['#ff9488', '#ffd95e', '#8fc3ff'];
 
@@ -142,6 +149,47 @@ export function isCompact(rect) {
   return isNarrow(rect) || 268 * fitScale(rect) > 0.32 * finite(rect && rect.h, 540);
 }
 
+// The cards in rows: [[card, ...], ...]. With oneRow, all of them in one row if that fits in room
+// (px, the panel's pads included), the kinds a little apart. Otherwise each kind starts a row of
+// its own, and a kind too long for room goes on in the next row: six buildings over ten units, or
+// over seven units and the other three.
+function cardRows(list, { room, cw, gap, pad, group, oneRow }) {
+  const kinds = [];
+  for (const c of list) if (!kinds.includes(c.kind)) kinds.push(c.kind);
+  const n = list.length;
+  if (oneRow && n && pad * 2 + n * cw + (n - 1) * gap + (kinds.length - 1) * group <= room + 0.01) return [list];
+  const most = Math.max(1, Math.floor((room - pad * 2 + gap) / (cw + gap) + 1e-6));
+  const rows = [];
+  for (const k of kinds) {
+    const of = list.filter((c) => c.kind === k);
+    for (let i = 0; i < of.length; i += most) rows.push(of.slice(i, i + most));
+  }
+  return rows.length ? rows : [[]];
+}
+
+// Lays rows of cards into out, in a panel with its left edge at x and its bottom at bottom.
+// Gives the panel.
+function placeCards(out, rows, { x, bottom, cw, ch, gap, pad, group, rowGap }) {
+  let widest = cw;
+  for (const row of rows) {
+    let w = 0, last = null;
+    for (const c of row) { if (last && last !== c.kind) w += group; w += cw + gap; last = c.kind; }
+    widest = Math.max(widest, w - gap);
+  }
+  const h = pad * 2 + rows.length * ch + (rows.length - 1) * rowGap;
+  const panel = { x, y: bottom - h, w: widest + pad * 2, h };
+  rows.forEach((row, r) => {
+    let cx = x + pad, last = null;
+    for (const c of row) {
+      if (last && last !== c.kind) cx += group;
+      out.push({ ...c, x: cx, y: panel.y + pad + r * (ch + rowGap), w: cw, h: ch });
+      cx += cw + gap;
+      last = c.kind;
+    }
+  });
+  return panel;
+}
+
 function layoutFor(view, game) {
   const W = view.rect.w, H = view.rect.h;
   const s = hudScale(view.rect);
@@ -178,7 +226,7 @@ function layoutFor(view, game) {
   const hintH = (compact ? 30 : 32) * s;
   const hint = { x: m, y: H - m - hintH, w: W - 2 * m, h: hintH };
   const out = {
-    scale: s, compact, narrow, cards: [], parties: [], action: null, minimap, upgrades: [], panel: null, dock: null,
+    scale: s, compact, narrow, cards: [], parties: [], action: null, super: null, minimap, upgrades: [], panel: null, dock: null,
     top, money, hint, info: null, blocks: [minimap, top], clear: null, banner: null, news: null,
   };
   if (spectator) {
@@ -187,45 +235,44 @@ function layoutFor(view, game) {
   }
 
   const list = cardList(game, view.player);
+  const me = game.players[view.player];
+  const hasSuper = !!(me && me.super && me.super.unlocked);
   let panel, dock;
   if (compact) {
-    // One strip: every card in one row (buildings, a little gap, then units), and the dock beside it.
+    // One strip at the bottom: the cards (buildings, a little gap, then units) and the dock beside
+    // them. Where one row of cards will not fit beside the dock, the buildings go on a row over the
+    // units. A narrow window has no room for the dock beside the cards, so it sits on a row above.
     const sh = 66 * s;
-    const sy = hint.y - 5 * s - sh;
-    const cw = 42 * s, ch = 56 * s, gap = 3 * s, pad = 5 * s, group = 4 * s;
-    let x = m + pad, last = null;
-    for (const c of list) {
-      if (last && last !== c.kind) x += group;
-      out.cards.push({ ...c, x, y: sy + pad, w: cw, h: ch });
-      x += cw + gap;
-      last = c.kind;
-    }
-    panel = { x: m, y: sy, w: x - gap + pad - m, h: sh };
-    // A narrow window has no room for the dock beside the cards, so it sits on a row above them.
-    const bw = 84 * s, dg = 4 * s;
-    const dy = narrow ? sy - 4 * s - sh : sy;
-    dock = { x: W - m - (bw * 4 + dg * 3), y: dy, w: bw * 4 + dg * 3, h: sh };
+    const cw = 42 * s, ch = 56 * s, gap = 3 * s, pad = 5 * s, group = 4 * s, rowGap = 4 * s;
+    const bw = 84 * s, sw = 100 * s, dg = 4 * s;
+    // The cards keep clear of the super's badge from the first second, so they stay put when it comes.
+    const room = narrow ? W - 2 * m : W - 2 * m - (bw * 4 + sw + dg * 4) - 6 * s;
+    const rows = cardRows(list, { room, cw, gap, pad, group, oneRow: true });
+    panel = placeCards(out.cards, rows, { x: m, bottom: hint.y - 5 * s, cw, ch, gap, pad, group, rowGap });
+    const dw = bw * 4 + dg * 3 + (hasSuper ? dg + sw : 0);
+    const dy = narrow ? panel.y - 4 * s - sh : hint.y - 5 * s - sh;
+    dock = { x: W - m - dw, y: dy, w: dw, h: sh };
     out.parties = [0, 1, 2].map((party) => ({ party, x: dock.x + party * (bw + dg), y: dy, w: bw, h: sh }));
     out.action = { x: dock.x + 3 * (bw + dg), y: dy, w: bw, h: sh };
-    out.info = { x: panel.x, y: dy - 4 * s - 70 * s, w: panel.w, h: 70 * s };
-    out.clear = { x: 0, y: m + 44 * s, w: W, h: dy - 4 * s - (m + 44 * s) };
+    if (hasSuper) out.super = { x: out.action.x + bw + dg, y: dy, w: sw, h: sh };
+    const shelf = Math.min(panel.y, dy);
+    out.info = { x: panel.x, y: shelf - 4 * s - 70 * s, w: panel.w, h: 70 * s };
+    out.clear = { x: 0, y: m + 44 * s, w: W, h: shelf - 4 * s - (m + 44 * s) };
   } else {
-    // The panel: the building row over the unit row.
+    // The panel: the building row over the unit row. Where that is too wide to sit beside the
+    // dock, a row wraps on to the next, so the units take two rows.
     const cw = 50 * s, ch = 62 * s, gap = 4 * s, pad = 8 * s, rowGap = 6 * s;
-    const buildings = list.filter((c) => c.kind === 'building');
-    const units = list.filter((c) => c.kind === 'unit');
-    const cols = Math.max(buildings.length, units.length, 1);
-    panel = { x: m, y: 0, w: cols * cw + (cols - 1) * gap + pad * 2, h: ch * 2 + rowGap + pad * 2 };
-    panel.y = hint.y - 6 * s - panel.h;
-    buildings.forEach((c, i) => out.cards.push({ ...c, x: panel.x + pad + i * (cw + gap), y: panel.y + pad, w: cw, h: ch }));
-    units.forEach((c, i) => out.cards.push({ ...c, x: panel.x + pad + i * (cw + gap), y: panel.y + pad + ch + rowGap, w: cw, h: ch }));
+    const bw = 102 * s, bh = 118 * s, aw = 112 * s, sw = 96 * s, dg = 6 * s;
+    const room = W - 2 * m - (bw * 3 + aw + sw + dg * 4) - 8 * s;
+    const rows = cardRows(list, { room, cw, gap, pad, group: 0, oneRow: false });
+    panel = placeCards(out.cards, rows, { x: m, bottom: hint.y - 6 * s, cw, ch, gap, pad, group: 0, rowGap });
 
-    // The dock: three party badges and the action button.
-    const bw = 102 * s, bh = 118 * s, aw = 112 * s, dg = 6 * s;
-    dock = { x: 0, y: hint.y - 6 * s - bh, w: bw * 3 + aw + dg * 3, h: bh };
+    // The dock: three party badges, the action button, and the super's badge once its card is taken.
+    dock = { x: 0, y: hint.y - 6 * s - bh, w: bw * 3 + aw + dg * 3 + (hasSuper ? dg + sw : 0), h: bh };
     dock.x = W - m - dock.w;
     out.parties = [0, 1, 2].map((party) => ({ party, x: dock.x + party * (bw + dg), y: dock.y, w: bw, h: bh }));
     out.action = { x: dock.x + 3 * (bw + dg), y: dock.y, w: aw, h: bh };
+    if (hasSuper) out.super = { x: out.action.x + aw + dg, y: dock.y, w: sw, h: bh };
 
     // The info box sits on top of the panel when there is a card to tell about.
     out.info = { x: panel.x, y: panel.y - 6 * s - 78 * s, w: panel.w, h: 78 * s };
@@ -525,6 +572,10 @@ function boostPicture(ctx, id, faction, color, cx, cy, size) {
       drawCurrency(ctx, faction, cx + S * 0.16, cy + S * 0.14, S * 0.46);
       drawCurrency(ctx, faction, cx, cy - S * 0.14, S * 0.5);
       break;
+    case 'u_super': // the faction's crest, with a gold star over its shoulder
+      drawCrest(ctx, faction, cx - S * 0.06, cy + S * 0.04, S * 0.8);
+      star(ctx, cx + S * 0.3, cy - S * 0.28, S * 0.2, GOLD, Math.max(1, S / 60));
+      break;
     case 'b_mines': drawIcon(ctx, faction, 'mine', color, cx, cy, S * 0.9); break;
     case 'b_towers': drawIcon(ctx, faction, 'tower', color, cx, cy, S * 0.9); break;
     case 'b_bricks': drawIcon(ctx, faction, 'keep', color, cx, cy, S * 0.9); break;
@@ -551,6 +602,8 @@ export function unitNote(def) {
   if (t.keg) return 'Goes boom.';
   if (t.bonus && t.bonus.mounted) return 'Strong against riders.';
   if (t.bonus && (t.bonus.archer || t.bonus.siege)) return 'Strong against archers and siege.';
+  if (t.hex) return t.hex.frogChance > 0 ? 'Casts from afar. Sometimes makes a frog.' : 'Casts from afar.';
+  if (def.base === 'veteran') return 'Tough, and hits hard.';
   if (def.vsBuildings >= 1.5) return 'Great against buildings.';
   if (def.range >= 250) return 'Shoots very far.';
   if (t.splash) return 'Hits a crowd.';
@@ -907,6 +960,12 @@ function cardUnder(view) {
   return h && h.type === 'card' ? h : null;
 }
 
+// How many of a building a player has standing. A wall counts once, however many gates it has.
+function ownedCount(game, p, key) {
+  if (key === 'wall') return (game.walls || []).filter((w) => w && !w.dead && w.owner === p.id).length;
+  return p.owned ? p.owned[key] || 0 : 0;
+}
+
 function drawPanel(ctx, view, game, L, s, p) {
   panel(ctx, L.panel, s);
   const hov = cardUnder(view);
@@ -962,8 +1021,9 @@ function drawPanel(ctx, view, game, L, s, p) {
       text(ctx, HUD_WORDS.fresh, tag.x + tag.w / 2, tag.y + tag.h / 2 + 1, tf, OUTLINE, 'center');
     }
     // How many of this building we have: a little number in the corner.
-    if (c.kind === 'building' && !c.locked && p.owned && p.owned[c.key] > 0) {
-      const n = String(p.owned[c.key]);
+    const have = c.kind === 'building' && !c.locked ? ownedCount(game, p, c.key) : 0;
+    if (have > 0) {
+      const n = String(have);
       const rr = (tight ? 7 : 9) * s;
       ctx.beginPath();
       ctx.arc(x + w - rr + 1 * s, y + rr - 1 * s, rr, 0, Math.PI * 2);
@@ -1011,11 +1071,38 @@ function drawActionInfo(ctx, view, game, L, s, p) {
   for (const line of alwaysLines) { text(ctx, line, box.x + pad, y, lf, MUTED); y += lineH; }
 }
 
+// The super: its name, what it does, and how long it takes to come back, in a box over the dock.
+// Shown while the cursor rests on its badge, or while it is in hand. Its words are long, and it
+// comes seldom, so even a compact box gives them two lines.
+function drawSuperInfo(ctx, view, game, L, s, p) {
+  const f = FACTIONS[p.faction];
+  if (!f || !f.super || !L.dock) return;
+  const pad = 10 * s;
+  const w = L.dock.w;
+  const lf = font(15, s);
+  const nf = font(L.compact ? 17 : 18, s, { bold: true });
+  const desc = wrap(ctx, f.super.desc || '', w - pad * 2, lf, L.compact ? 2 : 3);
+  const back = HUD_WORDS.comesBack(Math.round(finite(p.super && p.super.max, f.super.cooldown)));
+  const lineH = 18 * s;
+  const h = pad + 22 * s + (desc.length + 1) * lineH + pad * 0.4;
+  const box = { x: L.dock.x + L.dock.w - w, y: L.dock.y - (L.compact ? 4 : 6) * s - h, w, h };
+  panel(ctx, box, s, { border: GOLD });
+  text(ctx, fit(ctx, f.super.name, box.w - pad * 2 - 30 * s, nf), box.x + pad, box.y + pad + 9 * s, nf);
+  star(ctx, box.x + box.w - pad - 11 * s, box.y + pad + 9 * s, 11 * s, GOLD, s);
+  let y = box.y + pad + 22 * s + lineH / 2;
+  for (const line of desc) { text(ctx, line, box.x + pad, y, lf, PAPER); y += lineH; }
+  const bf = font(15, s, { italic: true });
+  text(ctx, fit(ctx, back, box.w - pad * 2, bf), box.x + pad, y, bf, MUTED);
+}
+
 // The name, one-line description, and cost of the card in hand (else the card under the cursor).
-// With the cursor on the action button, or the action in hand, the action's own box instead.
+// With the cursor on the action button, or the action in hand, the action's own box instead, and
+// the same for the super.
 function drawInfo(ctx, view, game, L, s, p) {
   const hov = cardUnder(view);
-  if (view.aiming || (view.hoverHud && view.hoverHud.type === 'action')) { drawActionInfo(ctx, view, game, L, s, p); return; }
+  const hudType = view.hoverHud && view.hoverHud.type;
+  if ((view.aiming && view.aimingSuper) || hudType === 'super') { drawSuperInfo(ctx, view, game, L, s, p); return; }
+  if (view.aiming || hudType === 'action') { drawActionInfo(ctx, view, game, L, s, p); return; }
   const card = view.armed || (hov ? { kind: hov.kind, key: hov.key } : null);
   if (!card || (card.kind !== 'building' && card.kind !== 'unit')) return;
   const f = FACTIONS[p.faction];
@@ -1026,8 +1113,7 @@ function drawInfo(ctx, view, game, L, s, p) {
   // A compact box has one line of description; the rest is cut short with "...".
   const lines = L.compact ? [fit(ctx, def.desc || '', r.w - pad * 2, font(15, s))] : wrap(ctx, def.desc || '', r.w - pad * 2, font(15, s), 2);
   let note = '';
-  if (card.kind === 'building') note = p.owned && p.owned[card.key] ? HUD_WORDS.youHave(p.owned[card.key]) : '';
-  else note = unitNote(def);
+  if (card.kind === 'building') { const n = ownedCount(game, p, card.key); note = n ? HUD_WORDS.youHave(n) : ''; } else note = unitNote(def);
   const hasPips = card.kind === 'unit';
   const lineH = 18 * s;
   // The meters, measured first, so the note can go beside them or on a line of its own.
@@ -1194,6 +1280,90 @@ function drawDock(ctx, view, game, L, s, p, kind) {
     ctx.strokeStyle = PAPER;
     ctx.stroke();
   }
+  drawSuper(ctx, view, L, s, p, kind);
+}
+
+// The super's badge, beside the action, once its card is taken: its button, a gold star, the same
+// shrinking wipe as the action's while it comes back, and its name. Gold, not paper, when ready:
+// it is the bigger button. Lime while it is in hand, or while one that lasts is still going.
+function drawSuper(ctx, view, L, s, p, kind) {
+  const r = L.super;
+  const f = FACTIONS[p.faction];
+  if (!r || !f || !f.super || !p.super) return;
+  const sp = p.super;
+  const tight = L.compact;
+  const ready = sp.cooldown <= 0;
+  const hov = view.hoverHud;
+  const aiming = !!view.aiming && !!view.aimingSuper;
+  const on = finite(sp.active) > 0;
+  panel(ctx, r, s, { border: aiming || on ? LIME : ready ? GOLD : 'rgba(250,249,246,0.6)', lw: aiming ? 4 : ready ? 3.5 : 2.5, fill: ready ? 'rgba(74,70,68,0.95)' : PANEL });
+  const pad = (tight ? 6 : 8) * s;
+  // A pad's Back is a slim pill, so it is drawn a size up from the action's round A, to keep its word big enough.
+  const g = 26 * s;
+  const gy = tight ? r.y + 17 * s : r.y + pad + g / 2;
+  const gw = drawGlyph(ctx, kind, 'super', r.x + pad, gy, g);
+  const cx = r.x + r.w / 2;
+  if (!ready) {
+    const share = clamp(sp.cooldown / Math.max(1, finite(sp.max, 1)), 0, 1);
+    ctx.save();
+    rrect(ctx, r.x + 3 * s, r.y + 3 * s, r.w - 6 * s, r.h - 6 * s, 5 * s);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(20,19,18,0.62)';
+    const wh = (r.h - 6 * s) * share;
+    ctx.fillRect(r.x, r.y + r.h - 3 * s - wh, r.w, wh);
+    ctx.restore();
+  }
+  if (tight) {
+    // Beside the button: a small gold star once it is ready, and the seconds to wait till then.
+    // Under them, its name, in lime once it is ready.
+    const right = r.x + r.w - pad;
+    if (ready) {
+      const st = 18 * s;
+      if (right - (r.x + pad + gw) >= st + 4 * s) star(ctx, right - st / 2, gy, st / 2, GOLD, s);
+    } else text(ctx, String(Math.ceil(sp.cooldown)), right, gy + 1, font(16, s, { bold: true }), PAPER, 'right');
+    // Bold if its longest word fits; 'Overgrowth' in a quarter of a small screen does not.
+    let nf = font(14, s, { bold: true });
+    const longest = f.super.name.split(' ').reduce((w, word) => Math.max(w, widthOf(ctx, word, nf)), 0);
+    if (longest > r.w - pad * 1.5) nf = font(14, s);
+    const lines = wrap(ctx, f.super.name, r.w - pad * 1.5, nf, 2);
+    let y = r.y + (lines.length > 1 ? 39 : 46) * s;
+    for (const line of lines) { text(ctx, line, cx, y, nf, ready ? LIME : PAPER, 'center'); y += 15 * s; }
+  } else {
+    // The middle: the seconds while it comes back, or a big gold star once it is ready. Its name under that.
+    const my = r.y + 56 * s;
+    if (!ready) text(ctx, String(Math.ceil(sp.cooldown)), cx, my, font(24, s, { bold: true }), PAPER, 'center');
+    else star(ctx, cx, my, 15 * s, GOLD, s);
+    let nf = font(15, s, { bold: true });
+    const longest = f.super.name.split(' ').reduce((w, word) => Math.max(w, widthOf(ctx, word, nf)), 0);
+    if (longest > r.w - pad * 2) nf = font(15, s);
+    const lines = wrap(ctx, f.super.name, r.w - pad * 1.5, nf, 2);
+    let ny = r.y + r.h - pad - 8 * s - (lines.length - 1) * 17 * s;
+    for (const line of lines) { text(ctx, line, cx, ny, nf, PAPER, 'center'); ny += 17 * s; }
+  }
+  if (hov && hov.type === 'super' && !aiming) {
+    rrect(ctx, r.x + 1 * s, r.y + 1 * s, r.w - 2 * s, r.h - 2 * s, 6 * s);
+    ctx.lineWidth = Math.max(1.5, 2 * s);
+    ctx.strokeStyle = PAPER;
+    ctx.stroke();
+  }
+}
+
+// A five-pointed star with a dark edge.
+function star(ctx, cx, cy, r, fill, s) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const rr = i % 2 ? r * 0.45 : r;
+    const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
+    if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.2, 1.8 * s);
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = OUTLINE;
+  ctx.stroke();
 }
 
 // ---- the banner, while a picker is open ---------------------------------------------------------
@@ -1471,7 +1641,7 @@ function drawCursor(ctx, view, game, L, s, p, time) {
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
   if (!onHud && view.aiming) {
-    // A target: two rings and four ticks.
+    // A target: two rings and four ticks. The action's wears the crest, and the super's a gold star.
     ring(ctx, x, y, S * 0.55, col, lw);
     ring(ctx, x, y, S * 0.16, col, lw);
     for (let k = 0; k < 4; k++) {
@@ -1486,8 +1656,9 @@ function drawCursor(ctx, view, game, L, s, p, time) {
       ctx.strokeStyle = col.main;
       ctx.stroke();
     }
-    drawCrest(ctx, p.faction, x + S * 0.75, y + S * 0.75, S * 0.7);
-  } else if (armed && armed.kind === 'building') {
+    if (view.aimingSuper) star(ctx, x + S * 0.75, y + S * 0.75, S * 0.34, GOLD, s);
+    else drawCrest(ctx, p.faction, x + S * 0.75, y + S * 0.75, S * 0.7);
+  } else if (armed && armed.kind === 'building' && armed.key !== 'wall') {
     // A ring where the building will go, with its picture riding along.
     const pulse = 1 + 0.06 * Math.sin(time * 6);
     ring(ctx, x, y, S * 0.62 * pulse, col, lw);
@@ -1516,6 +1687,9 @@ function drawCursor(ctx, view, game, L, s, p, time) {
       ctx.moveTo(px2 - S * 0.1, py2); ctx.lineTo(px2 + S * 0.1, py2);
       ctx.moveTo(px2, py2 - S * 0.1); ctx.lineTo(px2, py2 + S * 0.1);
       ctx.stroke();
+    } else if (armed && armed.kind === 'building') {
+      // The Wall: it goes round the zone under the cursor, so no ring on a spot, only its picture.
+      rider(ctx, p, armed.key, x + S * 0.95, y + S * 0.95, S * 0.9, col, s);
     } else if (!onHud && view.party !== null && view.party !== undefined) {
       // The picked party's pennant, carried on the cursor's tail.
       partyFlag(ctx, view.party, x + S * 0.52, y + S * 0.98, S * 0.95, s);

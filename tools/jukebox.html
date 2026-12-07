@@ -103,7 +103,8 @@
 
 <script type="module">
   import { GameAudio, TRACKS, TRACK_ORDER, SFX_NAMES } from '../src/audio/audio.js';
-  import { HORN_LABELS } from '../src/audio/sfx.js';
+  import { HORN_LABELS, SUPER_LABELS } from '../src/audio/sfx.js';
+  import { SUPER_IDS } from '../src/audio/events.js';
   import { measure } from '../src/audio/meter.js';
   import { scoreFor, songStep } from '../src/audio/score.js';
 
@@ -162,27 +163,36 @@
     $('horns').append(b);
   }
 
-  // ---- Sound effects, in groups
+  // ---- Sound effects, in groups: [title, names, a hint or '', wide buttons for long labels]
   const GROUPS = [
     ['Buttons and menus', ['ui_move', 'ui_pick', 'ui_back', 'denied', 'count', 'ready', 'coin', 'upgrade', 'recruit', 'order', 'alert', 'alert_keep']],
     ['Fighting', ['swing', 'thwack', 'bonk', 'thunk', 'twang', 'crossbow', 'toss', 'launch', 'cannon', 'bardnote', 'pop',
-      'fwoosh', 'ice', 'tink', 'zap', 'sizzle', 'stink', 'wheee', 'boing', 'dodge', 'heal', 'poof', 'poof_big']],
+      'fwoosh', 'ice', 'tink', 'zap', 'sizzle', 'stink', 'wheee', 'boing', 'fwip', 'sparkle', 'ribbit', 'dodge', 'heal', 'poof', 'poof_big']],
     ['Buildings', ['hammer', 'built', 'thud', 'clonk', 'crumble', 'keep_fall']],
+    ['Walls', ['wall_fall'], 'A gate goes up and takes hits like any building. When one falls, the whole wall comes down with it.'],
     ['Blasts', ['boom', 'keg', 'boom_big', 'rumble', 'burst']],
     ['News', ['capture', 'round_end', 'round_start', 'exiled', 'eliminated', 'win', 'lose']],
     ['Faction actions', ['act_storm', 'act_quake', 'act_call', 'act_frenzy', 'act_tangle', 'act_meteor']],
+    ['Super abilities', [...SUPER_IDS.map((id) => `super_${id}`), 'super_ready'],
+      'One for each faction, and a chime for when yours is ready again.', true],
   ];
+  const LABELS = {
+    ...Object.fromEntries(SUPER_IDS.map((id) => [`super_${id}`, SUPER_LABELS[id]])),
+    super_ready: 'Your super is ready again: two chords and a shimmer',
+  };
   const listed = new Set(GROUPS.flatMap(([, names]) => names));
   const others = SFX_NAMES.filter((n) => !listed.has(n) && !n.startsWith('horn'));
   if (others.length) GROUPS.push(['Everything else', others]);
-  for (const [title, names] of GROUPS) {
-    const grid = make('div', { className: 'grid' });
+  for (const [title, names, hint, wide] of GROUPS) {
+    const grid = make('div', { className: wide ? 'grid horns' : 'grid' });
     for (const name of names) {
-      const b = make('button', { type: 'button', textContent: name.replace(/_/g, ' ') });
+      const b = make('button', { type: 'button', textContent: LABELS[name] || name.replace(/_/g, ' ') });
       b.addEventListener('click', async () => { await audio.resume(); audio.sfx(name); });
       grid.append(b);
     }
-    $('effects').append(make('h3', { textContent: title }), grid);
+    $('effects').append(make('h3', { textContent: title }));
+    if (hint) $('effects').append(make('p', { className: 'hint', textContent: hint }));
+    $('effects').append(grid);
   }
 
   // ---- Now playing, and the karaoke line
@@ -228,7 +238,9 @@
     return { name, ...measure([buf.getChannelData(0), buf.getChannelData(1)], RATE, { window: 0.05 }) };
   }
 
-  // A fight of a couple of hundred units, as events, frame by frame, rendered offline.
+  // A fight of a couple of hundred units, as events, frame by frame, rendered offline. Mages hex
+  // and now and then make a frog, and in the middle of it all, a super goes off and a wall falls.
+  // heard: every sound that got through the din at least once.
   async function measureBrawl({ seconds = 8, units = 200, music = 'volcano' } = {}) {
     const ctx = new OfflineAudioContext(2, RATE * seconds, RATE);
     const a = new GameAudio({ seed: 3 });
@@ -236,7 +248,11 @@
     if (music) { a.setMusic(music); a.scheduleTo(seconds); }
     let seed = 1;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    const kinds = ['arrow', 'bolt', 'rock', 'acorn', 'fire', 'ice', 'spark', 'note', 'pod', 'log', 'goblin', 'stink'];
+    const kinds = ['arrow', 'bolt', 'rock', 'acorn', 'fire', 'ice', 'spark', 'note', 'pod', 'log', 'goblin', 'stink', 'hex'];
+    // One unit in twenty is a frog just now, so the hexes that land on them say so.
+    const game = { players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'bot' }], unitById: (id) => ({ type: 'conscript', status: { frog: id % 20 === 0 ? 2 : 0 } }) };
+    const news = { [Math.round(seconds * 0.3 * 60)]: { type: 'super', player: 0, id: 'shock', x: 1, y: 1 },
+      [Math.round(seconds * 0.6 * 60)]: { type: 'breach', zone: 1, owner: 1, by: 0, x: 1, y: 1, r: 130 } };
     let events = 0;
     for (let f = 0; f < seconds * 60; f++) {
       const list = [];
@@ -244,17 +260,20 @@
       for (let i = 0; i < units / 70; i++) {
         const k = rnd() < 0.5 ? 'melee' : kinds[Math.floor(rnd() * kinds.length)];
         list.push({ type: 'attack', unit: i, owner: 0, kind: k, x: 100, y: 100 });
+        if (k === 'hex') list.push({ type: 'boom', x: 100, y: 100, r: 30, kind: 'hex' });
         list.push({ type: 'hit', x: 100, y: 100, kind: k, target: Math.floor(rnd() * 999), building: rnd() < 0.1, dmg: 10 });
       }
       if (rnd() < 0.12) list.push({ type: 'death', unit: 1, owner: 1, faction: 'orcs', unitType: rnd() < 0.2 ? 'ogre' : 'conscript', x: 1, y: 1, by: 0 });
       if (rnd() < 0.02) list.push({ type: 'boom', x: 1, y: 1, r: 120, kind: ['keg', 'meteor', 'cannon', 'burst'][Math.floor(rnd() * 4)] });
       if (rnd() < 0.03) list.push({ type: 'zap', fromX: 0, fromY: 0, toX: 1, toY: 1, x: 1, y: 1 });
+      if (news[f]) list.push(news[f]);
       events += list.length;
-      a.onEvents(list, { at: f / 60, audible: () => true });
+      a.onEvents(list, { at: f / 60, audible: () => true, game });
     }
     const buf = await ctx.startRendering();
     const m = measure([buf.getChannelData(0), buf.getChannelData(1)], RATE, { skip: 0.5 });
-    return { units, events, played: a.throttle.played, skipped: a.throttle.skipped, ...m };
+    const heard = [...a.throttle.last.keys()];
+    return { units, events, played: a.throttle.played, skipped: a.throttle.skipped, heard, ...m };
   }
 
   // Every song with the whole band in, and then the songs that follow the fight at a calm 0.3,
@@ -306,26 +325,30 @@
     };
   }
 
-  // The table on this page.
+  // The table on this page. songs: false checks only the sound effects, which is much quicker.
+  // A cell in a dark box is a problem. When it is done, the body says data-check="done", and
+  // data-bad="<how many dark boxes>".
   function cell(v, bad = false) { return make('td', { textContent: String(v), className: bad ? 'bad' : '' }); }
-  $('check').addEventListener('click', async () => {
+  async function checkMix({ songs = true } = {}) {
     $('check').disabled = true;
     $('checkStatus').textContent = 'Rendering. This takes a little while.';
     $('report').textContent = '';
+    document.body.dataset.check = 'running';
     try {
-      const songs = await measureAll({ seconds: 30 });
-      const t = make('table');
-      t.append(make('tr', {}, ['Song', 'Peak', 'RMS dB', 'Quietest half-second', 'Loudest', 'Silent', 'DC', 'Bass', 'Mids', 'Highs']
-        .map((h) => make('th', { textContent: h }))));
-      for (const m of songs) {
-        t.append(make('tr', {}, [
-          cell(m.intensity < 1 ? `${TRACKS[m.id].title} (calm)` : TRACKS[m.id].title), cell(round(m.peak, 3), m.peak >= 1), cell(round(m.rmsDb)),
-          cell(round(m.windowRmsDb.min)), cell(round(m.windowRmsDb.max)), cell(m.silentWindows, m.silentWindows > 0),
-          cell(m.dc.toExponential(1), Math.abs(m.dc) > 0.005),
-          cell(`${Math.round(m.bands.bass * 100)}%`), cell(`${Math.round(m.bands.mids * 100)}%`), cell(`${Math.round(m.bands.highs * 100)}%`),
-        ]));
+      if (songs) {
+        const t = make('table');
+        t.append(make('tr', {}, ['Song', 'Peak', 'RMS dB', 'Quietest half-second', 'Loudest', 'Silent', 'DC', 'Bass', 'Mids', 'Highs']
+          .map((h) => make('th', { textContent: h }))));
+        for (const m of await measureAll({ seconds: 30 })) {
+          t.append(make('tr', {}, [
+            cell(m.intensity < 1 ? `${TRACKS[m.id].title} (calm)` : TRACKS[m.id].title), cell(round(m.peak, 3), m.peak >= 1), cell(round(m.rmsDb)),
+            cell(round(m.windowRmsDb.min)), cell(round(m.windowRmsDb.max)), cell(m.silentWindows, m.silentWindows > 0),
+            cell(m.dc.toExponential(1), Math.abs(m.dc) > 0.005),
+            cell(`${Math.round(m.bands.bass * 100)}%`), cell(`${Math.round(m.bands.mids * 100)}%`), cell(`${Math.round(m.bands.highs * 100)}%`),
+          ]));
+        }
+        $('report').append(make('h3', { textContent: 'Songs, 30 seconds each. Calm means a quiet fight.' }), t);
       }
-      $('report').append(make('h3', { textContent: 'Songs, 30 seconds each. Calm means a quiet fight.' }), t);
       const s = make('table');
       s.append(make('tr', {}, ['Sound', 'Peak', 'RMS dB', 'Rings for (s)'].map((h) => make('th', { textContent: h }))));
       for (const name of SFX_NAMES) {
@@ -338,10 +361,18 @@
       $('checkStatus').textContent = `That went wrong: ${err.message}`;
     } finally {
       $('check').disabled = false;
+      document.body.dataset.bad = String(document.querySelectorAll('#report td.bad').length);
+      document.body.dataset.check = 'done';
     }
-  });
+  }
+  $('check').addEventListener('click', () => checkMix());
+  // With no person at the screen: ?check=1 runs the whole check as the page loads, and ?check=sfx
+  // only the sound effects. For example:
+  //   node tools/shot.mjs "/tools/jukebox.html?check=sfx" out.png --size 1100x9000 --wait 30000
+  const asked = new URLSearchParams(location.search).get('check');
+  if (asked) checkMix({ songs: asked !== 'sfx' }).then(() => $('report').scrollIntoView());
 
-  window.jukebox = { audio, measureTrack, measureSfx, measureAll, measureBrawl, liveTest, scoreFor, songStep };
+  window.jukebox = { audio, measureTrack, measureSfx, measureAll, measureBrawl, checkMix, liveTest, scoreFor, songStep };
 </script>
 </body>
 </html>

@@ -26,11 +26,15 @@
 <div id="stage"><canvas id="map"></canvas></div>
 <div id="side"></div>
 <script type="module">
-// Draws one map as a plain diagram, to check its roads, zones, and routes by eye.
+// Draws one map as a plain diagram, to check its roads, zones, and routes by eye. Each zone also
+// shows where a wall round it would stand (a thin dashed ring, RULES.wall.pad outside the zone),
+// with a gate drawn where each road crosses that ring, as the rules work it out (ringCrossings).
 //   tools/mapview.html?map=meadow           every seat's first route
 //   tools/mapview.html?map=meadow&slot=0    all of seat 0's routes
+//   &walls=0                                leave the walls out
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
-import { prepareMap, validateMap, ROAD_HALF_WIDTH } from '../src/sim/nav.js';
+import { prepareMap, validateMap, ROAD_HALF_WIDTH, ringCrossings } from '../src/sim/nav.js';
+import { RULES } from '../src/sim/config.js';
 
 // The same seat colors as the game uses (PLAYER_COLORS in config.js), kept here so this page
 // works on its own.
@@ -51,6 +55,12 @@ const slotParam = params.get('slot');
 const slot = slotParam !== null && map.slots[Number(slotParam)] ? Number(slotParam) : null;
 const problems = validateMap(map);
 const nav = prepareMap(map);
+const showWalls = params.get('walls') !== '0';
+// Where each zone's wall would go: its ring and its gates, the way the rules place them.
+const walls = map.zones.map((z) => {
+  const r = z.r + RULES.wall.pad;
+  return { x: z.x, y: z.y, r, gates: ringCrossings(nav, z.x, z.y, r, RULES.wall.mergeGap) };
+});
 
 // The routes to show, each with its color.
 const shown = slot === null
@@ -68,6 +78,8 @@ function side() {
       + `<span class="small">${route.id}: seat ${route.slot} to seat ${route.target} (team ${foe.team}), ${route.length.toFixed(0)} long, ${(route.length / WALK).toFixed(0)} s on foot</span></div>`;
   }).join('');
   const spots = map.zones.reduce((n, z) => n + z.spots.length, 0);
+  const gates = walls.reduce((n, w) => n + w.gates.length, 0);
+  const walless = walls.map((w, i) => (w.gates.length ? null : map.zones[i].name)).filter(Boolean);
   el.innerHTML = `
     <h1>${map.name}</h1>
     <p>${map.blurb || ''}</p>
@@ -75,6 +87,7 @@ function side() {
     <div class="row">Map: ${maps}</div>
     <div class="row">Seat: ${seats}</div>
     <p class="${problems.length ? 'bad' : 'good'}">${problems.length ? problems.map((p) => `• ${p}`).join('<br>') : 'validateMap finds nothing wrong.'}</p>
+    <p class="${walless.length ? 'bad' : 'small'}">Walls: ${gates} gates in all (${walls.map((w) => w.gates.length).join(', ')}).${walless.length ? ` No road crosses the ring of ${walless.join(', ')}, so it cannot be walled.` : ''} ${link(`?map=${mapId}${slot === null ? '' : `&slot=${slot}`}&walls=${showWalls ? 0 : 1}`, showWalls ? 'Hide them' : 'Show them', false)}.</p>
     <h1 style="font-size:17px">${slot === null ? 'Each seat\'s first route' : `Seat ${slot}'s routes`}</h1>
     ${routes}`;
 }
@@ -205,6 +218,39 @@ function draw() {
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = '#2b2420';
       ctx.stroke();
+    }
+  }
+
+  // Walls: where each would stand, and a gate (an arch on two posts) where each road crosses.
+  if (showWalls) {
+    for (const w of walls) {
+      ctx.beginPath();
+      ctx.arc(X(w.x), Y(w.y), w.r * s, 0, Math.PI * 2);
+      ctx.setLineDash([3, 5]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(250, 249, 246, 0.8)';
+      ctx.stroke();
+      ctx.setLineDash([]);
+      for (const g of w.gates) {
+        const gx = X(g.x), gy = Y(g.y), k = Math.max(5, RULES.wall.gateRadius * s);
+        ctx.beginPath();
+        ctx.moveTo(gx - k, gy + k * 0.6);
+        ctx.lineTo(gx - k, gy - k * 0.2);
+        ctx.arc(gx, gy - k * 0.2, k, Math.PI, 0);
+        ctx.lineTo(gx + k, gy + k * 0.6);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#2b2420';
+        ctx.stroke();
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = '#ffd84a';
+        ctx.stroke();
+        // Which way the road leaves the ring there.
+        ctx.beginPath();
+        ctx.moveTo(gx, gy);
+        ctx.lineTo(gx + g.dx * k * 1.8, gy + g.dy * k * 1.8);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
     }
   }
 

@@ -8,16 +8,37 @@
 // not chase farther than the leash from where it left its path (its anchor, ax and ay), and it
 // goes back to its path when the fight is over.
 //
+// WALLS (game.walls, see game.js) are rings round zones. Once a wall's gates are all up, a unit of
+// another team that began a step outside its ring may not end the step inside: it walks round the
+// ring rather than into it (moveToward), and the crowd's last word puts it back on the ring if it
+// was pushed in anyway (separate). Units inside when the wall went up may walk about inside, and
+// out, but not back in. Gates are not solid: everyone walks through them, and the wall's own team
+// walks in and out as it likes. A melee unit outside cannot fight anything inside but a gate of
+// that wall; a shooter shoots over it, at what is in range. A unit held at a ring with nothing
+// else to fight (u.walled, for half a second after) goes for the nearest gate, round the ring if
+// need be. A unit that flies (traits.flies) takes no notice of walls or buildings.
+//
+// STATUSES (u.status, seconds left of each): stun (stands still and does nothing), frog (a frog,
+// for now: it does nothing either, just like a stun, wherever a stun is read), root (cannot walk),
+// slow, haste, cheer (swings faster), weak (hits softer), burn (hurts now and then), and mend (it
+// was mended just now, for the picture). The longer one wins (addStatus in combat.js).
+//
+// DECOYS (game.decoys, the Scarecrows standing): a unit that fights goes for a finished enemy decoy
+// near enough before anything else, wall rules and all, even one busy with another fight (see
+// lureFor, which acquire and think both ask).
+//
 // The hot loops here walk the spatial grid by hand and make no garbage. Keep it that way: 400
 // units fighting should cost well under 1.5 ms a step.
 import { RULES, FACTIONS } from './config.js';
 import { hooks } from './specials.js';
-import { emit, damage, launch, splash, kill } from './combat.js';
+import { emit, damage, launch, splash, kill, shotVia } from './combat.js';
 import { cellSpan, buildingsAt } from './grid.js';
 import { refreshUnit } from './mods.js';
 
 const LOOK = 28;            // how far ahead on its path a unit aims
 const SPAN = new Int32Array(4);
+const SHUT = [];            // acquire(): the finished enemy walls the unit looking is outside of
+const HELD = RULES.think * 2; // seconds a unit held at a wall remembers it (u.walled)
 let SX = 0, SY = 0, SDX = 1, SDY = 0; // the last point sampled on a path, and the way the path heads there
 
 // ------------------------------------------------------------------------------------------------
@@ -45,7 +66,7 @@ export function spawnUnit(game, ownerId, key, x, y, opts = {}) {
     anim: 'idle', animT: 0, attackDur: 0.4,   // the picture: 'idle' | 'walk' | 'attack', and seconds into it
     idleT: 0,                                 // the picture: seconds since it last took a step
     target: null,
-    status: { stun: 0, root: 0, slow: 0, haste: 0, cheer: 0, weak: 0, burn: 0, mend: 0 },
+    status: { stun: 0, frog: 0, root: 0, slow: 0, haste: 0, cheer: 0, weak: 0, burn: 0, mend: 0 },
     life: opts.life || 0,
     source: opts.source ?? null,
     cheering: false,          // the war is won, and it is very pleased about it
@@ -73,6 +94,8 @@ export function spawnUnit(game, ownerId, key, x, y, opts = {}) {
     run: 0, still: 0, lastX: x, lastY: y,    // the Knight's run-up
     mendTgt: null, waiting: false,           // the Treesinger: who she mends, and whether she waits for a fight
     mark: null,                              // the Keg Runner: what he is running at
+    walled: null, walledT: 0,                // the enemy wall it was held at lately, and how long ago
+    flies: false,                            // over walls and buildings (refreshUnit sets it)
   };
   refreshUnit(game, u);
   game.units.push(u);
@@ -144,7 +167,7 @@ export function postAt(game, plan, k, radius = 12) {
     x = Math.min(W - 30, Math.max(30, plan.x + Math.cos(ang) * r));
     y = Math.min(H - 30, Math.max(30, plan.y + Math.sin(ang) * r));
     for (const b of game.buildings) {
-      if (b.dead) continue;
+      if (b.dead || b.kind === 'wall') continue; // a gate is no bar
       const dx = x - b.x, dy = y - b.y, R = b.radius + clear;
       const d = Math.hypot(dx, dy);
       if (d >= R) continue;
@@ -193,6 +216,7 @@ export function dropTarget(u) {
 // ------------------------------------------------------------------------------------------------
 
 const LANDING = [];  // units whose blow is due this step
+const NONE = [];     // no buildings in the way: a flier's
 const READY = [];    // units with a target, that may start a swing this step
 
 export function stepUnits(game, dt) {
@@ -251,6 +275,7 @@ function stepUnit(game, u, dt) {
     if (u.dead) return;
   } else u.burnT = 0;
   if (s.stun > 0) s.stun = Math.max(0, s.stun - dt);
+  if (s.frog > 0) s.frog = Math.max(0, s.frog - dt);
   if (s.root > 0) s.root = Math.max(0, s.root - dt);
   if (s.slow > 0) s.slow = Math.max(0, s.slow - dt);
   if (s.haste > 0) s.haste = Math.max(0, s.haste - dt);
@@ -258,6 +283,7 @@ function stepUnit(game, u, dt) {
   if (s.weak > 0) s.weak = Math.max(0, s.weak - dt);
   if (s.burn > 0) s.burn = Math.max(0, s.burn - dt);
   if (s.mend > 0) s.mend = Math.max(0, s.mend - dt);
+  if (u.walled !== null && ((u.walledT += dt) > HELD || u.walled.dead)) u.walled = null;
 
   // A summoned unit goes home when its time is up.
   if (u.life > 0) {
@@ -269,7 +295,8 @@ function stepUnit(game, u, dt) {
   hooks.unit(game, u, dt);
   if (u.dead) return;
 
-  if (s.stun > 0) {
+  // Stunned, or a frog for now: no walking, no swinging, and no thinking.
+  if (s.stun > 0 || s.frog > 0) {
     u.windup = -1;
     u.vx = 0; u.vy = 0;
     u.swing = false;
@@ -369,21 +396,36 @@ function inReach(u, t) {
 function think(game, u) {
   if (u.job === 'march' && u.goal && u.goal.dead) redirect(game, u);
   if (!u.fights) return;
-  const t = u.tgt;
-  // Busy with a unit it can reach: keep at it.
-  if (t && t.type !== undefined && inReach(u, t)) return;
+  let t = u.tgt;
+  // A wall stands between it and what it was fighting (it went up, or they walked in): let go.
+  if (t && game.walls.length && wallInWay(game, u, t)) t = dropTarget(u);
+  // Busy with a unit it can reach: keep at it, unless a Scarecrow calls.
+  if (t && t.type !== undefined && inReach(u, t)) {
+    const lure = game.decoys.length ? lureFor(game, u, shutFor(game, u)) : null;
+    if (lure) setTarget(u, lure);
+    return;
+  }
   const best = acquire(game, u);
   if (best && best !== t) setTarget(u, best);
   // At the end of a march, with nothing else to fight, go for the keep.
-  if (!u.tgt && u.job === 'march' && u.arrived && u.goal && !u.goal.dead) {
-    setTarget(u, u.goal);
-    u.sieging = true;
-  }
+  if (!u.tgt && u.job === 'march' && u.arrived && u.goal && !u.goal.dead) besiege(game, u, u.goal);
+  // Held at a wall, with nothing else to fight: go for its nearest gate.
+  if (!u.tgt && u.walled) besiege(game, u, nearestGate(game, u.walled, u.x, u.y));
+}
+
+// Lays siege to a building: no leash, till it falls. With a wall in the way, to that wall's
+// nearest gate instead.
+function besiege(game, u, b) {
+  const w = b && game.walls.length ? wallInWay(game, u, b) : null;
+  const t = w ? nearestGate(game, w, u.x, u.y) : b;
+  if (!t) return;
+  setTarget(u, t);
+  u.sieging = true;
 }
 
 // The nearest enemy unit or building it can see, that is not past the leash. Siege that prefers
 // buildings picks a building whenever it can see one. A unit picks a unit over a building, unless
-// the building is a good deal nearer.
+// the building is a good deal nearer. An enemy decoy (a Scarecrow) within its pull beats them all.
 function acquire(game, u) {
   const tr = u.def.traits;
   const notice = u.notice;
@@ -393,6 +435,16 @@ function acquire(game, u) {
   const minRange = u.minRange;
   const ax = u.ax, ay = u.ay, team = u.team;
   let best = null, bestScore = Infinity;
+  // The finished enemy walls it is outside of. Nothing inside one is fair game for a melee unit
+  // but that wall's gates, nor for a shooter unless it is in range already.
+  const shut = shutFor(game, u);
+  const reachOver = u.ranged ? u.range : -Infinity;
+
+  // A Scarecrow near enough comes first.
+  if (game.decoys.length) {
+    const lure = lureFor(game, u, shut);
+    if (lure) return lure;
+  }
 
   if (!tr.buildingsOnly) {
     const g = game.grid, units = game.units, start = g.start, items = g.items, cols = g.cols;
@@ -411,6 +463,7 @@ function acquire(game, u) {
           if (minRange > 0 && gap < minRange) continue;
           const ex = v.px - ax, ey = v.py - ay;
           if (ex * ex + ey * ey > lim2) continue;
+          if (shut && gap > reachOver && behind(v.px, v.py, -1, shut)) continue;
           const score = gap + unitPenalty;
           if (score < bestScore) { bestScore = score; best = v; }
         }
@@ -428,10 +481,61 @@ function acquire(game, u) {
     if (gap > notice) continue;
     if (minRange > 0 && gap < minRange) continue;
     if (Math.hypot(b.x - ax, b.y - ay) - b.radius > limit) continue;
+    if (shut && gap > reachOver && behind(b.x, b.y, b.wall, shut)) continue;
     const score = gap + buildingPenalty;
     if (score < bestScore) { bestScore = score; best = b; }
   }
   return best;
+}
+
+// Fills SHUT with the finished enemy walls unit u is outside of, and gives back how many. A flier
+// is never shut out.
+function shutFor(game, u) {
+  const walls = game.walls;
+  if (!walls.length || u.flies) return 0;
+  let shut = 0;
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    if (w.team === u.team || w.built < 1) continue;
+    const dx = u.x - w.x, dy = u.y - w.y;
+    if (dx * dx + dy * dy >= w.r * w.r) SHUT[shut++] = w;
+  }
+  return shut;
+}
+
+// The enemy decoy (a Scarecrow) that pulls unit u, or null: the nearest finished, unwrapped one
+// within its pull that u may fight, past no wall in SHUT (the first `shut` of them, see shutFor).
+// It pulls a unit busy with another fight too (think).
+function lureFor(game, u, shut) {
+  const decoys = game.decoys;
+  const pad = u.ranged ? 0 : u.radius;
+  const limit = RULES.leash + (u.ranged ? u.range : u.reach + u.radius) + 24;
+  const minRange = u.minRange, reachOver = u.ranged ? u.range : -Infinity;
+  let lure = null, lureGap = Infinity;
+  for (let i = 0; i < decoys.length; i++) {
+    const b = decoys[i];
+    if (b.team === u.team || b.dead || b.built < 1 || b.wrapT > 0) continue;
+    const dx = b.x - u.x, dy = b.y - u.y;
+    const edge = Math.sqrt(dx * dx + dy * dy) - b.radius;
+    if (edge > b.def.traits.decoy) continue;
+    const gap = edge - pad;
+    if (minRange > 0 && gap < minRange) continue;
+    if (Math.hypot(b.x - u.ax, b.y - u.ay) - b.radius > limit) continue;
+    if (shut && gap > reachOver && behind(b.x, b.y, b.wall, shut)) continue;
+    if (gap < lureGap) { lureGap = gap; lure = b; }
+  }
+  return lure;
+}
+
+// True if (x, y) is inside one of the first n walls in SHUT, other than the wall `except`.
+function behind(x, y, except, n) {
+  for (let i = 0; i < n; i++) {
+    const w = SHUT[i];
+    if (w.id === except) continue;
+    const dx = x - w.x, dy = y - w.y;
+    if (dx * dx + dy * dy < w.r * w.r) return true;
+  }
+  return false;
 }
 
 // Its goal keep has fallen: on to the nearest enemy keep still standing. With none, it cheers.
@@ -529,8 +633,8 @@ function release(game, u, t) {
     const sp = def.traits.splash || 0;
     launch(game, {
       kind: def.projectile, from: u, owner: u.owner, team: u.team, x: u.x, y: u.y, z0: 18, target: t,
-      dmg: def.dmg, splash: sp, homing: sp === 0, boom: sp ? 'rock' : null,
-      via: siege ? 'siege' : def.projectile === 'spark' ? 'magic' : 'shot', arc: siege ? 0.45 : undefined,
+      dmg: def.dmg, splash: sp, homing: sp === 0, boom: sp ? def.traits.boom || 'rock' : null,
+      via: shotVia(def, def.projectile, siege), arc: siege ? 0.45 : undefined,
     });
     emit(game, 'attack', { unit: u.id, owner: u.owner, kind: def.projectile, x: u.x, y: u.y });
     return;
@@ -621,12 +725,12 @@ function carrot(u, d) {
   SY += SDX * lane;
 }
 
-// True if a unit cannot stand at (x, y) because a building is there.
+// True if a unit cannot stand at (x, y) because a building is there. A gate is no bar.
 function inBuilding(game, u, x, y) {
   const list = buildingsAt(game.bgrid, x, y);
   for (let i = 0; i < list.length; i++) {
     const b = list[i];
-    if (b.dead) continue;
+    if (b.dead || b.kind === 'wall') continue;
     const dx = x - b.x, dy = y - b.y, R = b.radius + u.radius;
     if (dx * dx + dy * dy < R * R) return true;
   }
@@ -642,7 +746,7 @@ function followPath(game, u, dt, speed) {
   // A path can run through a building: the straight step from where a unit stands to the road
   // can cross its own keep. It could never reach a point in there, so it aims past the building
   // and walks round.
-  if (d < plen && inBuilding(game, u, SX, SY)) {
+  if (d < plen && !u.flies && inBuilding(game, u, SX, SY)) {
     do { d = Math.min(plen, d + 8); carrot(u, d); } while (d < plen && inBuilding(game, u, SX, SY));
     if (u.pd < d - LOOK) u.pd = d - LOOK;
   }
@@ -667,12 +771,13 @@ function arrive(game, u) {
   u.arrived = true;
   u.ax = u.x; u.ay = u.y;
   if (u.goal && !u.goal.dead) {
-    if (u.fights && !u.tgt) { setTarget(u, u.goal); u.sieging = true; }
+    if (u.fights && !u.tgt) besiege(game, u, u.goal);
   } else if (u.job === 'march') redirect(game, u);
 }
 
 // One step toward (tx, ty), steering round buildings in the way (but not round `ignore`, which
-// it means to hit). It goes no farther than maxStep.
+// it means to hit, nor round gates, which are no bar), and round the ring of an enemy wall rather
+// than into it. It goes no farther than maxStep.
 function moveToward(game, u, tx, ty, speed, dt, ignore, maxStep) {
   const dx = tx - u.x, dy = ty - u.y;
   const d = Math.sqrt(dx * dx + dy * dy);
@@ -681,10 +786,10 @@ function moveToward(game, u, tx, ty, speed, dt, ignore, maxStep) {
   if (step > maxStep) step = maxStep;
   if (d < 0.01 || step <= 0.001) { u.vx = 0; u.vy = 0; return; }
   let vx = dx / d, vy = dy / d;
-  const list = buildingsAt(game.bgrid, u.x, u.y);
+  const list = u.flies ? NONE : buildingsAt(game.bgrid, u.x, u.y);
   for (let i = 0; i < list.length; i++) {
     const b = list[i];
-    if (b.dead || b === ignore) continue;
+    if (b.dead || b === ignore || b.kind === 'wall') continue;
     const bx = b.x - u.x, by = b.y - u.y;
     const R = b.radius + u.radius + 4;
     const bd = Math.sqrt(bx * bx + by * by);
@@ -701,6 +806,29 @@ function moveToward(game, u, tx, ty, speed, dt, ignore, maxStep) {
     const n = Math.sqrt(vx * vx + vy * vy) || 1;
     vx /= n; vy /= n;
   }
+  const walls = game.walls;
+  if (walls.length && !u.flies) {
+    const nx = u.x + vx * step, ny = u.y + vy * step;
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      if (w.team === u.team || w.built < 1) continue;
+      const ox = u.x - w.x, oy = u.y - w.y, R2 = w.r * w.r;
+      const o2 = ox * ox + oy * oy;
+      if (o2 < R2) continue;                       // inside it: free to walk about, and out
+      const ex = nx - w.x, ey = ny - w.y;
+      if (ex * ex + ey * ey >= R2) continue;       // this step stays outside
+      // Round the ring instead, toward the side the place it wants is on.
+      const gx = tx - w.x, gy = ty - w.y;
+      const cross = ox * gy - oy * gx;
+      const side = cross > 0 ? 1 : cross < 0 ? -1 : (u.id & 1 ? 1 : -1);
+      const od = Math.sqrt(o2);
+      vx = (-oy / od) * side; vy = (ox / od) * side;
+      // It wanted in (a gate sits on the ring, so a gate counts): it is held at this wall.
+      const R1 = w.r + 1;
+      if (gx * gx + gy * gy < R1 * R1) { u.walled = w; u.walledT = 0; }
+      break;
+    }
+  }
   u.x += vx * step;
   u.y += vy * step;
   u.vx = (vx * step) / dt;
@@ -710,7 +838,8 @@ function moveToward(game, u, tx, ty, speed, dt, ignore, maxStep) {
 }
 
 // ------------------------------------------------------------------------------------------------
-// The crowd: units push apart gently, buildings are solid, and the map has edges.
+// The crowd: units push apart gently, buildings are solid, the map has edges, and nobody steps
+// into an enemy wall from outside. Gates are not solid. Fliers go over buildings and walls.
 // ------------------------------------------------------------------------------------------------
 
 export function separate(game, dt) {
@@ -750,13 +879,14 @@ export function separate(game, dt) {
     }
   }
   const W = game.map.width, H = game.map.height;
+  const walls = game.walls, nw = walls.length;
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
     if (u.dead) continue;
-    const list = buildingsAt(game.bgrid, u.x, u.y);
+    const list = u.flies ? NONE : buildingsAt(game.bgrid, u.x, u.y);
     for (let j = 0; j < list.length; j++) {
       const b = list[j];
-      if (b.dead) continue;
+      if (b.dead || b.kind === 'wall') continue;
       const dx = u.x - b.x, dy = u.y - b.y, R = b.radius + u.radius;
       const d2 = dx * dx + dy * dy;
       if (d2 >= R * R) continue;
@@ -768,7 +898,120 @@ export function separate(game, dt) {
     const r = u.radius;
     if (u.x < r) u.x = r; else if (u.x > W - r) u.x = W - r;
     if (u.y < r) u.y = r; else if (u.y > H - r) u.y = H - r;
+    // Last of all, so no push and no edge can put it in: out of any enemy wall it stepped into.
+    if (nw && !u.flies) {
+      for (let j = 0; j < nw; j++) {
+        const w = walls[j];
+        if (w.team === u.team || w.built < 1) continue;
+        const dx = u.x - w.x, dy = u.y - w.y, R2 = w.r * w.r;
+        if (dx * dx + dy * dy >= R2) continue;
+        const ox = u.px - w.x, oy = u.py - w.y;
+        if (ox * ox + oy * oy < R2) continue;      // it was inside when the step began: it may stay
+        stepOut(game, u, w);
+        break;
+      }
+    }
   }
+}
+
+// A unit stepped into an enemy wall from outside: back out onto the ring, where it would have
+// stopped. If that is off the map or inside another wall it may not be in, back where it stood
+// when the step began, which was fine.
+function stepOut(game, u, w) {
+  let dx = u.x - w.x, dy = u.y - w.y, d = Math.sqrt(dx * dx + dy * dy);
+  if (d < 0.01) { dx = u.px - w.x; dy = u.py - w.y; d = Math.sqrt(dx * dx + dy * dy) || 1; }
+  const k = (w.r + 0.01) / d;
+  u.x = w.x + dx * k;
+  u.y = w.y + dy * k;
+  const r = u.radius, W = game.map.width, H = game.map.height;
+  if (u.x < r || u.x > W - r || u.y < r || u.y > H - r || wallBreaks(game, u)) { u.x = u.px; u.y = u.py; }
+}
+
+// True if a unit stands inside an enemy wall it was outside of when the step began.
+function wallBreaks(game, u) {
+  const walls = game.walls;
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    if (w.team === u.team || w.built < 1) continue;
+    const dx = u.x - w.x, dy = u.y - w.y, ox = u.px - w.x, oy = u.py - w.y, R2 = w.r * w.r;
+    if (dx * dx + dy * dy < R2 && ox * ox + oy * oy >= R2) return true;
+  }
+  return false;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Walls: what the special rules need to know about them
+// ------------------------------------------------------------------------------------------------
+
+// The finished wall of a team other than `team` whose ring has (x, y) inside, or null.
+export function wallAt(game, team, x, y) {
+  const walls = game.walls;
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    if (w.team === team || w.built < 1) continue;
+    const dx = x - w.x, dy = y - w.y;
+    if (dx * dx + dy * dy < w.r * w.r) return w;
+  }
+  return null;
+}
+
+// The finished enemy wall that keeps unit u from fighting t, or null: u is outside its ring and t
+// inside, and t is not one of its gates. A melee unit cannot reach over a wall. A shooter shoots
+// over it at what is in range, but cannot walk up to what is not. A flier takes no notice.
+export function wallInWay(game, u, t) {
+  const walls = game.walls;
+  if (!walls.length || u.flies) return null;
+  if (u.ranged && gapTo(u, t) <= u.range) return null;
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    if (w.team === u.team || w.built < 1 || t.wall === w.id) continue;
+    const R2 = w.r * w.r;
+    const ux = u.x - w.x, uy = u.y - w.y;
+    if (ux * ux + uy * uy < R2) continue;
+    const tx = t.x - w.x, ty = t.y - w.y;
+    if (tx * tx + ty * ty < R2) return w;
+  }
+  return null;
+}
+
+// The standing gate of wall w nearest to (x, y), or null.
+export function nearestGate(game, w, x, y) {
+  if (!w || w.dead) return null;
+  let best = null, bestD = Infinity;
+  for (const id of w.gates) {
+    const b = game.byId.get(id);
+    if (!b || b.dead) continue;
+    const d = Math.hypot(b.x - x, b.y - y);
+    if (d < bestD) { bestD = d; best = b; }
+  }
+  return best;
+}
+
+// Where a unit of `team`, made by something standing at (fx, fy), steps onto the map if it would
+// step out at (x, y): pushed out of any finished enemy wall its maker is outside of, onto the
+// ring. A maker always stands somewhere fair, so failing that, it steps out where its maker stands.
+export function placeOutside(game, team, fx, fy, x, y) {
+  const walls = game.walls;
+  let moved = false;
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    if (w.team === team || w.built < 1) continue;
+    const dx = x - w.x, dy = y - w.y, d = Math.sqrt(dx * dx + dy * dy), R = w.r;
+    if (d >= R || Math.hypot(fx - w.x, fy - w.y) < R) continue;
+    if (d < 0.01) return { x: fx, y: fy };
+    x = w.x + (dx / d) * (R + 1);
+    y = w.y + (dy / d) * (R + 1);
+    moved = true;
+  }
+  if (!moved) return { x, y };
+  const m = RULES.maxUnitRadius, W = game.map.width, H = game.map.height;
+  if (x < m || y < m || x > W - m || y > H - m) return { x: fx, y: fy };
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    if (w.team === team || w.built < 1) continue;
+    if (Math.hypot(x - w.x, y - w.y) < w.r && Math.hypot(fx - w.x, fy - w.y) >= w.r) return { x: fx, y: fy };
+  }
+  return { x, y };
 }
 
 // Heavier units, and units busy swinging or holding a post, are harder to push.

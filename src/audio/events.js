@@ -4,25 +4,28 @@
 export const EVENT_TYPES = [
   'spawn', 'attack', 'hit', 'dodge', 'death', 'build', 'built', 'razed', 'bounty', 'captured',
   'recruit', 'march', 'order', 'action', 'boom', 'zap', 'heal', 'alert', 'round_end', 'round_start',
-  'pick', 'exiled', 'eliminated', 'over', 'denied',
+  'pick', 'exiled', 'eliminated', 'over', 'denied', 'breach', 'super',
 ];
 
-export const PROJECTILES = ['arrow', 'bolt', 'rock', 'cannonball', 'note', 'acorn', 'log', 'stink', 'fire', 'ice', 'spark', 'pod', 'goblin'];
-export const BOOM_KINDS = ['keg', 'meteor', 'quake', 'burst', 'cannon', 'rock'];
+export const PROJECTILES = ['arrow', 'bolt', 'rock', 'cannonball', 'note', 'acorn', 'log', 'stink', 'fire', 'ice', 'spark', 'pod', 'goblin', 'hex'];
+export const BOOM_KINDS = ['keg', 'meteor', 'quake', 'burst', 'cannon', 'rock', 'hex'];
 export const ACTION_IDS = ['storm', 'quake', 'call', 'frenzy', 'tangle', 'meteor'];
+export const SUPER_IDS = ['moonrise', 'gerald', 'lunch', 'family', 'overgrowth', 'shock'];
 export const FACTION_IDS = ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals'];
-export const BUILDING_KINDS = ['keep', 'barracks', 'tower', 'mine', 'special'];
+export const BUILDING_KINDS = ['keep', 'barracks', 'tower', 'mine', 'wall', 'special', 'special2'];
 
 // The sound of letting go of each kind of projectile.
 export const LAUNCH_SOUND = {
   arrow: 'twang', bolt: 'crossbow', rock: 'toss', cannonball: 'cannon', note: 'bardnote', acorn: 'toss',
   log: 'launch', stink: 'stink', fire: 'fwoosh', ice: 'ice', spark: 'zap', pod: 'launch', goblin: 'wheee',
+  hex: 'fwip',
 };
 
 // The sound of each kind landing. null means it lands quietly, and why.
 export const LANDING_SOUND = {
   melee: 'thwack', arrow: 'thunk', bolt: 'thunk', rock: 'clonk', log: 'clonk', acorn: 'bonk', pod: 'pop',
   fire: 'sizzle', ice: 'tink', goblin: 'boing',
+  hex: 'sparkle',     // its little boom sparkles too, at the same moment, so it is one sparkle (SFX_RULES)
   cannonball: null,   // the boom event covers it
   spark: null,        // the zap events cover it
   stink: null,        // the cloud is the point, not the landing
@@ -40,14 +43,23 @@ const GENTLE_HITS = new Set(['tangle', 'bees']);
 export const BUILDING_HIT = {
   melee: 'thud', arrow: 'thunk', bolt: 'thunk', acorn: 'thunk', note: 'thunk', rock: 'clonk', log: 'clonk',
   pod: 'clonk', goblin: 'boing', cannonball: null, fire: 'sizzle', ice: 'tink', spark: null, stink: null,
+  hex: 'sparkle',
   tangle: 'creak', bees: 'bees',   // they only grab and sting units today, but just in case
 };
 
-export const BOOM_SOUND = { keg: 'keg', meteor: 'boom_big', quake: 'rumble', burst: 'burst', cannon: 'boom', rock: 'clonk' };
+export const BOOM_SOUND = { keg: 'keg', meteor: 'boom_big', quake: 'rumble', burst: 'burst', cannon: 'boom', rock: 'clonk', hex: 'sparkle' };
+// Small blasts are played softer than the big ones. The rest are played at full.
+const BOOM_VOLUME = { rock: 0.7, hex: 0.6 };
 export const ACTION_SOUND = { storm: 'act_storm', quake: 'act_quake', call: 'act_call', frenzy: 'act_frenzy', tangle: 'act_tangle', meteor: 'act_meteor' };
+export const SUPER_SOUND = Object.fromEntries(SUPER_IDS.map((id) => [id, `super_${id}`]));
+
+// Supers that reach every unit on the map, wherever they are. Where the cursor was does not
+// matter, so everyone hears them in full. The others happen at a place, or at a keep, and are
+// hushed when nobody can see it, like an action.
+const SUPER_EVERYWHERE = new Set(['moonrise', 'lunch', 'shock']);
 
 // Big folk go home with a bigger poof.
-const BIG_UNITS = new Set(['ogre', 'ent', 'clanker', 'bear', 'magmabrute', 'goblinstack', 'ram', 'catapult', 'knight', 'cavalry', 'shieldbeard']);
+const BIG_UNITS = new Set(['ogre', 'ent', 'clanker', 'bear', 'magmabrute', 'goblinstack', 'ram', 'catapult', 'knight', 'cavalry', 'shieldbeard', 'gerald']);
 
 // How often each sound may play. gap: seconds before the same sound can start again. max: how
 // many of it at once. level 0 is battle chatter, the first to go when the mix is full. Level 1
@@ -74,6 +86,9 @@ export const SFX_RULES = {
   wheee: { gap: 0.25, max: 2, level: 0 },
   boing: { gap: 0.15, max: 2, level: 0 },
   launch: { gap: 0.15, max: 2, level: 0 },
+  fwip: { gap: 0.1, max: 2, level: 0 },
+  sparkle: { gap: 0.12, max: 2, level: 0 },   // a hex's boom and its hits land together: one sparkle
+  ribbit: { gap: 0.6, max: 1, level: 1 },     // the joke of the Mage, so it is not the first to go
   dodge: { gap: 0.12, max: 1, level: 0 },
   creak: { gap: 0.9, max: 1, level: 0 },     // roots squeeze every 0.5 s: creak on every other one, at most
   bees: { gap: 1.1, max: 1, level: 0 },      // bees sting every 0.5 s: one buzz every second or so, however many bees
@@ -91,6 +106,7 @@ export const SFX_RULES = {
   rumble: { gap: 0.3, max: 1, level: 2 },
   crumble: { gap: 0.2, max: 2, level: 1 },
   keep_fall: { gap: 0.5, max: 1, level: 2 },
+  wall_fall: { gap: 1, max: 1, level: 2 },
   ui_move: { gap: 0.03, max: 2, level: 2 },
   ui_pick: { gap: 0.03, max: 2, level: 2 },
   ui_back: { gap: 0.03, max: 2, level: 2 },
@@ -101,6 +117,7 @@ export const SFX_RULES = {
   recruit: { gap: 0.05, max: 2, level: 2 },
   order: { gap: 0.1, max: 1, level: 2 },
   ready: { gap: 1, max: 1, level: 2 },
+  super_ready: { gap: 1, max: 1, level: 2 },
   count: { gap: 0.5, max: 1, level: 2 },
   upgrade: { gap: 0.2, max: 2, level: 2 },
   round_end: { gap: 1, max: 1, level: 2 },
@@ -112,20 +129,27 @@ export const SFX_RULES = {
   lose: { gap: 1, max: 1, level: 2 },
 };
 for (const id of Object.values(ACTION_SOUND)) SFX_RULES[id] = { gap: 0.2, max: 2, level: 2 };
+// A super is rare and big. Two of the same at once would only be louder, not clearer.
+for (const id of Object.values(SUPER_SOUND)) SFX_RULES[id] = { gap: 1, max: 1, level: 2 };
 for (const f of [...FACTION_IDS, null]) SFX_RULES[f ? `horn_${f}` : 'horn'] = { gap: 0.25, max: 2, level: 2 };
 
 export const ruleFor = (name) => SFX_RULES[name] || SFX_RULES.default;
 
 // What a game knows that an event does not say: a player's faction, whether a human plays them,
-// and a unit's type. Built from a game when there is one, and from nothing when there is not.
+// a unit's type, and whether a unit is a frog just now. Built from a game when there is one, and
+// from nothing when there is not.
 export function lookups(game) {
   const players = (game && game.players) || [];
   const unitById = game && typeof game.unitById === 'function' ? (id) => game.unitById(id) : () => null;
+  const unit = (id) => (id == null ? null : unitById(id));
   return {
     faction: (id) => (players[id] ? players[id].faction : null),
     // With no game to ask, assume a person is playing, so nothing they do goes unheard.
     human: (id) => (players[id] ? players[id].kind === 'human' : !game),
-    unitType: (id) => { const u = id == null ? null : unitById(id); return u ? u.type : null; },
+    unitType: (id) => { const u = unit(id); return u ? u.type : null; },
+    // The rules turn a unit into a frog straight after the hit that did it, and say nothing. By the
+    // time the frame's events are heard, the frog is there to ask about.
+    frog: (id) => { const u = unit(id); return !!(u && u.status && u.status.frog > 0); },
   };
 }
 
@@ -160,7 +184,10 @@ export function soundsFor(ev, look = lookups(null)) {
       const kind = ev.kind || 'melee';
       if (kind === 'melee') return one((ev.target || 0) % 3 === 0 ? 'bonk' : 'thwack', 0.65);
       const name = LANDING_SOUND[kind];
-      return name ? one(name, GENTLE_HITS.has(kind) ? 0.55 : 0.6) : [];
+      const sounds = name ? one(name, GENTLE_HITS.has(kind) ? 0.55 : 0.6) : [];
+      // A hex that turned somebody into a frog: ribbit.
+      if (kind === 'hex' && look.frog(ev.target)) sounds.push(...one('ribbit', 0.7));
+      return sounds;
     }
     case 'dodge': return one('dodge', 0.5);
     case 'death': {
@@ -172,8 +199,15 @@ export function soundsFor(ev, look = lookups(null)) {
     case 'build': return look.human(ev.owner) ? mine('hammer', 0.8, ev.owner) : one('hammer', 0.8);
     case 'built': return look.human(ev.owner) ? mine('built', 0.8, ev.owner) : one('built', 0.8);
     case 'razed': {
+      // A gate never falls alone: the whole wall comes down with it, and the breach says so.
+      if (ev.kind === 'wall') return [];
       const mine = look.human(ev.owner) || look.human(ev.by);
       return one(ev.kind === 'keep' ? 'keep_fall' : 'crumble', 1, ev.kind === 'keep' || mine ? 'ui' : 'near');
+    }
+    case 'breach': {
+      // A whole wall, stone after stone. Smaller than a keep, but big news for both sides of it.
+      const mine = look.human(ev.owner) || look.human(ev.by);
+      return one('wall_fall', 0.9, mine ? 'ui' : 'near');
     }
     case 'bounty': return look.human(ev.player) ? mine('coin', 0.8, ev.player) : [];
     case 'captured': return one('capture', 0.9, look.human(ev.player) || look.human(ev.from) ? 'ui' : 'near');
@@ -190,9 +224,13 @@ export function soundsFor(ev, look = lookups(null)) {
     }
     case 'order': return look.human(ev.player) ? mine('order', 0.6, ev.player) : [];
     case 'action': return one(ACTION_SOUND[ev.id] || 'act_storm', 1, look.human(ev.player) ? 'ui' : 'near');
+    case 'super': {
+      const name = SUPER_SOUND[ev.id] || SUPER_SOUND[SUPER_IDS[0]];
+      return one(name, 1, look.human(ev.player) || SUPER_EVERYWHERE.has(ev.id) ? 'ui' : 'near');
+    }
     case 'boom': {
       const name = BOOM_SOUND[ev.kind] || 'boom';
-      return one(name, ev.kind === 'rock' ? 0.7 : 1, (ev.r || 0) >= 100 ? 'near' : 'world');
+      return one(name, BOOM_VOLUME[ev.kind] ?? 1, (ev.r || 0) >= 100 ? 'near' : 'world');
     }
     case 'zap': return one('zap', 0.6);
     case 'heal': return one('heal', 0.45);

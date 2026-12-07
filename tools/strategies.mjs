@@ -30,13 +30,16 @@
 //                 it can see, or at its own party for Call to Arms and Frenzy.
 //   kid           A small child. Looks round every 2 to 4 seconds. Buys whatever is lit, at random.
 //                 Sends parties of 1 to 3 down the same road every time: the one the road picker
-//                 offers first. Now and then sets its heart on a building (often a tower, rarely a
-//                 mine), saves up for it, and puts it on a random spot. Presses A whenever it is
-//                 ready, at wherever the cursor happens to be. Never defends. Takes the first card.
+//                 offers first. Once it has its first ten units, it walls home the first time it has
+//                 the money (once: a wall that falls is forgotten). Now and then sets its heart on a
+//                 building (often a tower, rarely a mine), saves up for it, and puts it on a random
+//                 spot. Presses A, and the super's button, whenever they are ready, at wherever the
+//                 cursor happens to be. Never defends. Takes the first card (the super, when it comes).
 //   parent        A sensible first-timer on their second or third game, who has read the tips. Three
 //                 mines over the first five minutes, a tower when attacked, a home guard sent to meet
 //                 trouble (and the other parties called back when it is a crowd), mixed parties of 6
-//                 down each road in turn, the action used on fights. Picks unlocks first.
+//                 down each road in turn, the action used on fights, and the super on the biggest
+//                 fight (6 or more of its own in it). Picks the super first, then unlocks.
 //   idle          Has put the controller down to make a sandwich. Does nothing at all.
 //   flood         A cheap trick: one mine, a barracks on every spot it may build (all pointed at the
 //                 nearest enemy keep), a guard of 3, then conscripts and archers sent in lumps of 10,
@@ -47,6 +50,10 @@
 //                 sent all at once when the cap is reached.
 //   camp          A cheap trick: two mines, a crowd kept at home until 2:00, then everyone stands just
 //                 outside the nearest enemy keep's reach, in front of its gate, and new recruits follow.
+//   waller        Has just found the wall card. A wall round every zone it owns, home first, saving up
+//                 for each; towers in its walled zones (a mine now and then), and three cheap units off
+//                 to take another zone to wall; a few cheap ones for trouble at home. From round 6, one
+//                 big crowd, sent all at once when 30 wait. Action on fights, super on the biggest.
 //   bot:<level>   A bot's brain in a person's seat, so it earns what a person earns. A yardstick.
 //
 // Exports: STRATEGIES (name -> driver factory), STRATEGY_ORDER, BLURBS, strategy(name) (which also
@@ -65,13 +72,14 @@ export const BLURBS = {
   towers: 'Towers everywhere it may build, and the special if it shoots.',
   barracks: 'Barracks everywhere it may build, all pointed at one enemy.',
   'spam-action': 'A rusher who presses A the moment it is ready.',
-  kid: 'A small child. Buys at random, sends 1 to 3 at a time, builds now and then, never defends.',
-  parent: 'A sensible first-timer. Three mines, a tower and the home guard when attacked, mixed parties of 6.',
+  kid: 'A small child. Buys at random, walls home, mashes the super, sends 1 to 3 at a time, never defends.',
+  parent: 'A sensible first-timer. Three mines, a tower and the home guard when attacked, mixed parties of 6, the super on the biggest fight.',
   idle: 'Has gone to make a sandwich.',
   flood: 'One mine, barracks on every spot at one keep, then lumps of 10 down one road.',
   deathball: 'Two mines, then everything waits at home and goes at once at 34.',
   greed: 'Mines on every home spot, then one huge army at the cap.',
   camp: 'Two mines, then at 2:00 everyone stands at the enemy\'s door, and stays.',
+  waller: 'Walls every zone it owns, then towers in them, then one big crowd late.',
 };
 
 // What a unit is for. 'front' fights up close, 'ranged' shoots, 'siege' knocks on buildings,
@@ -163,6 +171,19 @@ function hands(game, id, name) {
       if (p.action.cooldown > 0 || !Number.isFinite(x) || !Number.isFinite(y)) return false;
       return cmd({ type: 'action', x, y }).ok;
     },
+    // The super: its own button, once its card is taken.
+    superReady: () => p.super.unlocked && p.super.cooldown <= 0,
+    sup(x, y) {
+      if (!k.superReady() || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+      return cmd({ type: 'super', x, y }).ok;
+    },
+    // Its own home zone's index, or -1.
+    homeZone: () => game.zones.findIndex((z) => z.home === id),
+    // A wall round a zone it owns, if it can have one now.
+    wall(zi) {
+      if (!game.canWall(id, zi).ok) return false;
+      return cmd({ type: 'wall', zone: zi }).ok;
+    },
     // The unlock card's unit or building, or null for a boost.
     cardKey(upgradeId) {
       if (!UPGRADES[upgradeId] || UPGRADES[upgradeId].kind !== 'unlock') return null;
@@ -184,6 +205,8 @@ function pickFrom(k, wishes) {
 }
 
 const BOOSTS = ['b_blades', 'b_armor', 'b_bulk', 'b_income', 'b_muster', 'b_boots', 's_action', 's_static', 'b_quick', 'b_mines', 'b_towers', 'b_bricks'];
+// The special buildings an unlock card can open up, for the scripts that want units first.
+const BUILDINGS = ['special', 'special2'];
 
 // The shell every strategy lives in. It looks round now and then while fighting, picks a card in
 // the intermission, and does nothing once its player is out.
@@ -267,6 +290,48 @@ function mashSpot(k) {
     if (d < bestD) { bestD = d; best = b; }
   }
   return best;
+}
+
+// The biggest fight its own units are in: the middle of what the most of them, close together, are
+// hitting. { x, y, n, at } (at: the thing nearest the middle that they hit), or null with fewer
+// than `least` of its own fighting.
+function biggestFight(k, least) {
+  const fighting = k.units().filter((u) => u.tgt && !u.tgt.dead);
+  if (fighting.length < least) return null;
+  let best = null;
+  const stride = Math.max(1, Math.floor(fighting.length / 40));
+  for (let i = 0; i < fighting.length; i += stride) {
+    const a = fighting[i];
+    const near = fighting.filter((u) => Math.hypot(u.x - a.x, u.y - a.y) < 300);
+    if (!best || near.length > best.length) best = near;
+  }
+  if (best.length < least) return null;
+  const x = best.reduce((s, u) => s + u.tgt.x, 0) / best.length;
+  const y = best.reduce((s, u) => s + u.tgt.y, 0) / best.length;
+  let at = best[0].tgt;
+  for (const u of best) if (Math.hypot(u.tgt.x - x, u.tgt.y - y) < Math.hypot(at.x - x, at.y - y)) at = u.tgt;
+  return { x, y, n: best.length, at };
+}
+
+// The super, the way a sensible person uses it: at the biggest fight, once 6 or more of its own are
+// in it. Gerald goes to the enemy building nearest the fight (he only knocks on buildings), and
+// Overgrowth onto the enemy shooter nearest it. The others work anywhere, so the fight will do.
+function superAtFight(k) {
+  if (!k.superReady()) return;
+  const fight = biggestFight(k, 6);
+  if (!fight) return;
+  const id = k.p.super.id;
+  if (id === 'gerald' || id === 'overgrowth') {
+    let best = null, bestD = id === 'gerald' ? 600 : 500;
+    for (const b of k.foeBuildings()) {
+      if (id === 'overgrowth' && !b.def.shoots) continue;
+      const d = Math.hypot(b.x - fight.x, b.y - fight.y);
+      if (d < bestD) { bestD = d; best = b; }
+    }
+    if (best) k.sup(best.x, best.y);
+    return;
+  }
+  k.sup(fight.x, fight.y);
 }
 
 // A spot to hold near home: just up the road from the gate, toward the middle of the map.
@@ -570,17 +635,24 @@ function mass(key) {
 
 // A small child. Slow, cheerful, and a little random.
 function kid(game, id) {
-  const st = { road: null, want: [1, 2, 3], wish: null };
+  const st = { road: null, want: [1, 2, 3], wish: null, walled: false };
   return shell(game, id, 'kid', {
     every: [2, 4],
     think(k) {
       const { p, rng } = k;
+      // A wall round home, the first time it has the money for one after its first ten units: a
+      // child loves a wall. It does not save up for it, so the wall comes when its pockets happen to
+      // be full (often while it saves for something else). Once it falls, it is forgotten. (Put up
+      // after the first three units, or again every time it had the money, the wall took the units
+      // that win a child its early games: two children beat easy on the meadow half as often.)
+      const home = k.homeZone();
+      if (!st.walled && home >= 0 && p.stats.trained >= 10 && k.wall(home)) st.walled = true;
       // Now and then (about once a minute and a bit) it sets its heart on a building: often a tower,
       // rarely a mine. It saves up for that, buying nothing else, and puts it on a random spot the
       // moment it can. (Buying units first, it never had the money for one.)
       if (!st.wish && rng() < 0.04) {
         const roll = rng();
-        st.wish = roll < 0.6 ? 'tower' : roll < 0.85 ? 'barracks' : roll < 0.95 ? 'mine' : 'special';
+        st.wish = roll < 0.6 ? 'tower' : roll < 0.85 ? 'barracks' : roll < 0.95 ? 'mine' : roll < 0.975 ? 'special' : 'special2';
         if (!p.unlocked[st.wish]) st.wish = 'tower';
       }
       if (st.wish) {
@@ -607,11 +679,13 @@ function kid(game, id) {
         if (!st.road || !routes.some((r) => r.id === st.road.id)) st.road = routes[0];
         if (k.march(i, st.road)) st.want[i] = 1 + rng.int(3);
       }
-      // A, whenever it is ready, wherever the cursor happens to be: somewhere near its own units.
-      if (k.ready()) {
+      // A, whenever it is ready, wherever the cursor happens to be: somewhere near its own units. And
+      // the super's button too, the moment it lights up.
+      for (const [ready, press] of [[k.ready, k.act], [k.superReady, k.sup]]) {
+        if (!ready()) continue;
         const mine = k.units();
         const at = mine.length ? mine[rng.int(mine.length)] : k.home();
-        if (at) k.act(at.x + (rng() * 2 - 1) * 200, at.y + (rng() * 2 - 1) * 200);
+        if (at) press(at.x + (rng() * 2 - 1) * 200, at.y + (rng() * 2 - 1) * 200);
       }
     },
     pick: () => 0,
@@ -683,6 +757,8 @@ function parent(game, id) {
           k.act(x, y);
         }
       }
+      // The super, at the biggest fight.
+      superAtFight(k);
       // Mines: one at once, a second after a minute and a half, a third after five minutes. It saves
       // up for them, but not with enemies at the door: then the money goes on defenders.
       const wantMines = game.time > 300 ? 3 : game.time > 90 ? 2 : 1;
@@ -714,9 +790,11 @@ function parent(game, id) {
         }
       }
     },
-    // Unlocks first (units before the building), then the plain sensible boosts.
+    // The super first (the tips say so), then unlocks (units before the buildings), then the plain
+    // sensible boosts.
     pick: (k) => pickFrom(k, [
-      (u) => UPGRADES[u].kind === 'unlock' && k.cardKey(u) !== 'special',
+      'u_super',
+      (u) => UPGRADES[u].kind === 'unlock' && !BUILDINGS.includes(k.cardKey(u)),
       (u) => UPGRADES[u].kind === 'unlock',
       ...BOOSTS,
     ]),
@@ -926,7 +1004,7 @@ function deathball(game, id) {
       }
       actNear(k, st);
     },
-    pick: (k) => pickFrom(k, [(u) => UPGRADES[u].kind === 'unlock' && k.cardKey(u) !== 'special', ...BOOSTS]),
+    pick: (k) => pickFrom(k, [(u) => UPGRADES[u].kind === 'unlock' && !BUILDINGS.includes(k.cardKey(u)), ...BOOSTS]),
   });
 }
 
@@ -1008,7 +1086,74 @@ function camp(game, id) {
       }
       actNear(k, st);
     },
-    pick: (k) => pickFrom(k, ['b_blades', 'b_armor', 'b_bulk', 'b_muster', (u) => UPGRADES[u].kind === 'unlock' && k.cardKey(u) !== 'special', 's_action']),
+    pick: (k) => pickFrom(k, ['b_blades', 'b_armor', 'b_bulk', 'b_muster', (u) => UPGRADES[u].kind === 'unlock' && !BUILDINGS.includes(k.cardKey(u)), 's_action']),
+  });
+}
+
+// Somebody who has just found the wall card and thinks it is the best thing in the game. A wall round
+// every zone it owns, home first, saving up for each. Then towers in its walled zones, with a mine
+// now and then to pay for them, and three cheap units off to take another zone to wall. Units only
+// for trouble at home, until round 6: then one big crowd, kept at home until 30 wait (or the cap),
+// and everyone goes down the shortest road at once. Again and again. Its action goes on fights near
+// its own things, and its super on the biggest fight.
+function waller(game, id) {
+  const PLAN = ['tower', 'mine', 'tower', 'tower', 'mine', 'tower'];
+  const st = { n: 0, key: null, fill: Y, zoneAt: -99, grabAt: -99, defAt: -99, readyAt: null, marchedAt: -99 };
+  const choose = (k) => {
+    const front = k.ofRole('front'), ranged = k.ofRole('ranged'), siege = k.ofRole('siege');
+    let pool = st.n % 3 === 2 ? ranged : front;
+    if (st.n % 8 === 7 && siege.length) pool = siege;
+    if (!pool.length) pool = front;
+    const fits = pool.filter((key) => k.f.units[key].pop <= k.popRoom());
+    return fits.length ? fits[k.rng.int(fits.length)] : null;
+  };
+  return shell(game, id, 'waller', {
+    every: [1, 2],
+    think(k) {
+      const p = k.p;
+      const late = game.round >= 6;
+      actNear(k, st);
+      superAtFight(k);
+      // Trouble at home: a few cheap ones to meet it, whatever it is saving for.
+      const t = crowdAtHome(k);
+      if (t && t.n >= 3) fillUp(k, st, () => k.cheapest(), 4, B);
+      meetAtHome(k, st, 3);
+      // 1. A wall round every zone it owns, home first. It saves up for each, but late on it does
+      // not let a wall keep the crowd waiting.
+      const zones = game.zones.filter((z) => z.owner === id && z.wall === null).sort((a, b) => (b.home === id) - (a.home === id));
+      for (const z of zones) {
+        const can = game.canWall(id, z.index);
+        if (can.ok) { k.wall(z.index); return; }
+        if (can.reason === 'gold' && !late) return;
+      }
+      // 2. Towers in its walled zones, by the gate first, and a mine now and then. Then three cheap
+      // units go to take another zone, to wall that too.
+      if (!late) {
+        const free = k.spots(false).filter((s) => game.zones[s.zone].wall !== null);
+        if (free.length) {
+          const have = { mine: p.owned.mine, tower: p.owned.tower };
+          let kind = 'tower';
+          for (const want of PLAN) { if (have[want] > 0) have[want]--; else { kind = want; break; } }
+          const g = k.gate();
+          if (g) free.sort((a, b) => Math.hypot(a.x - g.x, a.y - g.y) - Math.hypot(b.x - g.x, b.y - g.y));
+          if (p.gold >= game.costOf(id, kind)) k.build(kind, kind === 'tower' ? free[0] : free[free.length - 1]);
+          return;
+        }
+        grabZone(k, st);
+        return;
+      }
+      // 3. Late: one big crowd, everyone at once when 30 wait at home, or the cap is reached.
+      fillUp(k, st, choose, 12);
+      const waiting = waitingAtHome(k);
+      const capped = k.popRoom() < 2 || p.parties.every((q) => q.reserve.length >= 12);
+      if ((waiting >= 30 || (capped && waiting >= 12)) && game.time - st.marchedAt > 20) {
+        const route = roadTo(k, nearestFoe(k));
+        let sent = false;
+        for (let i = 0; i < 3; i++) if (k.march(i, route)) sent = true;
+        if (sent) st.marchedAt = game.time;
+      }
+    },
+    pick: (k) => pickFrom(k, ['u_super', 'b_bricks', 'b_towers', 'b_income', 'b_mines', 'u_catapult', 'u_ram', 'b_armor', 'b_blades']),
   });
 }
 
@@ -1038,6 +1183,7 @@ export const STRATEGIES = {
   deathball,
   greed,
   camp,
+  waller,
 };
 export const STRATEGY_ORDER = Object.keys(STRATEGIES);
 

@@ -94,6 +94,24 @@ test('keys and the mouse stand in for a gamepad', () => {
   assert.equal(s.pointer.moved, false);
 });
 
+test('the super is the Back button on a gamepad and R on the keyboard; Tab is only back', () => {
+  const { input, pad, fire } = rig();
+  pad.buttons[8] = { pressed: true, value: 1 };
+  let s = input.poll('pad0');
+  assert.ok(s.pressed.super && s.pressed.back, 'one pad button: back in the menus, the super in a fight');
+  assert.equal(LABELS.pad.super, 'Back');
+  fire('keydown', { code: 'KeyR' });
+  s = input.poll('kbm');
+  assert.ok(s.pressed.super && !s.pressed.back);
+  assert.equal(LABELS.kbm.super, 'R');
+  input.endFrame();
+  fire('keyup', { code: 'KeyR' });
+  fire('keydown', { code: 'Tab' });
+  s = input.poll('kbm');
+  assert.ok(s.pressed.back && !s.held.super);
+  assert.ok(BUTTONS.includes('super'));
+});
+
 test('the mouse wheel zooms, one notch a frame', () => {
   const { input, fire } = rig();
   fire('wheel', { deltaY: -120 });

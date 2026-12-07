@@ -20,6 +20,8 @@
 //
 // A slot's node is the road junction at its keep's gate. War parties step out there, and
 // enemies who reach it are at the keep.
+//
+// ringCrossings() finds where the roads cross a circle: the gates of a wall round a zone.
 
 const STEP = 24; // world units between the points of a road's line, more or less
 export const ROAD_HALF_WIDTH = 55;
@@ -332,6 +334,69 @@ export function prepareMap(map, { maxRoutes = 4, perTarget = 3 } = {}) {
   }
 
   return { map, nodes, edges, routes, nearest, path, nodePath, joinRoute };
+}
+
+// Where the roads cross a circle round (cx, cy) of radius r: where a wall round a zone puts its
+// gates. Gives [{ x, y, dx, dy, edge }], in order round the circle: the point on the circle, the way
+// the road runs there (a unit vector pointing out of the circle), and the road's edge index.
+// A road that passes through crosses twice, and one that ends inside crosses once. Crossings closer
+// than mergeGap to each other, measured round the circle, share one: it sits half way between them
+// on the circle, facing the way their roads face on average, with the edge of the one nearest it.
+export function ringCrossings(nav, cx, cy, r, mergeGap = 0) {
+  const raw = [];
+  for (const edge of nav.edges) {
+    const pts = edge.points, last = pts.length - 2;
+    for (let i = 0; i <= last; i++) {
+      const a = pts[i], b = pts[i + 1];
+      const vx = b.x - a.x, vy = b.y - a.y, fx = a.x - cx, fy = a.y - cy;
+      const A = vx * vx + vy * vy, B = 2 * (fx * vx + fy * vy), C = fx * fx + fy * fy - r * r;
+      const disc = B * B - 4 * A * C;
+      if (A === 0 || disc <= 0) continue; // a road that only touches the circle does not cross it
+      const sq = Math.sqrt(disc);
+      for (const t of [(-B - sq) / (2 * A), (-B + sq) / (2 * A)]) {
+        // Each point between two pieces of road belongs to the piece after it, but the last.
+        if (t < 0 || t > 1 || (t === 1 && i < last)) continue;
+        const x = a.x + vx * t, y = a.y + vy * t, len = Math.sqrt(A);
+        let dx = vx / len, dy = vy / len;
+        if (dx * (x - cx) + dy * (y - cy) < 0) { dx = -dx; dy = -dy; }
+        raw.push({ x, y, dx: dx || 0, dy: dy || 0, edge: edge.index, angle: Math.atan2(y - cy, x - cx) }); // || 0: no -0
+      }
+    }
+  }
+  if (!raw.length) return [];
+  raw.sort((p, q) => p.angle - q.angle || p.edge - q.edge);
+  // Start just after the widest gap round the circle, so no group is split where the angle wraps.
+  const n = raw.length, TAU = Math.PI * 2;
+  const gapAfter = (i) => (i === n - 1 ? raw[0].angle + TAU - raw[i].angle : raw[i + 1].angle - raw[i].angle);
+  let start = 0, widest = -1;
+  for (let i = 0; i < n; i++) if (gapAfter(i) > widest) { widest = gapAfter(i); start = (i + 1) % n; }
+  const groups = [];
+  let group = null;
+  for (let k = 0; k < n; k++) {
+    const i = (start + k) % n;
+    const c = raw[i];
+    // Angles keep climbing round the circle from the start, past the wrap.
+    const angle = c.angle + (i < start ? TAU : 0);
+    if (group && (angle - group.last) * r < mergeGap) { group.list.push(c); group.angles.push(angle); group.last = angle; }
+    else { group = { list: [c], angles: [angle], last: angle }; groups.push(group); }
+  }
+  const out = groups.map(({ list, angles }) => {
+    const mid = (angles[0] + angles[angles.length - 1]) / 2;
+    let sx = 0, sy = 0, near = list[0], nearD = Infinity;
+    list.forEach((c, k) => {
+      sx += c.dx; sy += c.dy;
+      const d = Math.abs(angles[k] - mid);
+      if (d < nearD) { nearD = d; near = c; }
+    });
+    if (list.length === 1) return { x: list[0].x, y: list[0].y, dx: list[0].dx, dy: list[0].dy, edge: list[0].edge };
+    const ox = Math.cos(mid), oy = Math.sin(mid);
+    const len = Math.hypot(sx, sy);
+    const [dx, dy] = len > 1e-6 ? [sx / len, sy / len] : [ox, oy];
+    return { x: cx + ox * r, y: cy + oy * r, dx, dy, edge: near.edge };
+  });
+  // In order round the circle, from the angle -180 degrees.
+  const at = (p) => Math.atan2(p.y - cy, p.x - cx);
+  return out.sort((p, q) => at(p) - at(q));
 }
 
 // Checks a map for mistakes. Gives back a list of what is wrong, in plain words. An empty list is a good map.

@@ -6,7 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame } from '../src/sim/game.js';
-import { FACTION_ORDER, FACTIONS, RULES } from '../src/sim/config.js';
+import { createBots } from '../src/sim/bots.js';
+import { FACTION_ORDER, FACTIONS, RULES, UPGRADES } from '../src/sim/config.js';
 import { MAPS } from '../src/sim/maps.js';
 import { validateMap } from '../src/sim/nav.js';
 import { playMatch } from '../tools/match.mjs';
@@ -232,7 +233,11 @@ test('a patch changes the numbers in the workers, and nothing here', async () =>
   const [patched] = await runPool([{ ...job, patch }], { workers: 1 });
   const [plain] = await runPool([job], { workers: 1 });
   assert.ok(!patched.error, String(patched.error));
-  for (const p of patched.players) assert.ok(p.popMax <= 7, `pop ${p.popMax} on a cap of 7`);
+  // Bigger Parties still adds its room to the patched cap.
+  for (const p of patched.players) {
+    const cap = 7 + UPGRADES.b_muster.room * (p.upgrades.b_muster || 0);
+    assert.ok(p.popMax <= cap, `pop ${p.popMax} on a cap of ${cap}`);
+  }
   assert.ok(plain.players.some((p) => p.popMax > 7), 'without it, the usual cap');
   assert.equal(RULES.popCap, 50, 'this thread is untouched');
 });
@@ -311,6 +316,78 @@ test('the flood puts up a mine and barracks, points every barracks at one keep, 
   assert.ok(barracks.length >= 3, `${barracks.length} barracks standing`);
   assert.ok(barracks.every((b) => b.assign.mode === 'route' && b.assign.target === 1));
   assert.equal(roads.size, 1, `marched down ${roads.size} roads`);
+});
+
+test('the waller walls home first, then every zone it takes, puts towers inside, and sends one big crowd late', () => {
+  // Against someone who has gone to make a sandwich, so nothing knocks its walls down.
+  const game = createGame({ map: MAPS.desert, seed: 6, players: [{ faction: 'dwarves', kind: 'human' }, { faction: 'orcs', kind: 'human' }] });
+  const sent = [];
+  const command = game.command;
+  game.command = (id, cmd) => { const res = command(id, cmd); if (id === 0 && res.ok && cmd.type !== 'pick') sent.push({ ...cmd, t: game.time, round: game.round }); return res; };
+  const waller = strategy('waller')(game, 0);
+  const idle = strategy('idle')(game, 1);
+  for (let i = 0; i < 30 * 60 * 15 && game.phase !== 'over'; i++) {
+    game.step(1 / 30); waller.step(1 / 30); idle.step(1 / 30); game.takeEvents();
+    if (game.phase === 'intermission') for (const p of game.players) if (!p.picked) game.command(p.id, { type: 'pick', index: 0 });
+  }
+  const home = game.zones.findIndex((z) => z.home === 0);
+  assert.equal(sent[0].type, 'wall', 'its first press is a wall');
+  assert.equal(sent[0].zone, home, 'round home');
+  const walled = sent.filter((c) => c.type === 'wall').map((c) => c.zone);
+  const held = game.zones.filter((z) => z.owner === 0).map((z) => z.index);
+  assert.ok(held.length > 1 && held.every((z) => walled.includes(z)), `it walled every zone it held: ${walled} of ${held}`);
+  const towers = sent.filter((c) => c.type === 'build' && c.kind === 'tower');
+  assert.ok(towers.length >= 3 && towers.every((c) => game.zones[game.spots[c.spot].zone].wall !== null), 'towers, all inside its walls');
+  const marches = sent.filter((c) => c.type === 'march');
+  assert.ok(marches.length >= 3, 'the big crowd went');
+  assert.ok(marches.every((c) => c.round >= 6), 'and not before round 6');
+  if (game.phase === 'over') assert.equal(game.winner, 0);
+});
+
+test('the kid walls home once and mashes the super; the parent takes the super and sets it off at a fight', () => {
+  const r = runMatch({ map: 'desert', factions: ['woodland', 'men'], levels: 'easy', drivers: ['kid', null], seed: 9 });
+  const kid = r.players[0];
+  assert.equal(kid.walls.up, 1, 'one wall, put up once');
+  assert.equal(kid.built.wall, 1, 'counted once, though it has gates');
+  assert.ok(kid.spentBuildings.wall > 0, 'and its money counted');
+  assert.ok(kid.stats.supers >= 2, `it set off its super ${kid.stats.supers} times`);
+  assert.equal(kid.refused.locked || 0, 0, 'never before it had the card');
+  assert.equal(kid.refused.cooldown || 0, 0, 'nor before it was ready');
+  const game = createGame({ map: MAPS.desert, seed: 7, players: [{ faction: 'dwarves', kind: 'human' }, { faction: 'men', kind: 'bot', difficulty: 'easy' }] });
+  const supers = [];
+  const command = game.command;
+  game.command = (id, cmd) => {
+    const fighting = game.units.filter((u) => !u.dead && u.owner === 0 && u.tgt && !u.tgt.dead).length;
+    const res = command(id, cmd);
+    if (id === 0 && cmd.type === 'super') supers.push({ ok: res.ok, fighting, x: cmd.x, y: cmd.y });
+    return res;
+  };
+  const parent = strategy('parent')(game, 0);
+  const bots = createBots(game);
+  for (let i = 0; i < 30 * 60 * 20 && game.phase !== 'over'; i++) { game.step(1 / 30); bots.step(1 / 30); parent.step(1 / 30); game.takeEvents(); }
+  assert.equal(game.players[0].upgrades.u_super, 1, 'the parent took the super');
+  assert.ok(supers.length >= 1 && supers.every((s) => s.ok && s.fighting >= 6), `and set it off at a fight: ${JSON.stringify(supers)}`);
+});
+
+test('the usage probe counts walls and supers, and the cards probe can try the super\'s card', async () => {
+  const { data, text } = await runProbes('usage', { factions: ['men', 'dwarves'], games: 1, workers: 0 });
+  const U = data.probes.usage.factions;
+  assert.match(text, /walls put up/);
+  assert.match(text, /supers set off/);
+  for (const f of ['men', 'dwarves']) {
+    assert.ok(U[f].walls.up >= 0 && U[f].walls.lost >= 0 && U[f].walls.broke >= 0);
+    assert.ok(U[f].supers >= 0 && U[f].superCards >= 0);
+  }
+  assert.match(text, /\n(wall|special2) /, 'walls and the second building have rows');
+  assert.match(text, /u_super +\d+% (lunch|gerald)/, 'the super card names its super');
+  const cards = await runProbes('cards', { cards: ['u_super'], factions: ['men'], games: 1, rounds: 5, roundTime: 30, workers: 0 });
+  const c = cards.data.probes.cards.cards.u_super;
+  assert.equal(c.n, 2);
+  assert.equal(c.taken, 1, 'the taker took it, once a game');
+  for (const g of cards.data.probes.cards.games) {
+    const taker = g.players.find((p) => p.upgrades.u_super);
+    assert.ok(taker && g.players.filter((p) => p.upgrades.u_super).length === 1, 'and the other never did');
+  }
 });
 
 test('the couch probe: a parent and a child together beat two easy bots more often than not', async () => {

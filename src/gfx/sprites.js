@@ -5,7 +5,9 @@
 //   drawIcon(ctx, faction, key, color, x, y, size)
 //   drawCurrency(ctx, faction, x, y, size)
 //   drawCrest(ctx, faction, x, y, size)
-//   unitBox(faction, type), buildingBox(faction, kind)
+//   drawWallPiece(ctx, faction, color, x, y, { built, hurt, variant, scale, alpha })
+//   drawFrog(ctx, color, x, y, scale, time, facing)
+//   unitBox(faction, type), buildingBox(faction, kind), wallPieceBox(faction)
 //
 // x, y is where the thing stands on the ground. color is a player index (0..5), or a
 // { main, dark, light } object, or null for a neutral grey.
@@ -24,8 +26,12 @@ import men from './art/men.js';
 import orcs from './art/orcs.js';
 import woodland from './art/woodland.js';
 import elementals from './art/elementals.js';
+import nutria from './art/nutria.js';
+import werewolves from './art/werewolves.js';
+import mythical from './art/mythical.js';
+import { wallGate, frogArt } from './art/shared.js';
 
-const ART = { elves, dwarves, men, orcs, woodland, elementals };
+const ART = { elves, dwarves, men, orcs, woodland, elementals, nutria, werewolves, mythical };
 
 // The same as PLAYER_COLORS in src/sim/config.js. Kept here so the pictures never depend on rules.
 const COLORS = [
@@ -75,7 +81,11 @@ function makeCanvas(w, h) {
   return null;
 }
 
-const MAX_PIXELS = 48e6;
+// The cap on cached pixels (4 bytes each). Measured after warmUp at resolution 2, with every
+// faction's units, buildings, wall pieces, and frog: the costliest player (nutria, 12 units) is
+// 10.2 M px, so the biggest map's six players are 61.4 M px. 84 M leaves over a quarter spare for
+// buildings going up, hurt states, icons, and zooming in.
+const MAX_PIXELS = 84e6;
 const cache = new Map();
 let cachedPixels = 0;
 
@@ -172,10 +182,14 @@ function unitArt(faction, type) {
   return u && typeof u.draw === 'function' ? u : null;
 }
 
+// A faction with no gate of its own gets a stone one, so its gates match its stone wall pieces.
+const STONE_GATE = wallGate('stone');
+
 function buildingArt(faction, kind) {
   const art = ART[faction];
   const b = art && art.buildings && art.buildings[kind];
-  return b && typeof b.draw === 'function' ? b : null;
+  if (b && typeof b.draw === 'function') return b;
+  return kind === 'wall' && art ? STONE_GATE : null;
 }
 
 const boxOf = (a, fallback) => ({ w: (a && a.w) || fallback.w, h: (a && a.h) || fallback.h });
@@ -260,10 +274,93 @@ export function drawBuilding(ctx, faction, kind, color, x, y, { built = 1, time 
 }
 
 // ---------------------------------------------------------------------------------------------------
+// Walls: the short pieces the renderer stands round a build zone, between the gates
+// ---------------------------------------------------------------------------------------------------
+
+// Pieces are cached in this many variants. The renderer may pass any whole number.
+const WALL_VARIANTS = 6;
+
+// The faction's own piece (from its gate, buildings.wall.piece), or null.
+function ownWallPiece(faction) {
+  const art = ART[faction];
+  const gate = art && art.buildings && art.buildings.wall;
+  const piece = gate && gate.piece;
+  return piece && typeof piece.draw === 'function' ? piece : null;
+}
+
+// How big a faction's wall piece is, and how far apart to stand them round the ring.
+export function wallPieceBox(faction) {
+  const piece = ownWallPiece(faction) || STONE_GATE.piece;
+  return { w: piece.w || STONE_GATE.piece.w, h: piece.h || STONE_GATE.piece.h, step: piece.step || STONE_GATE.piece.step };
+}
+
+function wallPieceImage(faction, col, b, h, v, res) {
+  const own = ownWallPiece(faction);
+  const piece = own || STONE_GATE.piece;
+  const key = `w|${own ? faction : '?'}|${col.main}|${b}|${h}|${v}|${res}`;
+  let img = recall(key);
+  if (!img) {
+    img = render(boxOf(piece, STONE_GATE.piece), res, (g) => piece.draw(g, { color: col, built: b, hurt: h, variant: v, time: 0 }), `${faction}/wall piece`);
+    if (img) remember(key, img);
+  }
+  return img;
+}
+
+// One piece of a faction's wall, standing at x, y. variant: any whole number, so neighbors differ.
+// built rises it out of the ground (cached in eighths); hurt is cached in thirds, like buildings.
+// A faction with no wall art of its own gets stone.
+export function drawWallPiece(ctx, faction, color, x, y, { built = 1, hurt = 0, variant = 0, scale = 1, alpha = 1 } = {}) {
+  const piece = ownWallPiece(faction) || STONE_GATE.piece;
+  const b = built >= 1 || !Number.isFinite(built) ? 1 : Math.floor(clamp(built) * 8) / 8;
+  const h = Math.round(clamp(Number.isFinite(hurt) ? hurt : 0) * 3) / 3;
+  const v = Number.isFinite(variant) ? ((Math.trunc(variant) % WALL_VARIANTS) + WALL_VARIANTS) % WALL_VARIANTS : 0;
+  const img = wallPieceImage(faction, colorOf(color), b, h, v, resFor(ctx, scale));
+  if (!img) return;
+  const box = boxOf(piece, STONE_GATE.piece);
+  ctx.save();
+  if (alpha !== 1) ctx.globalAlpha *= alpha;
+  ctx.translate(x, y);
+  if (scale !== 1) ctx.scale(scale, scale);
+  ctx.drawImage(img, -box.w / 2, -box.h + 12, box.w, box.h);
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The frog: what a unit looks like for the two seconds a mage has turned it into one
+// ---------------------------------------------------------------------------------------------------
+
+function frogImage(col, frame, res) {
+  const key = `f|${col.main}|${frame}|${res}`;
+  let img = recall(key);
+  if (!img) {
+    img = render(frogArt, res, (g) => frogArt.draw(g, { anim: 'idle', t: frame / ANIM.idle.frames, color: col, time: 0 }), 'frog');
+    if (img) remember(key, img);
+  }
+  return img;
+}
+
+// A frog in the owner's color standing at x, y. scale 1 stands in for a foot unit; pass a little
+// more for big units. time (seconds) drives its breathing and blinking; facing -1 looks left.
+export function drawFrog(ctx, color, x, y, scale = 1, time = 0, facing = 1) {
+  const col = colorOf(color);
+  const n = ANIM.idle.frames;
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const tt = Number.isFinite(time) ? ((time / ANIM.idle.period) % 1 + 1) % 1 : 0;
+  const frame = Math.min(n - 1, Math.floor(tt * n));
+  const img = frogImage(col, frame, resFor(ctx, s));
+  if (!img) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(facing < 0 ? -s : s, s);
+  ctx.drawImage(img, -frogArt.w / 2, -frogArt.h + 12, frogArt.w, frogArt.h);
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------------------------------
 // Icons: a tidy portrait of a unit (idle) or a building (finished), trimmed and scaled to fit.
 // ---------------------------------------------------------------------------------------------------
 
-const BUILDING_KINDS = new Set(['keep', 'barracks', 'tower', 'mine', 'special']);
+const BUILDING_KINDS = new Set(['keep', 'barracks', 'tower', 'mine', 'special', 'special2', 'wall']);
 const bounds = new Map();
 
 // Where the ink is, in art units: [x0, y0, x1, y1]. Found once per thing by looking at pixels.
@@ -318,9 +415,12 @@ export function unitTop(faction, type) {
   const b = s.ink();
   return b ? Math.max(b[1], -s.box.h + 12) : -s.box.h + 12;
 }
-// built (optional, 0..1) is for a building going up: the top of its scaffold.
+// built (optional, 0..1) is for a building going up: the top of its scaffold. A gate ('wall')
+// is about as tall as a barracks. A special2 with no picture yet is measured as the special.
 export function buildingTop(faction, kind, built = 1) {
-  const s = still(faction, BUILDING_KINDS.has(kind) ? kind : 'keep', NEUTRAL, built);
+  let k = BUILDING_KINDS.has(kind) ? kind : 'keep';
+  if (k === 'special2' && !buildingArt(faction, k)) k = 'special';
+  const s = still(faction, k, NEUTRAL, built);
   const b = s.ink();
   return b ? Math.max(b[1], -s.box.h + 12) : -s.box.h + 12;
 }
@@ -398,6 +498,10 @@ export function warmUp(faction, color, pixelScale = 2) {
     for (const [anim, { frames }] of Object.entries(ANIM)) for (let i = 0; i < frames; i++) unitImage(faction, type, col, anim, i, res);
   }
   for (const kind of Object.keys(art.buildings || {})) buildingImage(faction, kind, col, 1, 0, 0, res);
+  if (!(art.buildings && art.buildings.wall)) buildingImage(faction, 'wall', col, 1, 0, 0, res);
+  // Every wall piece, finished, and the frog: small, and a Wall goes up in the middle of a fight.
+  for (let v = 0; v < WALL_VARIANTS; v++) wallPieceImage(faction, col, 1, 0, v, res);
+  for (let i = 0; i < ANIM.idle.frames; i++) frogImage(col, i, res);
 }
 
 export const FACTION_ART = ART;

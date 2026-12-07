@@ -7,11 +7,11 @@
 import {
   OUTLINE, LINE, TAU, lerp, ease, easeIn, wave, strike, loop, shade, alpha, at, clipped,
   even, paint, rrect, ellipse, circle, poly, rpoly, soft, limb, line, beam, dot, eyes, mouth, flag,
-  banner, sparkle, glow, roundPath, rrectPath, ellipsePath, smoothPath,
+  banner, star, sparkle, glow, roundPath, rrectPath, ellipsePath, smoothPath,
 } from '../draw.js';
 import {
   GOLD, folk, along, idlePose, walkPose, thrustPose, bowPose, arrow, bowstring, beast, beastPose,
-  saddleCloth, wheel, stones, flagpole, rising, cracks, smoke,
+  saddleCloth, wheel, stones, flagpole, rising, cracks, smoke, wallGate,
 } from './shared.js';
 
 // The Elves palette.
@@ -25,6 +25,7 @@ const E = {
   skin: '#f8dfca', skinTan: '#e6bb93', skinDeep: '#a86e4b',
   blond: '#f2d78c', silverHair: '#eeecf6', auburn: '#c4602e', darkHair: '#4a3428',
   trousers: '#5c6b4c', boots: '#b08454',
+  shaft: '#d9b27c', straw: '#e8c56a', strawDark: '#c29a45', moon: '#fff3b8', moonShade: '#e2c15a',
 };
 
 // ---------------------------------------------------------------------------------------------------
@@ -457,6 +458,126 @@ const bladeDancer = {
   },
 };
 
+// The Oakshield: an old soldier of the Glade, tall and as straight as a young oak, behind a great
+// oak leaf in the player color. He has stood up straight through more battles than anyone can
+// count, and he does not stop for a swing. There is a leaf stuck in his hair. Nobody has told him,
+// and after all this time it would be unkind.
+
+// The right half of an oak leaf, lobe by lobe from the tip: [control x, y, notch x, y]. The left
+// half is the same, the other way round.
+const OAK = [[7.5, -19.5, 4.4, -12], [12.8, -12.5, 6.6, -4.5], [14.8, -3, 7.2, 3.6], [12.8, 9.5, 2.6, 12.6]];
+
+// A great oak leaf for a shield, with an acorn for a boss. Upright, its middle at x, y.
+function oakShield(c, x, y, col, rot = 0.08) {
+  at(c, x, y, rot, (g) => {
+    const build = (b) => {
+      b.moveTo(0, -19);
+      for (const [cx, cy, nx, ny] of OAK) b.quadraticCurveTo(cx, cy, nx, ny);
+      b.lineTo(0, 13.6);
+      b.lineTo(-OAK[OAK.length - 1][2], OAK[OAK.length - 1][3]);
+      for (let i = OAK.length - 1; i >= 0; i--) {
+        const [cx, cy] = OAK[i], [nx, ny] = i ? OAK[i - 1].slice(2) : [0, -19];
+        b.quadraticCurveTo(-cx, cy, i ? -nx : nx, ny);
+      }
+      b.closePath();
+    };
+    paint(g, build, col.main, { shade: col.dark, light: col.light, sd: 3.2, ld: 1.6 });
+    clipped(g, build, (cc) => {
+      line(cc, [[0, 13], [0, -16]], col.dark, 1.6);
+      for (const [y0, x1, y1] of [[-10.5, 5.2, -15], [-3.5, 9.4, -8.2], [3, 10.6, -0.4], [8.5, 8.4, 7.6]]) {
+        line(cc, [[0, y0], [x1, y1]], col.dark, 1.1);
+        line(cc, [[0, y0], [-x1, y1]], col.dark, 1.1);
+      }
+    });
+    paint(g, build, null);
+    limb(g, [[0, 13], [0.6, 16.4], [2.8, 17.8]], 2.2, E.bark, { smooth: true });
+    // The acorn. It was his first shield. He has upgraded since.
+    ellipse(g, 0, 0.8, 3.3, 4, '#c98e52', { sd: 1.2, ld: 0.7, lw: 1.6 });
+    rrect(g, -4.2, -4.4, 8.4, 4.2, 2, E.bark, { sd: 1, light: false, lw: 1.6 });
+    limb(g, [[0, -4.4], [0.6, -6.6]], 1.3, E.bark, { lw: 1.2 });
+  });
+}
+
+// flow: how far the silver tail streams out behind, 0 (hanging) to 1 (straight out).
+function oakshieldLook(col, flow = 0.2) {
+  const hair = '#dcd6ee', hairShade = '#a9a1c9';
+  return elfLook(col, {
+    headR: 11.5, bodyW: 16.5, bodyH: 18, legLen: 13, legW: 5, armW: 5, armLen: 14,
+    hair, tunic: E.tunic, tunicShade: E.tunicDark, tunicLight: E.tunicLight, sleeve: E.tunic,
+    trim: E.silver, belt: E.bark, buckle: E.silver, boots: E.bark, boot: elfBoot(E.bark),
+    // A short cape in the player color, for the march.
+    back: (c, J) => {
+      const h = J.L.bodyH, f = 2 + flow * 4;
+      rpoly(c, [[-7, -h + 1], [4, -h + 1], [2, 5], [-10 - f, 8], [-13 - f * 0.7, 2]], 3, col.main, { shade: col.dark, light: col.light, sd: 2.4 });
+      line(c, [[-5, -h + 4], [-10 - f * 0.8, 6]], col.dark, 1.2);
+    },
+    hairBack: (c, H) => {
+      const r = H.r;
+      taper(c, [[-r * 0.5, -r * 0.6], [-r * 1.15, -r * 0.35], [-r * lerp(1.4, 1.75, flow), r * lerp(0.45, 0.15, flow)], [-r * lerp(1.35, 2.05, flow), r * lerp(1.3, 0.65, flow)], [-r * lerp(1.15, 2.25, flow), r * lerp(2.0, 1.15, flow)]], 8, 2.6, hair, { shade: hairShade });
+      circle(c, -r * 0.95, -r * 0.4, 2.4, E.silver, { lw: 1.6, light: false, sd: 0.8 });
+    },
+    hat: (c, H) => {
+      const r = H.r;
+      soft(c, [[r * 0.15, -r * 0.82], [r * 0.95, -r * 0.65], [r * 1.05, -r * 0.25], [r * 0.6, -r * 0.42], [r * 0.3, -r * 0.24], [r * 0.12, -r * 0.45]], hair, { lw: 1.8, sd: 1, light: false, shade: hairShade });
+      cap(c, r, hair, hairShade);
+      elfEar(c, r, H.L.skin, { len: 1.45, rise: 0.66 });
+      // A silver circlet, polished every morning.
+      limb(c, [[r * 0.86, -r * 0.58], [r * 0.1, -r * 0.98], [-r * 0.8, -r * 0.78]], 2.2, E.silver, { smooth: true });
+      // The leaf.
+      leaf(c, -r * 0.15, -r * 1.02, 11, 5.6, -1.85, E.leaf, { lw: 1.6 });
+    },
+    beforeNear: (c, J) => oakShield(c, J.P.farHand[0] + 2, J.P.farHand[1], col),
+    nearItem: (c) => leafBlade(c, 18),
+  });
+}
+
+const oakshield = {
+  w: 104, h: 94,
+  draw(ctx, p) {
+    const t = p.t || 0;
+    let pose, flow = 0.15, swish = 0;
+    if (p.anim === 'attack') {
+      // The sword comes up off the ground, round behind him at chest height (low enough to keep
+      // it out of his face), and across in a flat cut.
+      const k = strike(t), w = Math.max(0, -k), hit = Math.max(0, k);
+      pose = { ...idlePose(0) };
+      pose.nearHand = k < 0 ? [lerp(9, -6, w), lerp(-5, -7, w)] : [lerp(9, 17, hit), lerp(-5, -8, hit)];
+      pose.nearGrip = k < 0 ? lerp(Math.PI, Math.PI + 1.95, Math.min(1, w * 1.4)) : lerp(Math.PI, 2.0, hit);
+      // The shield stays where it is, out in front and below his chin. He does not flinch.
+      pose.farHand = [15 + hit, -3 - w];
+      // A swing that would fold anyone else in half. He leans by about a whisker.
+      pose.lean = -w * 0.03 + hit * 0.04;
+      pose.squash = -w * 0.04 - hit * 0.02;
+      pose.headTilt = -0.08;
+      pose.nearFoot = [3.5 + hit * 5, 0]; pose.farFoot = [-3 - hit * 2, 0];
+      pose.brow = 0.6; pose.mouth = hit > 0.45 ? 'open' : w > 0.4 ? 'flat' : 'smile';
+      // And after the blow, a calm little smile, as if it were nothing. To him it was nothing.
+      if (t >= 0.6 && t < 0.85) { pose.eyes = 'happy'; pose.mouth = 'smile'; pose.brow = 0; }
+      flow = 0.2 + hit * 0.5;
+      swish = t >= 0.45 && t < 0.7 ? (t < 0.6 ? 0.9 : 0.45) : 0;
+    } else if (p.anim === 'walk') {
+      // A march, chin up, back straight, as if somebody important were watching.
+      // The sword is carried point down and forward, the way he was taught.
+      pose = walkPose(t, { stride: 5, swing: 2.5, lean: 0, bounce: 1.3, lift: 3.8 });
+      pose.nearHand = [8 - pose._s * 1.5, -4 - Math.abs(pose._s) * 0.6]; pose.nearGrip = 2.45 + pose._s * 0.06;
+      pose.farHand = [15, -3 - Math.abs(pose._s) * 0.5];
+      pose.headTilt = -0.07;
+      flow = 0.4;
+    } else {
+      // At ease: the point of the sword on the ground, a hand on the pommel, the shield up.
+      pose = idlePose(t);
+      pose.nearHand = [9, -5 - wave(t) * 0.4]; pose.nearGrip = Math.PI;
+      pose.farHand = [15, -3];
+      pose.lean = -0.02;
+      pose.headTilt = -0.07 + wave(t) * 0.01;
+    }
+    const look = oakshieldLook(p.color, flow);
+    if (swish) look.front = (c) => swoosh(c, 2, -12, 25, -0.55, 0.85, swish);
+    // A head taller than the Glade Guard, or near enough. He stands up straight, which helps.
+    at(ctx, 0, 0, 0, (c) => folk(c, look, pose), 1.07);
+  },
+};
+
 // The Longshot: a sniper dressed as a bush, with a bow taller than he is and a monocle. When he
 // lets go of the string the monocle pops out. It does this every time.
 function longshotLook(col, popped) {
@@ -615,6 +736,149 @@ const treesinger = {
         leafNote(c, 17 + u * 9, -22 - u * 14, 1.15, E.leafDark);
         if (u > 0.2) leafNote(c, 24 + u * 6, -14 - u * 12, 0.9, col.dark);
         if (u < 0.6) sparkle(c, 20 + u * 4, -6 - u * 6, 3.6 * (1 - u), '#fffbe0');
+      };
+    }
+    folk(ctx, look, pose);
+  },
+};
+
+// The Moonweaver: a robe in the player color scattered with stars, a tall hood with a star on it,
+// and a staff with a crescent moon on top. The moon is asleep. It only wakes up when she sweeps
+// the staff round at somebody, and it is never pleased about it.
+
+// Where the moon sits on the staff, in grip space, and how big it is.
+const MOON = { x: 2.5, y: -41.5, r: 9 };
+
+// A small outlined star, for robes and spells. Outlined, so it shows on a gold robe too.
+function twinkle(c, x, y, r, fill = '#fffbe0', rot = 0) {
+  star(c, x, y, r, fill, { lw: 1.1, light: false, shade: false, inner: 0.45, rot });
+}
+
+// The staff, in grip space: the hand at 0, up the staff is -y. awake: the moon's eye is open.
+function moonStaff(awake, snore = -1) {
+  return (c) => {
+    limb(c, [[0, 14], [0.4, -10], [-0.3, -24], [0, -32]], 3, E.paleWood, { smooth: true, light: true });
+    leaf(c, -0.3, -20, 7, 4, -2.6, E.leaf, { lw: 1.5, vein: false });
+    const { x, y, r } = MOON;
+    // A crescent opening forward, sitting on the staff by its back.
+    const build = (b) => { b.arc(x, y, r, 0.62, TAU - 0.62); b.arc(x + r * 0.49, y - r * 0.09, r * 0.78, TAU - 1.0, 1.0, true); b.closePath(); };
+    paint(c, build, E.moon, { shade: E.moonShade, light: '#fffdf0', sd: 2.4, ld: 1.2, lw: 2.2 });
+    rrect(c, -2.6, y + r - 2.4, 5.2, 3.6, 1.2, E.silver, { lw: 1.5, light: false, sd: 0.8 });
+    // Its face, along the inside of the curve, looking forward.
+    ellipse(c, x - r * 0.12, y + r * 0.02, 1.5, 1.3, E.moon, { lw: 1.2, light: false, shade: false });
+    dot(c, x - r * 0.62, y + r * 0.22, 1.1, alpha('#ff9a8a', 0.6));
+    if (awake) {
+      eyes(c, x - r * 0.5, y - r * 0.28, { gap: 0, r: 1.2, brow: 0.9 });
+      mouth(c, x - r * 0.42, y + r * 0.42, 'o', 1.6);
+    } else {
+      eyes(c, x - r * 0.5, y - r * 0.24, { gap: 0, r: 1.2, shut: true });
+      mouth(c, x - r * 0.42, y + r * 0.44, 'smile', 1.5);
+    }
+    // Snoring, softly, in little z's.
+    if (snore >= 0) {
+      for (const [dx, dy, s] of [[x - 2, y - r - 3.5, 3], [x + 2.5, y - r - 8, 3.8]]) {
+        const zy = dy - snore * 1.2;
+        line(c, [[dx, zy], [dx + s, zy], [dx, zy + s], [dx + s, zy + s]], OUTLINE, 1.2);
+      }
+    }
+  };
+}
+
+function moonweaverLook(col, awake, snore) {
+  return elfLook(col, {
+    headR: 10.5, bodyW: 13.5, bodyH: 16, legLen: 10, legW: 4, armW: 4.2, armLen: 12.5,
+    skin: E.skin, hair: E.silverHair, sleeve: col.main, trousers: shade(col.main, -0.2),
+    boots: E.silverDark, boot: elfBoot(E.silverDark),
+    hood: {
+      tall: 2.9, lean: 1.0,
+      extra: (c, H) => {
+        const r = H.r;
+        twinkle(c, -r * 0.55, -r * 1.45, 2.6);
+        twinkle(c, -r * 0.95, -r * 0.35, 2, '#fffbe0', 0.4);
+      },
+    },
+    body: (c, J) => {
+      // A long robe, scattered with stars. The hem swings with the walk.
+      const h = J.L.bodyH, w = J.L.bodyW, s = J.P._s || 0, hem = J.L.legLen - 3.5;
+      const n = 5, x0 = -w * 1.0 + s * 1.2, x1 = w * 0.95 + s * 1.2;
+      const build = (b) => {
+        b.moveTo(-w * 0.4, -h); b.lineTo(w * 0.42, -h);
+        b.quadraticCurveTo(w * 0.5, -h * 0.3, x1, hem);
+        for (let i = 0; i < n; i++) { const a = x1 - (i * (x1 - x0)) / n, z = x1 - ((i + 1) * (x1 - x0)) / n; b.quadraticCurveTo((a + z) / 2, hem + 3.2, z, hem); }
+        b.quadraticCurveTo(-w * 0.6, -h * 0.3, -w * 0.4, -h);
+        b.closePath();
+      };
+      paint(c, build, col.main, { shade: col.dark, light: col.light, outline: false, sd: 3 });
+      clipped(c, build, (g) => {
+        g.fillStyle = E.silver; g.fillRect(-w * 1.3, hem - 2.6, w * 2.6, 3);
+        for (const [x, y, r, rot] of [[-3.5, -12, 2.6, 0], [3, -7, 2, 0.5], [-7, -2, 2.4, 0.2], [1, 2, 2.6, 0.9], [-11, 4.5, 2, 0.3], [8, 3, 2, 0.1]]) twinkle(g, x, y, r, '#fffbe0', rot);
+        for (const [x, y] of [[-1, -4], [5, -12], [-6, -8], [4.5, -1.5], [-4, 5]]) dot(g, x, y, 0.9, '#fffbe0');
+      });
+      paint(c, build, null);
+      // A sash of silver with a little moon for a clasp.
+      line(c, [[-w * 0.45, -h * 0.55], [w * 0.5, -h * 0.62]], E.silver, 2.4);
+    },
+    nearItem: moonStaff(awake, snore),
+  });
+}
+
+// Where her hand and staff are at the moment of the spell, so the stars know where to start.
+const WEAVE = { hand: [14, -11], grip: 0.82, slide: 10 };
+
+const moonweaver = {
+  w: 116, h: 88,
+  draw(ctx, p) {
+    const col = p.color, t = p.t || 0;
+    let pose, awake = false, snore = -1, spell = -1;
+    if (p.anim === 'attack') {
+      // Swung back low, the staff across her middle and the moon out behind her, then up over
+      // the top and forward, moon first. It goes back low so it never goes across her face.
+      const k = strike(t), w = Math.max(0, -k), hit = Math.max(0, k);
+      pose = { ...idlePose(0) };
+      pose.nearHand = k < 0 ? [lerp(13.5, -5, w), lerp(-5, -6, w)] : [lerp(13.5, WEAVE.hand[0], hit), lerp(-5, WEAVE.hand[1], hit)];
+      pose.nearGrip = k < 0 ? lerp(0.06, -1.2, Math.min(1, w * 2)) : lerp(0.06, WEAVE.grip, hit);
+      pose.slide = hit * WEAVE.slide;
+      pose.farHand = k < 0 ? [lerp(-4, 8, w), lerp(-4, -10, w)] : [lerp(-4, -8, hit), lerp(-4, -8, hit)];
+      pose.lean = -w * 0.1 + hit * 0.14;
+      pose.squash = w * 0.04 - hit * 0.05;
+      pose.nearFoot = [3.5 + hit * 4, 0]; pose.farFoot = [-3 - hit * 1.5, 0];
+      pose.brow = w > 0.3 ? 1 : 0;
+      pose.mouth = hit > 0.4 ? 'open' : w > 0.3 ? 'flat' : 'smile';
+      awake = t >= 0.4 && t < 0.88;
+      spell = t >= 0.5 && t < 0.95 ? (t - 0.5) / 0.45 : -1;
+    } else if (p.anim === 'walk') {
+      pose = walkPose(t, { stride: 3.8, bounce: 1.3, swing: 3, lean: 0.05 });
+      pose.nearHand = [13.5, -5 - pose._s * 0.6]; pose.nearGrip = 0.06 + pose._s * 0.06;
+    } else {
+      pose = idlePose(t);
+      pose.nearHand = [13.5, -5 - wave(t) * 0.4]; pose.nearGrip = 0.06;
+      pose.farHand = [-4, -4 - wave(t) * 0.4];
+      snore = t;
+    }
+    const look = moonweaverLook(col, awake, snore);
+    if (spell >= 0) {
+      look.front = (c) => {
+        // A pale trail where the moon went round, then a spray of stars from where it stopped.
+        const u = spell, [hx, hy] = WEAVE.hand, R = -(MOON.y + WEAVE.slide) + 1;
+        const [mx, my] = along(WEAVE.hand, WEAVE.grip, MOON.y + WEAVE.slide);
+        if (u < 0.45) {
+          c.save();
+          c.globalAlpha = (1 - u / 0.45) * 0.8;
+          c.beginPath();
+          c.arc(hx, hy, R + 3, -1.75, -0.42);
+          c.arc(hx + 1, hy + 2, R - 4, -0.42, -1.75, true);
+          c.closePath();
+          c.fillStyle = '#fff7d6';
+          c.fill();
+          c.restore();
+        }
+        if (u < 0.3) sparkle(c, mx + 3, my, 9 * (1 - u / 0.3), '#ffffff');
+        [[GOLD, -0.75, 0], ['#fffbe0', -0.1, 0.12], [col.light, 0.55, 0.24]].forEach(([fill, a, delay]) => {
+          const v = Math.max(0, Math.min(1, (u - delay) / (1 - delay)));
+          if (u < delay) return;
+          const dist = 5 + v * 11;
+          twinkle(c, mx + 2 + Math.cos(a) * dist, my + Math.sin(a) * dist, 4.6 * (1 - v * 0.5), fill, v * 2.5);
+        });
       };
     }
     folk(ctx, look, pose);
@@ -1333,6 +1597,120 @@ const specialArt = {
   },
 };
 
+// The Fletchery: a workshop in the stump of a very old tree, with a hood roof on top for a lid and
+// a sprout on the rim, because the stump has not quite finished being a tree. New arrows stand in
+// a rack to dry. Out front is a straw target with one arrow dead in the middle, and a dozen more in
+// the grass all around it. Everybody says the one in the middle was theirs.
+
+// The stump is wider than its roof, so the cut face shows all round the roof like a hat brim.
+const STUMP = { x: -10, top: -44, r: 36, face: 10 };
+const FLETCH_ROOF = { x: -11, base: -46, w: 56, h: 54, lean: 10 };
+
+// A finished arrow stuck in the ground at x, y, leaning by rot: a shaft and a white fletching,
+// big enough to read as an arrow and not as a weed.
+function stuckArrow(ctx, x, y, rot, fletch = '#fffdf5') {
+  at(ctx, x, y, rot, (c) => {
+    limb(c, [[0, 0], [0, -14]], 1.6, E.shaft, { lw: 1.3 });
+    poly(c, [[0, -10.5], [2.3, -13.5], [2.3, -18], [0, -16], [-2.3, -18], [-2.3, -13.5]], fletch, { lw: 1.2, light: false, shade: false });
+  });
+}
+
+function fletchery(ctx, p) {
+  const col = p.color, hurt = p.hurt || 0;
+  const { x: SX, top: TOP, r: SR, face: FY } = STUMP;
+  clumps(ctx, [[-44, -40, 12], [22, -50, 12], [34, -34, 10]], E.canopyBack);
+
+  // The stump, with its roots spread out like toes, and the cut face on top.
+  const stump = (b) => roundPath(b, [[SX - SR - 11, 2, 2], [SX - SR - 1, -8, 9], [SX - SR, TOP, 2], [SX + SR, TOP, 2], [SX + SR + 1, -8, 9], [SX + SR + 11, 2, 2]]);
+  paint(ctx, stump, E.bark, { sd: 5, ld: 2 });
+  clipped(ctx, stump, (c) => {
+    for (const x of [-29, -18, 10, 22]) line(c, [[SX + x, 2], [SX + x + 2, -16], [SX + x - 1, -32], [SX + x + 1, TOP]], shade(E.bark, -0.3), 1.4, { smooth: true });
+    for (const [x, len] of [[-41, 12], [30, 12]]) line(c, [[SX + x, 1], [SX + x + len * 0.4, -4], [SX + x + len * 0.7, -6]], shade(E.bark, -0.3), 1.2, { smooth: true });
+    ellipse(c, SX - 24, -30, 2.4, 3.4, shade(E.bark, -0.45), { lw: 1.2, light: false, shade: false });
+  });
+  paint(ctx, stump, null);
+  // The cut face, rings and all, which say the tree was older than anybody's grandmother.
+  ellipse(ctx, SX, TOP, SR, FY, '#ecd3a2', { light: false, sd: 1.6 });
+  ctx.beginPath();
+  for (const f of [0.82, 0.62, 0.42]) ellipsePath(ctx, SX + (1 - f) * 3, TOP + (1 - f) * 1.5, SR * f, FY * f);
+  ctx.lineWidth = even(ctx, 1.2); ctx.strokeStyle = '#b98f5c'; ctx.stroke();
+  // The sprout, growing out of the rim. The stump has not quite finished being a tree.
+  limb(ctx, [[SX + SR - 7, TOP + 2], [SX + SR - 4, TOP - 7], [SX + SR - 5, TOP - 15]], 2, E.bark, { smooth: true, lw: 2 });
+  leaf(ctx, SX + SR - 4, TOP - 7, 9, 5, -0.5, E.leaf, { lw: 1.5 });
+  leaf(ctx, SX + SR - 5, TOP - 15, 8, 4.6, -1.9, E.leafLight, { lw: 1.5 });
+
+  // The door and a round window, cut into the stump.
+  paint(ctx, (b) => pointedArch(b, SX - 6, 0, 22, 34), shade(E.bark, -0.3), { sd: 2, light: false });
+  const doorB = (b) => pointedArch(b, SX - 6, 0, 16, 28);
+  paint(ctx, doorB, E.paleWood, { sd: 2.6 });
+  clipped(ctx, doorB, (c) => { for (const x of [-3, 2.5]) line(c, [[SX - 6 + x, 0], [SX - 6 + x, -30]], shade(E.paleWood, -0.25), 1.1); });
+  paint(ctx, doorB, null);
+  leaf(ctx, SX - 14, -20, 7, 4, 0, E.silver, { lw: 1.3, vein: false });
+  circle(ctx, SX - 1, -13, 1.6, E.gold, { lw: 1.2, light: false });
+  roundWindow(ctx, SX + 17, -24, 4.6);
+
+  // The roof, narrower than the stump and sitting on it like a hat on a very wide head.
+  hoodRoof(ctx, FLETCH_ROOF.x, FLETCH_ROOF.base, FLETCH_ROOF.w, FLETCH_ROOF.h, col, { lean: FLETCH_ROOF.lean, finial: false });
+
+  // The drying rack, in front on the left: two posts, a rail, and new arrows standing in it
+  // feathers up, the feathers freshly done in the player color.
+  const RX = -46;
+  limb(ctx, [[RX - 8, 2], [RX - 8, -22]], 2.4, E.wood);
+  limb(ctx, [[RX + 8, 2], [RX + 8, -22]], 2.4, E.wood);
+  for (let i = 0; i < 4; i++) {
+    const x = RX - 5.4 + i * 3.6, top = -42 + (i % 2) * 3;
+    limb(ctx, [[x, -2], [x, top + 4]], 1.4, E.shaft, { lw: 1.2 });
+    poly(ctx, [[x, top + 8], [x + 3, top + 4], [x + 3, top - 2.5], [x, top], [x - 3, top - 2.5], [x - 3, top + 4]], i % 2 ? col.light : col.main, { lw: 1.2, light: false, shade: false });
+  }
+  beam(ctx, RX - 10, -18, RX + 10, -18, 2.6, E.paleWood, { light: false });
+  // A pot of glue, with the brush left in it.
+  rrect(ctx, RX + 9, -6, 7, 7, 2, col.main, { lw: 1.6, shade: col.dark, sd: 1.2, light: false });
+  limb(ctx, [[RX + 12, -6], [RX + 15, -13]], 1.4, E.wood, { lw: 1.2 });
+
+  // The target, on an easel, with every arrow but one in the grass all round it.
+  const TX = 42, TY = -28, TR = 13;
+  const misses = [[9, -2, -0.6], [20, -4, 0.35], [30, -7, -0.25], [51, -6, 0.3], [57, -1, -0.35],
+    [3, 8, 0.45], [14, 6, -0.5], [24, 10, 0.25], [33, 5, 0.65], [41, 10, -0.3], [48, 7, 0.45], [56, 10, -0.55]];
+  for (const [x, y, rot] of misses) if (y <= 0) stuckArrow(ctx, x, y, rot);
+  limb(ctx, [[TX + 3, -2], [TX + 1, TY - 8]], 2.2, shade(E.wood, -0.2));
+  limb(ctx, [[TX - 8, 2], [TX - 1, TY - 10]], 2.6, E.wood);
+  limb(ctx, [[TX + 9, 2], [TX + 1, TY - 10]], 2.6, E.wood);
+  const bale = (b) => ellipsePath(b, TX, TY, TR, TR);
+  paint(ctx, bale, E.straw, { shade: E.strawDark, sd: 2.6 });
+  clipped(ctx, bale, (c) => { for (const [x, y] of [[-10, -5], [-7, 5], [5, -9], [8, 6], [-2, 10], [10, -1]]) line(c, [[TX + x, TY + y], [TX + x + 3, TY + y - 1.2]], E.strawDark, 1); });
+  paint(ctx, bale, null);
+  circle(ctx, TX, TY, 9.4, '#fffdf5', { lw: 1.4, light: false, sd: 1.2 });
+  circle(ctx, TX, TY, 6.4, col.main, { lw: 1.3, light: false, shade: col.dark, sd: 1.2 });
+  circle(ctx, TX, TY, 2.8, GOLD, { lw: 1.1, light: false, shade: false });
+  // The one. Right in the middle. Somebody is very proud of it.
+  limb(ctx, [[TX, TY], [TX - 11, TY - 7]], 1.6, E.shaft, { lw: 1.3 });
+  at(ctx, TX - 11, TY - 7, Math.atan2(-7, -11) + Math.PI / 2, (c) => {
+    poly(c, [[0, 2.5], [2.8, -1], [2.8, -6], [0, -4], [-2.8, -6], [-2.8, -1]], col.main, { lw: 1.2, light: false, shade: col.dark });
+  });
+  for (const [x, y, rot] of misses) if (y > 0) stuckArrow(ctx, x, y, rot);
+
+  cracks(ctx, hurt, [[SX - 30, -40, 16, 30], [SX + 10, -40, 14, 20], [FLETCH_ROOF.x - 8, -84, 18, 20]], 111);
+}
+
+const special2Art = {
+  w: 120, h: 140,
+  draw(ctx, p) { rising(ctx, p, 112, 104, (c) => fletchery(c, p), special2Art); },
+  live(ctx, p) {
+    if ((p.built ?? 1) < 1) return;
+    const R = FLETCH_ROOF;
+    flagpole(ctx, R.x + R.lean, R.base - R.h + 1, 9, p.color, loop(p.time, 1.3), { w: 13, fh: 8, shape: 'pennant' });
+    // Now and then a feather comes loose from the rack and wanders off.
+    const u = loop(p.time, 4.6);
+    ctx.globalAlpha = u < 0.8 ? 1 : (1 - u) / 0.2;
+    at(ctx, -46 + u * 16 + Math.sin(u * TAU * 2) * 4, -36 + u * 34, Math.sin(u * TAU * 2) * 0.9, (c) => {
+      soft(c, [[0, -3.4], [1.8, -1], [1.4, 2.6], [0, 3.6], [-1.4, 2.6], [-1.8, -1]], p.color.light, { lw: 1.2, light: false, shade: false });
+      line(c, [[0, -3], [0, 4.6]], OUTLINE, 0.9);
+    });
+    ctx.globalAlpha = 1;
+    if (p.hurt > 0.4) smoke(ctx, STUMP.x + 6, -70, p.time, p.hurt);
+  },
+};
+
 // ---------------------------------------------------------------------------------------------------
 // Money and crest
 // ---------------------------------------------------------------------------------------------------
@@ -1362,8 +1740,8 @@ function crest(ctx, size) {
 
 export default {
   faction: 'elves',
-  units: { conscript: gladeGuard, archer: longbow, ram: rootRam, catapult: seedSlinger, cavalry: stagRider, bladedancer: bladeDancer, longshot, treesinger },
-  buildings: { keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, special: specialArt },
+  units: { conscript: gladeGuard, archer: longbow, veteran: oakshield, mage: moonweaver, ram: rootRam, catapult: seedSlinger, cavalry: stagRider, bladedancer: bladeDancer, longshot, treesinger },
+  buildings: { keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, wall: wallGate('hedge'), special: specialArt, special2: special2Art },
   currency,
   crest,
 };

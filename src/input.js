@@ -14,7 +14,12 @@
 //   l3      left stick click    H                         jump to your keep
 //   r3      right stick click   G                         jump to the latest trouble
 //   start   Start               Escape, P                 pause
-//   back    Back / View         Tab                       show the controls
+//   back    Back / View         Tab                       show the controls, on the title page
+//   super   Back / View         R                         your faction's super, at the cursor
+//
+// back and super are the same gamepad button (number 8, called Create on a PlayStation pad and
+// minus on a Switch one): the menus read it as back, and a fight reads it as super, so a gamepad's
+// Back does not pause a fight; Start does. On the keyboard they are two keys, and Tab still pauses.
 //
 //   const input = new Input();
 //   for (const id of input.devices()) { const s = input.poll(id); if (s.pressed.rt) ... }
@@ -29,10 +34,10 @@
 // again every so often while it is held. pointer is the mouse, { x, y, moved }, in CSS pixels on
 // the page, and is null for a gamepad.
 
-export const BUTTONS = ['a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt', 'back', 'start', 'l3', 'r3', 'up', 'down', 'left', 'right'];
+export const BUTTONS = ['a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt', 'back', 'start', 'l3', 'r3', 'up', 'down', 'left', 'right', 'super'];
 
 // The standard gamepad layout: which button number each name is.
-const PAD = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, back: 8, start: 9, l3: 10, r3: 11, up: 12, down: 13, left: 14, right: 15 };
+const PAD = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, back: 8, start: 9, l3: 10, r3: 11, up: 12, down: 13, left: 14, right: 15, super: 8 };
 
 // Which keys stand in for each button.
 export const KEYS = {
@@ -40,14 +45,15 @@ export const KEYS = {
   lb: ['KeyQ'], rb: ['KeyE'], lt: ['Backspace'], rt: ['Enter'],
   back: ['Tab'], start: ['Escape', 'KeyP'], l3: ['KeyH'], r3: ['KeyG'],
   up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'],
+  super: ['KeyR'],
 };
 const MOVE_KEYS = { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD' };
 const GAME_CODES = new Set([...Object.values(KEYS).flat(), ...Object.values(MOVE_KEYS)]);
 
 // What to call each button on screen, for a kind of device: 'pad' or 'kbm'.
 export const LABELS = {
-  pad: { move: 'Left stick', aim: 'Right stick', rt: 'RT', lt: 'LT', a: 'A', b: 'B', y: 'Y', x: 'X', lb: 'LB', rb: 'RB', up: 'D-pad up', down: 'D-pad down', left: 'D-pad left', right: 'D-pad right', l3: 'L3', r3: 'R3', start: 'Start', back: 'Back' },
-  kbm: { move: 'W A S D', aim: 'Mouse', rt: 'Click', lt: 'Right click', a: 'Space', b: '1', y: '2', x: '3', lb: 'Q', rb: 'E', up: 'Up arrow', down: 'Down arrow', left: 'Left arrow', right: 'Right arrow', l3: 'H', r3: 'G', start: 'Esc', back: 'Tab' },
+  pad: { move: 'Left stick', aim: 'Right stick', rt: 'RT', lt: 'LT', a: 'A', b: 'B', y: 'Y', x: 'X', lb: 'LB', rb: 'RB', up: 'D-pad up', down: 'D-pad down', left: 'D-pad left', right: 'D-pad right', l3: 'L3', r3: 'R3', start: 'Start', back: 'Back', super: 'Back' },
+  kbm: { move: 'W A S D', aim: 'Mouse', rt: 'Click', lt: 'Right click', a: 'Space', b: '1', y: '2', x: '3', lb: 'Q', rb: 'E', up: 'Up arrow', down: 'Down arrow', left: 'Left arrow', right: 'Right arrow', l3: 'H', r3: 'G', start: 'Esc', back: 'Tab', super: 'R' },
 };
 export const deviceKind = (id) => (id.startsWith('pad') ? 'pad' : 'kbm');
 

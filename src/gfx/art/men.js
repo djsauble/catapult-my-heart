@@ -5,12 +5,12 @@
 import {
   OUTLINE, TAU, clamp, lerp, ease, easeIn, wave, strike, loop, hash, shade, alpha, at, clipped,
   paint, rrect, ellipse, circle, poly, rpoly, soft, limb, line, beam, dot, flag, banner, pole,
-  sparkle, motif, roundPath, rrectPath, ellipsePath, smoothPath, eyes, mouth,
+  sparkle, motif, roundPath, rrectPath, ellipsePath, smoothPath, eyes, mouth, star, head as face,
 } from '../draw.js';
 import {
   SKIN, HAIR, WOOD, DARKWOOD, ROPE, GOLD, LINEN, folk, along, idlePose, walkPose, thrustPose,
   chopPose, bowPose, bow, arrow, bowstring, beast, beastPose, saddleCloth, wheel, rock, log,
-  catapultArm, stones, crenels, cone, gable, door, window, flagpole, rising, cracks, smoke,
+  catapultArm, stones, crenels, cone, gable, door, window, flagpole, rising, cracks, smoke, wallGate,
 } from './shared.js';
 
 // The Men palette.
@@ -183,6 +183,147 @@ function curlyShoe(color) {
   };
 }
 
+// The Veteran's whiskers: a grey fringe round the back of his head, two bushy brows, and a big
+// grey mustache with its ends waxed up every morning. All in head space. Grey, not ivory, and
+// kept short of the nose's reach: a long pale curl on a dark face reads as a tusk.
+const WHISKER = '#c9c4bd';
+
+function veteranFringe(c, H) {
+  const r = H.r;
+  soft(c, [[-r * 0.8, -r * 0.42], [-r * 1.08, -r * 0.12], [-r * 1.06, r * 0.3], [-r * 0.8, r * 0.58], [-r * 0.84, r * 0.12]], HAIR.grey, { shade: shade(HAIR.grey, -0.2), sd: 1, light: false, lw: 1.6 });
+}
+
+function veteranWhiskers(c, H) {
+  const r = H.r, b = H.P.brow || 0;
+  // Bushy brows that dip toward the nose when he means it.
+  limb(c, [[-r * 0.06, -r * 0.24], [r * 0.14, -r * 0.37], [r * 0.36, -r * 0.33 + b * 1.2]], 2.4, WHISKER, { smooth: true, lw: 1.3 });
+  limb(c, [[r * 0.58, -r * 0.35 + b * 1.2], [r * 0.76, -r * 0.4], [r * 0.92, -r * 0.3]], 2, WHISKER, { smooth: true, lw: 1.3 });
+  const tache = (cc) => {
+    cc.moveTo(r * 0.7, r * 0.2);
+    cc.quadraticCurveTo(r * 1.0, r * 0.14, r * 1.16, r * 0.14);
+    cc.quadraticCurveTo(r * 1.3, r * 0.12, r * 1.3, -r * 0.02);
+    cc.quadraticCurveTo(r * 1.5, r * 0.22, r * 1.3, r * 0.44);
+    cc.quadraticCurveTo(r * 1.04, r * 0.66, r * 0.72, r * 0.54);
+    cc.quadraticCurveTo(r * 0.4, r * 0.68, r * 0.14, r * 0.5);
+    cc.quadraticCurveTo(-r * 0.04, r * 0.34, r * 0.08, r * 0.14);
+    cc.quadraticCurveTo(r * 0.2, r * 0.26, r * 0.4, r * 0.24);
+    cc.quadraticCurveTo(r * 0.56, r * 0.18, r * 0.7, r * 0.2);
+    cc.closePath();
+  };
+  paint(c, tache, WHISKER, { shade: shade(WHISKER, -0.2), light: '#e8e5e0', sd: 1.4, ld: 0.8, lw: 1.8 });
+  // A few combed strands, so it reads as hair.
+  line(c, [[r * 0.5, r * 0.32], [r * 0.62, r * 0.48]], shade(WHISKER, -0.3), 0.9);
+  line(c, [[r * 0.92, r * 0.28], [r * 1.0, r * 0.46]], shade(WHISKER, -0.3), 0.9);
+}
+
+// An old campaigner's hat: a bicorne in the player color, worn fore and aft, with a gold edge
+// and a gold loop. Nobody else in the army has a hat this grand, and he has had it longest.
+// No round cockade: a white disc with a dot on a hat this close to the face reads as an eye.
+function bicorne(col) {
+  return (c, H) => {
+    const r = H.r;
+    const top = (cc) => {
+      cc.moveTo(-r * 1.68, -r * 0.5);
+      cc.bezierCurveTo(-r * 1.2, -r * 0.9, -r * 0.95, -r * 1.8, r * 0.02, -r * 1.78);
+      cc.bezierCurveTo(r * 0.95, -r * 1.76, r * 1.2, -r * 0.9, r * 1.7, -r * 0.52);
+    };
+    const hat = (cc) => {
+      top(cc);
+      cc.quadraticCurveTo(r * 0.8, -r * 0.92, 0, -r * 0.88);
+      cc.quadraticCurveTo(-r * 0.8, -r * 0.9, -r * 1.68, -r * 0.5);
+      cc.closePath();
+    };
+    paint(c, hat, col.main, { shade: col.dark, light: col.light, sd: 3, ld: 1.6 });
+    // The gold edge, just inside the top.
+    clipped(c, hat, (cc) => { cc.beginPath(); top(cc); cc.lineWidth = 4.4; cc.strokeStyle = GOLD; cc.stroke(); });
+    paint(c, hat, null);
+    // The gold loop down the front, and its button.
+    limb(c, [[r * 0.42, -r * 1.62], [r * 0.5, -r * 1.0]], 1.6, GOLD, { lw: 1.2 });
+    circle(c, r * 0.5, -r * 1.02, r * 0.16, GOLD, { lw: 1.2, light: false, sd: 0.6 });
+  };
+}
+
+// A sword's hilt, in grip space: the hand is at 0, the blade would go up (-y).
+function hilt(c) {
+  limb(c, [[0, 5.5], [0, -2]], 2.8, M.leather);
+  circle(c, 0, 6.8, 2.1, GOLD, { lw: 1.6, light: false, sd: 0.8 });
+  limb(c, [[-4.8, -2.6], [4.8, -2.6]], 2.4, GOLD);
+}
+
+// The Veteran's arming sword. Old, straight, and polished till it twinkles.
+function longsword(c) {
+  const blade = (cc) => { cc.moveTo(-2.1, -3.4); cc.lineTo(-2.1, -27); cc.lineTo(0, -31.5); cc.lineTo(2.1, -27); cc.lineTo(2.1, -3.4); cc.closePath(); };
+  paint(c, blade, '#eef3f8', { sd: 1.2, ld: 0.8, lw: 2.2 });
+  line(c, [[0, -5.5], [0, -25]], shade(M.steel, -0.2), 1);
+  hilt(c);
+  sparkle(c, 3.6, -27, 3.4, '#ffffff');
+}
+
+// A medal on a ribbon in the player color. The only one he has, and he keeps it shining.
+function medal(c, x, y, col) {
+  poly(c, [[x - 2.8, y - 5.5], [x + 2.8, y - 5.5], [x + 1.8, y - 0.6], [x - 1.8, y - 0.6]], col.main, { lw: 1.4, light: false, shade: col.dark, sd: 0.8 });
+  circle(c, x, y + 1.6, 3.1, GOLD, { lw: 1.6, sd: 1, ld: 0.8, shade: '#c98d12', light: '#ffe9a0' });
+  star(c, x, y + 1.6, 1.6, '#ffe9a0', { outline: false, light: false, shade: false });
+}
+
+// A hanky for polishing the medal, in grip space: bunched in the fist, one corner hanging down.
+function hanky(c) {
+  poly(c, [[-0.6, -1], [3.2, 1.2], [1.4, 6.8], [-1.6, 2.6]], '#fffdf5', { lw: 1.4, light: false, sd: 1 });
+  soft(c, [[-3, -5], [0.6, -7.2], [3.4, -4.6], [2.4, -0.6], [-0.8, 0.4], [-3.4, -2]], '#fffdf5', { lw: 1.5, light: false, sd: 1 });
+  line(c, [[-1.4, -4.6], [1.2, -2.2]], '#d8d2c6', 0.9);
+}
+
+// A pointed hat with stars, three sizes too big, with a tip that has given up. The Wizard's.
+// pop lifts it off his head (it jumps when a spell works), tilt tips it back.
+function wizardHat(col, pop = 0, tilt = 0) {
+  return (c, H) => {
+    const r = H.r;
+    at(c, 0, -pop, tilt, (h) => {
+      ellipse(h, 0, -r * 0.48, r * 1.78, r * 0.36, col.dark, { shade: shade(col.dark, -0.3), light: col.main, sd: 1.8, ld: 1 });
+      const cone = (cc) => {
+        cc.moveTo(-r * 1.08, -r * 0.55);
+        cc.quadraticCurveTo(-r * 0.62, -r * 1.65, -r * 0.34, -r * 2.5);
+        cc.quadraticCurveTo(-r * 0.5, -r * 2.92, -r * 1.25, -r * 2.9);
+        cc.lineTo(-r * 1.7, -r * 2.78);
+        cc.quadraticCurveTo(-r * 0.62, -r * 3.62, r * 0.12, -r * 2.78);
+        cc.quadraticCurveTo(r * 0.56, -r * 1.7, r * 1.08, -r * 0.55);
+        cc.quadraticCurveTo(0, -r * 0.3, -r * 1.08, -r * 0.55);
+        cc.closePath();
+      };
+      paint(h, cone, col.dark, { shade: shade(col.dark, -0.3), light: col.main, sd: 3, ld: 1.6 });
+      clipped(h, cone, (cc) => { cc.fillStyle = GOLD; cc.fillRect(-r * 2, -r * 0.98, r * 4, r * 0.3); });
+      paint(h, cone, null);
+      star(h, -r * 0.16, -r * 1.5, r * 0.36, GOLD, { lw: 1.2, light: false, sd: 0.8 });
+      star(h, r * 0.5, -r * 1.16, r * 0.2, GOLD, { outline: false, light: false, shade: false, rot: 0.3 });
+      star(h, -r * 0.48, -r * 2.28, r * 0.2, GOLD, { outline: false, light: false, shade: false, rot: -0.2 });
+      circle(h, -r * 1.72, -r * 2.76, 2.4, GOLD, { lw: 1.6, sd: 0.8 });
+    });
+  };
+}
+
+// A wand with a star on the end, in grip space. It came with the hat.
+function wand(c) {
+  limb(c, [[0, 3], [0, -13]], 2, M.darkwood, { lw: 2 });
+  star(c, 0, -16.5, 4.6, GOLD, { lw: 1.6, sd: 1, light: '#ffe9a0' });
+}
+
+// A spellbook with far too many bookmarks: one for every spell he means to try, and one for lunch.
+// Held on its side, page edge to the back, so the bookmarks fan out behind him.
+function spellbook(c, x, y, rot) {
+  const marks = ['#e0453a', '#f2c230', '#5fb04a', '#ff7ab8', '#4aa3e0', '#fffdf5', '#b06ad8'];
+  at(c, x, y, rot, (b) => {
+    for (let i = 0; i < 7; i++) {
+      const by = -6 + i * 2, len = 4 + hash(i + 4) * 4.5, a = (hash(i + 11) - 0.5) * 0.5 - 0.15;
+      at(b, -5, by, a, (m) => rrect(m, -len, -1, len + 2, 2.1, 0.6, marks[i], { lw: 1.1, light: false, shade: false }));
+    }
+    limb(b, [[1, 7], [2.5, 11.5]], 1.4, marks[0], { lw: 1 });
+    limb(b, [[-2, 7], [-3.5, 12]], 1.4, marks[3], { lw: 1 });
+    rrect(b, -6, -7.5, 12, 15, 1.6, M.leather, { sd: 2, ld: 1 });
+    rrect(b, -6.4, -6.2, 2.4, 12.4, 0.6, LINEN, { lw: 1.3, light: false, shade: false });
+    star(b, 1, 0, 3, GOLD, { lw: 1.2, light: false, shade: false });
+  });
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Looks: one function per unit, from the player color.
 // ---------------------------------------------------------------------------------------------------
@@ -228,6 +369,70 @@ function bardLook(col) {
     sleeve: col.main, skin: SKIN.brown, hair: HAIR.black, trousers: '#efe2c4', belt: M.leather, trim: col.dark, armLen: 14,
     boot: curlyShoe('#8a3b2e'), hat: bardCap(col),
     hairBack: (c, H) => { for (let i = 0; i < 3; i++) circle(c, -H.r * (0.6 + i * 0.12), -H.r * 0.1 + i * 3.2, 2.8, HAIR.black, { lw: 1.8, light: false }); },
+  };
+}
+
+const SCABBARD = -2.15;   // the Veteran's scabbard: back and down from the hip
+
+// The Veteran: broad and grand. A bicorne, cape, and sleeves in the player color, a dented
+// breastplate, a medal, and a sword at his hip (in his hand when it counts).
+function veteranLook(col, drawn) {
+  return {
+    ...tunicOf(col), skin: SKIN.brown, hair: HAIR.grey, trousers: M.trousers, boots: M.boots,
+    bodyW: 19.5, bodyH: 17.5, legW: 5.8, armW: 5.6, armLen: 13.5,
+    belt: M.leather, trim: col.dark,
+    hairFront: veteranFringe, beard: veteranWhiskers, hat: bicorne(col),
+    back: (c, J) => {
+      const h = J.L.bodyH, w = J.L.bodyW, sw = J.P._cape || 0;
+      const cape = (cc) => roundPath(cc, [[w * 0.1, -h + 1.5], [-w * 0.42, -h + 2], [-w * 0.58 - 5 + sw, 7.5], [-w * 0.1 + sw * 0.4, 8.5]], 3);
+      paint(c, cape, col.main, { shade: col.dark, light: col.light, sd: 3 });
+      line(c, [[-w * 0.28, -h + 5], [-w * 0.46 - 2 + sw * 0.8, 6.5]], col.dark, 1.3);
+      // The scabbard, slung back from the far hip. Only its end shows past him.
+      at(c, w * 0.3, -h * 0.36, SCABBARD + (J.P._scab || 0), (cc) => {
+        limb(cc, [[0, -3.6], [0, -24]], 3.6, '#5a3a24');
+        limb(cc, [[0, -22.5], [0, -25.5]], 3.8, GOLD, { lw: 1.6 });
+      });
+    },
+    overBody: (c, J) => {
+      const h = J.L.bodyH, w = J.L.bodyW;
+      // The breastplate. The dent is from the Battle of the Big Puddle, and he will tell you about it.
+      const plate = (cc) => roundPath(cc, [[-w * 0.4, -h + 0.5], [w * 0.42, -h + 0.5], [w * 0.56, -h * 0.42], [w * 0.12, -h * 0.2], [-w * 0.46, -h * 0.3]], 4);
+      paint(c, plate, M.steel, { sd: 2.6, ld: 1.6 });
+      clipped(c, plate, (cc) => {
+        // A dent goes in, so it is dark up top and catches the light below.
+        ellipse(cc, w * 0.2, -h * 0.52, 3, 2.2, shade(M.steel, -0.28), { outline: false, light: false, shade: false, rot: 0.3 });
+        line(cc, [[w * 0.2 - 1.6, -h * 0.52 + 1.6], [w * 0.2 + 2.4, -h * 0.52 + 1]], '#f4f8fb', 1.2);
+      });
+      line(c, [[w * 0.06, -h + 2], [w * 0.14, -h * 0.3]], shade(M.steel, -0.3), 1.1);
+      medal(c, -w * 0.24, -h + 5, col);
+      // The hilt, at his hip, when the sword is home.
+      if (!drawn) at(c, w * 0.3, -h * 0.36, SCABBARD + (J.P._scab || 0), (cc) => { rrect(cc, -2.6, -5.4, 5.2, 2.6, 0.8, GOLD, { lw: 1.4, light: false, shade: false }); hilt(cc); });
+    },
+  };
+}
+// The Wizard: still learning. A robe in the player color, a hat in its darkest shade, a wand,
+// and a spellbook hugged to his chest.
+function wizardLook(col) {
+  return {
+    ...tunicOf(col), skin: SKIN.pale, hair: HAIR.blond, boots: '#5f3a6e',
+    bodyW: 15.5, bodyH: 16, legW: 4.6, armW: 4.6, armLen: 12.5,
+    hairBack: (c, H) => soft(c, [[-H.r * 0.3, -H.r * 0.6], [-H.r * 1.2, -H.r * 0.4], [-H.r * 1.25, H.r * 0.25], [-H.r * 0.95, H.r * 0.15], [-H.r * 0.9, H.r * 0.55], [-H.r * 0.45, H.r * 0.2]], HAIR.blond, { lw: 2, sd: 1.2 }),
+    body: (c, J) => {
+      const h = J.L.bodyH, w = J.L.bodyW, sw = J.P._sway || 0, hem = 8;
+      const robe = (cc) => roundPath(cc, [[-w * 0.38, -h], [w * 0.4, -h], [w * 0.64 + sw, hem], [-w * 0.62 + sw, hem]], 4);
+      paint(c, robe, col.main, { shade: col.dark, light: col.light, outline: false });
+      clipped(c, robe, (cc) => {
+        cc.fillStyle = GOLD; cc.fillRect(-w, hem - 2.8, w * 2, 2.8);
+        cc.fillStyle = M.rope; cc.fillRect(-w, -h * 0.36 - 1.3, w * 2, 2.6);
+      });
+      paint(c, robe, null);
+    },
+    overBody: (c, J) => {
+      // The book, tucked under the far arm, and the far hand holding it up.
+      spellbook(c, -7, -6.5, -0.12);
+      circle(c, -2.5, 0.5, J.L.armW * 0.62, J.L.skin, { light: false, sd: 1.2 });
+    },
+    nearItem: wand,
   };
 }
 
@@ -336,6 +541,115 @@ const bard = {
       if (u > 0.2) note(c, 4 + u * 3, -30 - u * 6, 0.85, p.color.dark);
     };
     folk(ctx, look, pose);
+  },
+};
+
+// The Veteran stands at ease, feet apart, one hand behind his back and the other polishing his
+// medal. He marches like it is still parade day, and the sword only comes out for the blow.
+const veteran = {
+  w: 104, h: 84,
+  draw(ctx, p) {
+    const t = p.t || 0;
+    let pose, drawn = false;
+    if (p.anim === 'attack') {
+      // At rest the blade leans forward, clear of his mustache. The wind-up swings it back first
+      // and lifts it after, so it goes up over his shoulder, under his chin, and never across
+      // his face.
+      pose = chopPose(t, { restGrip: 0.75, hitGrip: 2.0 });
+      const k = pose._k;
+      if (k < 0) {
+        const u = -k;
+        pose.nearGrip = lerp(0.75, -0.85, Math.sqrt(u));
+        pose.nearHand = [lerp(7, -6.5, Math.sqrt(u)), lerp(-4, -12.5, u * u)];
+      }
+      pose._cape = k * 2.5;
+      drawn = true;
+    } else if (p.anim === 'walk') {
+      const s = Math.sin(t * TAU), c = Math.cos(t * TAU);
+      pose = walkPose(t, { swing: 6.5, lift: 4.6, stride: 5, lean: -0.01 });
+      // Arms swing high, parade style.
+      pose.nearHand = [5 - s * 6.5, -3 - Math.max(0, -s) * 5];
+      pose.farHand = [-3 + s * 6.5, -3 - Math.max(0, s) * 5];
+      pose.headTilt = -0.05;
+      pose._cape = -1.5 - c * 1.5;
+      pose._scab = s * 0.06;
+    } else {
+      // At ease. The hanky goes round and round, and the medal twinkles back.
+      const a = t * TAU;
+      pose = idlePose(t, { breath: 0.5 });
+      pose.nearFoot = [6.5, 0]; pose.farFoot = [-6, 0];
+      pose.farHand = [-8.5, -6];
+      pose.nearHand = [2.6 + Math.cos(a) * 1.1, -9.2 + Math.sin(a) * 0.9];
+      pose.nearGrip = -0.8;
+      pose.lean = -0.03;
+      pose.eyes = 'happy';
+    }
+    const look = veteranLook(p.color, drawn);
+    look.nearItem = drawn ? longsword : p.anim === 'idle' ? hanky : null;
+    if (p.anim === 'idle') {
+      look.nearOver = true;
+      look.front = (c, J) => {
+        const r = 2 + 1.6 * Math.cos(t * TAU * 2);
+        sparkle(c, -J.L.bodyW * 0.24 - 4, -J.L.bodyH + 3, r, '#ffffff');
+      };
+    }
+    at(ctx, 0, 0, 0, (c) => folk(c, look, pose), 1.14);
+  },
+};
+
+// The Wizard waves his wand, shuts his eyes, and hopes. When it works, his hat jumps off his head.
+const mage = {
+  w: 90, h: 92,
+  draw(ctx, p) {
+    const t = p.t || 0, col = p.color;
+    let pose, pop = 0, tilt = 0, amazed = false;
+    if (p.anim === 'attack') {
+      const k = strike(t);
+      pose = { ...idlePose(0), lean: k * 0.12, squash: k < 0 ? -k * 0.05 : -k * 0.03 };
+      pose.nearFoot = [3.5 + Math.max(0, k) * 2.5, 0];
+      // The wand tips back before the hand comes up past his face, so it goes over his shoulder,
+      // not straight up his nose.
+      if (k < 0) { const u = Math.sqrt(-k); pose.nearHand = [lerp(11, -7, u), lerp(-5.5, -21, -k * -k)]; pose.nearGrip = lerp(0.72, -0.95, u); }
+      else { pose.nearHand = [lerp(11, 15, k), lerp(-5.5, -13, k)]; pose.nearGrip = lerp(0.72, 1.5, k); }
+      if (t < 0.5) { pose.eyes = k < -0.3 ? 'shut' : 'open'; pose.mouth = k < -0.3 ? 'grit' : 'flat'; }
+      else if (t < 0.8) { amazed = true; pop = 6 * (1 - (t - 0.5) / 0.4); tilt = -0.18; pose.mouth = 'o'; }
+      else { pose.eyes = 'happy'; pose.mouth = 'grin'; pop = 1; tilt = -0.06; }
+    } else if (p.anim === 'walk') {
+      pose = walkPose(t, { swing: 0, bounce: 2 });
+      const s = pose._s;
+      pose.nearHand = [11 - s * 1.5, -5.5 - Math.abs(s) * 0.8];
+      pose.nearGrip = 0.68 + s * 0.12;
+      pose._sway = -s * 1.4;
+      // The hat slips down on every step, and wobbles.
+      pop = -Math.abs(s) * 1.4;
+      tilt = s * 0.07;
+    } else {
+      pose = idlePose(t);
+      pose.nearHand = [11, -5.5];
+      pose.nearGrip = 0.72;
+      pop = -wave(t) * 0.8;
+      tilt = wave(t) * 0.03;
+    }
+    pose.farHand = [-2.5, 0.5];
+    const look = wizardLook(col);
+    look.hat = wizardHat(col, pop, tilt);
+    if (amazed) {
+      look.head = (c, H) => face(c, 0, 0, H.r, look.skin, { mouth: 'o', eyes: { r: 2.4, brow: -1 } });
+    }
+    look.front = (c, J) => {
+      if (p.anim !== 'attack' || t < 0.5 || t > 0.8) return;
+      // The spell comes out of the star. Even he did not expect that.
+      const tip = along(J.P.nearHand, J.P.nearGrip, -16.5);
+      const u = clamp((t - 0.5) / 0.3);
+      const big = 7.5 * (1 - u * 0.6);
+      star(c, tip[0] + u * 2, tip[1], big, '#fffbe0', { lw: 1.6, light: false, shade: col.light, sd: 1.4, inner: 0.42 });
+      for (let i = 0; i < 4; i++) {
+        const a = -1.6 + i * 0.95, d = 8 + u * 8;
+        sparkle(c, tip[0] + u * 2 + Math.cos(a) * d, tip[1] + Math.sin(a) * d, 3.4 * (1 - u * 0.5), i % 2 ? '#ffe9a0' : '#ffffff');
+      }
+      star(c, tip[0] + 2 + u * 6, tip[1] - 9 - u * 8, 2.4, col.light, { lw: 1.2, light: false, shade: false, rot: u });
+    };
+    at(ctx, 0, 0, 0, (c) => folk(c, look, pose), 0.95);
   },
 };
 
@@ -927,6 +1241,148 @@ const marketArt = {
   },
 };
 
+// A pie, side on, sitting on x, y: a tin, a domed crust with a crimped edge, and two vents.
+// o.slice takes a slice out of the front, cherries and all.
+function pie(ctx, x, y, s = 1, o = {}) {
+  at(ctx, x, y, 0, (c) => {
+    rpoly(c, [[-8.5, -4], [8.5, -4], [6.8, 0], [-6.8, 0]], 1, M.steel, { lw: 2, light: false, sd: 1 });
+    const crust = (cc) => { cc.moveTo(-9, -3.6); cc.quadraticCurveTo(-8, -11.5, 0, -11.5); cc.quadraticCurveTo(8, -11.5, 9, -3.6); cc.closePath(); };
+    paint(c, crust, '#e9a95a', { shade: '#c27a36', light: '#ffd99c', sd: 1.8, ld: 1 });
+    for (let i = -3; i <= 3; i++) dot(c, i * 2.5, -4.3, 0.9, '#b36a2c');
+    line(c, [[-3, -9], [-1.6, -7.2]], '#9a5426', 1.2);
+    line(c, [[1.4, -9.2], [2.8, -7.4]], '#9a5426', 1.2);
+    if (o.slice) {
+      poly(c, [[1.5, -3.8], [9, -3.8], [6.6, -10.4]], '#c8323a', { lw: 1.6, light: false, sd: 1 });
+      dot(c, 5.4, -6, 1, '#ff8a8a');
+    }
+  }, s);
+}
+
+// A pretzel, hung by its top from x, y.
+function pretzel(ctx, x, y) {
+  at(ctx, x, y + 3.8, 0, (c) => {
+    limb(c, [[-2.4, 2.6], [0, 0.4], [3.4, -0.6], [3.2, -2.8], [1.2, -3.2], [0, -1.8], [-1.2, -3.2], [-3.2, -2.8], [-3.4, -0.6], [0, 0.4], [2.4, 2.6], [0, 3.4], [-2.4, 2.6]], 1.7, '#b8692c', { smooth: true, lw: 1.3 });
+    dot(c, -2.2, -2.4, 0.5, '#fffdf5');
+    dot(c, 2.4, -1.4, 0.5, '#fffdf5');
+    dot(c, 0.6, 2.9, 0.5, '#fffdf5');
+  }, [1.3, 1]);
+}
+
+// A small dog who sits up very nicely beside the counter, in case of crumbs.
+function goodDog(ctx, x, y) {
+  const coat = '#d9a066', patch = '#8a5a34';
+  at(ctx, x, y, 0, (c) => {
+    limb(c, [[-5, -3.5], [-8.5, -6.5], [-8.6, -11]], 2.3, coat, { smooth: true });
+    ellipse(c, -1.5, -4.2, 6, 4.4, coat, { sd: 1.4 });
+    soft(c, [[-4, -5], [-1.5, -14.5], [3.8, -15], [4.6, -5]], coat, { sd: 1.6 });
+    limb(c, [[3, -11.5], [7, -12.2], [7.6, -14.4]], 2.4, coat);
+    ellipse(c, 2.5, -1.2, 3, 1.6, shade(coat, 0.15), { sd: 0.8, light: false });
+    circle(c, 3.4, -19, 4.8, coat, { sd: 1.4 });
+    ellipse(c, 7.4, -17.6, 3.1, 2.3, '#f6efe0', { sd: 0.8, light: false });
+    dot(c, 10.2, -18.4, 1, OUTLINE);
+    soft(c, [[0.5, -22.5], [-2.2, -21.5], [-2.8, -16], [-0.6, -15.4], [1.2, -19]], patch, { lw: 1.6, light: false });
+    eyes(c, 5.6, -20, { gap: 0, r: 1 });
+    ellipse(c, 7.6, -14.6, 1.1, 1.6, '#ff8fa3', { lw: 1, light: false, shade: false });
+  });
+}
+
+// A snack bar: a kiosk under a striped tent roof in the player color, pies cooling on the counter,
+// pretzels on a string, a bell for service, and a giant pie on the roof so nobody walks past.
+// The baker wears a hat taller than his patience, and the dog is being extremely good.
+function snackBar(ctx, p) {
+  const col = p.color, hurt = p.hurt || 0;
+  const rung = (p.active || 0) > 0.25;
+
+  // The kiosk, in cream clapboards.
+  const hut = (c) => rrectPath(c, -42, -82, 84, 82, 2);
+  paint(ctx, hut, M.plaster, { sd: 3 });
+  clipped(ctx, hut, (c) => { for (let y = -74; y < 0; y += 8) line(c, [[-42, y], [42, y]], shade(M.plaster, -0.2), 1.2); });
+  paint(ctx, hut, null);
+  flatStone(ctx, -44, -7, 88, 7, shade(M.stone, -0.05), { size: 7, sd: 2 });
+
+  // The service window, and the baker in it.
+  const hole = (c) => rrectPath(c, -31, -78, 62, 42, 2);
+  paint(ctx, hole, '#4a3a36', { shade: false, light: false });
+  clipped(ctx, hole, (c) => {
+    at(c, 1, -31, 0, (g) => folk(g, {
+      tunic: '#fffdf5', skin: SKIN.peach, hair: HAIR.brown, belt: null, trousers: '#efe4c8',
+      overBody: (b, J) => rpoly(b, [[-5, -J.L.bodyH + 4], [6, -J.L.bodyH + 4], [8, 2], [-7, 2]], 2, '#f1ede4', { lw: 2, light: false }),
+      beard: mustache,
+      hat: (h, H) => {
+        const r = H.r;
+        rrect(h, -r * 0.8, -r * 1.25, r * 1.6, r * 0.6, 2, '#fffdf5', { lw: 2, light: false, sd: 1 });
+        soft(h, [[-r * 0.85, -r * 1.1], [-r * 1.05, -r * 2.1], [-r * 0.3, -r * 2.5], [r * 0.4, -r * 2.4], [r * 1.05, -r * 2.0], [r * 0.85, -r * 1.1]], '#fffdf5', { sd: 1.6 });
+      },
+    }, { ...idlePose(0), nearHand: [11, -9], farHand: [-4, -6], eyes: 'happy', mouth: 'grin', headTilt: 0.05 }), 0.74);
+  });
+  paint(ctx, hole, null, { lw: 2.4 });
+
+  // The front of the counter, painted in the player color so the whole stall says whose it is.
+  const front = (c) => rrectPath(c, -42, -36, 84, 29, 1);
+  paint(ctx, front, col.main, { shade: col.dark, light: col.light, sd: 2.6 });
+  clipped(ctx, front, (c) => { for (let x = -30; x < 42; x += 12) line(c, [[x, -36], [x, -7]], col.dark, 1.2); });
+  paint(ctx, front, null, { lw: 2.2 });
+  // The counter, and three pies cooling on it. One is already missing a slice. Nobody knows how.
+  rrect(ctx, -40, -38, 80, 5, 1.5, M.darkwood, { light: false, sd: 1.4 });
+  // Pretzels on a string, swagged along the front.
+  const sag = (u) => [lerp(-38, 38, u), -30 + Math.sin(u * Math.PI) * 7];
+  line(ctx, [sag(0), sag(0.25), sag(0.5), sag(0.75), sag(1)], '#fff4dc', 1.4, { smooth: true });
+  for (const u of [0.12, 0.31, 0.5, 0.69, 0.88]) { const [x, y] = sag(u); pretzel(ctx, x, y); }
+  pie(ctx, -21, -38);
+  pie(ctx, -2, -38);
+  pie(ctx, 17, -38, 1, { slice: true });
+
+  // The bell for service, on an iron bracket, with a pull cord.
+  limb(ctx, [[42, -66], [50, -66], [51.5, -68.5]], 1.8, M.iron, { smooth: true, lw: 1.6 });
+  at(ctx, 49, -66, rung ? 0.4 : 0, (c) => {
+    line(c, [[0, 0], [0, 2.5]], M.iron, 1.2);
+    paint(c, (cc) => { cc.moveTo(-4.6, 10); cc.quadraticCurveTo(-4.6, 2.5, 0, 2.5); cc.quadraticCurveTo(4.6, 2.5, 4.6, 10); cc.closePath(); }, GOLD, { lw: 1.8, sd: 1.2, light: '#ffe9a0' });
+    rrect(c, -5.6, 9.2, 11.2, 2.2, 1, shade(GOLD, -0.08), { lw: 1.6, light: false, shade: false });
+    circle(c, rung ? 1.6 : 0, 12.4, 1.5, M.iron, { lw: 1.3, light: false, shade: false });
+    line(c, [[0, 13.5], [0.5, 22], [-0.5, 27]], M.rope, 1.1, { smooth: true });
+  });
+  if (rung) for (const a of [-0.5, 0, 0.5]) line(ctx, [[49 + Math.cos(a - 1.2) * 9, -60 + Math.sin(a - 1.2) * 9], [49 + Math.cos(a - 1.2) * 12, -60 + Math.sin(a - 1.2) * 12]], OUTLINE, 1.3);
+
+  // The roof: a tent of stripes in the player color and cream, fanned from the top.
+  const roof = (c) => { c.moveTo(-58, -80); c.lineTo(0, -108); c.lineTo(58, -80); c.closePath(); };
+  paint(ctx, roof, '#fff4dc', { shade: false, light: false, outline: false });
+  clipped(ctx, roof, (c) => {
+    c.fillStyle = col.main;
+    for (let i = -6; i < 6; i += 2) { c.beginPath(); c.moveTo(0, -108); c.lineTo(i * 9.67, -80); c.lineTo((i + 1) * 9.67, -80); c.closePath(); c.fill(); }
+    c.fillStyle = alpha(OUTLINE, 0.16);
+    c.beginPath(); c.moveTo(0, -108); c.lineTo(58, -80); c.lineTo(0, -80); c.closePath(); c.fill();
+  });
+  paint(ctx, roof, null);
+  // The scalloped edge.
+  for (let i = 0; i < 8; i++) {
+    const x0 = -58 + i * 14.5, x1 = x0 + 14.5;
+    paint(ctx, (c) => { c.moveTo(x0, -81); c.lineTo(x1, -81); c.quadraticCurveTo((x0 + x1) / 2, -65, x0, -81); c.closePath(); }, i % 2 ? '#fff4dc' : col.main, { shade: i % 2 ? false : col.dark, light: false, sd: 1.4, lw: 2 });
+  }
+  // The giant pie on top, which is the sign.
+  pie(ctx, 0, -103, 1.45);
+
+  goodDog(ctx, -48.5, 0);
+  cracks(ctx, hurt, [[-38, -30, 30, 22], [10, -30, 28, 22], [-28, -100, 56, 14]], 61);
+}
+
+const snackBarArt = {
+  w: 120, h: 140,
+  draw(ctx, p) { rising(ctx, p, 116, 124, (c) => snackBar(c, p), snackBarArt); },
+  live(ctx, p) {
+    if ((p.built ?? 1) < 1) return;
+    flagpole(ctx, -52, -82, 22, p.color, loop(p.time, 1.1), { w: 13, fh: 8, shape: 'pennant' });
+    // Steam off the pies, which are still too hot to eat. Says the baker.
+    for (const [x, k] of [[-21, 0], [-2, 0.33], [17, 0.66]]) {
+      const u = loop(p.time + k * 1.6, 1.6);
+      const y = -50 - u * 14;
+      ctx.globalAlpha = Math.sin(u * Math.PI) * 0.8;
+      line(ctx, [[x, y + 6], [x + 1.6 * Math.sin(u * 6), y + 3], [x - 1.2, y], [x + 0.8, y - 3]], '#ffffff', 1.5, { smooth: true });
+      ctx.globalAlpha = 1;
+    }
+    if (p.hurt > 0.4) smoke(ctx, 18, -92, p.time, p.hurt);
+  },
+};
+
 // ---------------------------------------------------------------------------------------------------
 // Money and crest
 // ---------------------------------------------------------------------------------------------------
@@ -949,8 +1405,8 @@ function crest(ctx, size) {
 
 export default {
   faction: 'men',
-  units: { conscript: militia, archer: bowman, ram, catapult, cavalry: horseman, pikeman, knight, bard },
-  buildings: { keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, special: marketArt },
+  units: { conscript: militia, archer: bowman, ram, catapult, cavalry: horseman, pikeman, knight, bard, veteran, mage },
+  buildings: { keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, special: marketArt, special2: snackBarArt, wall: wallGate('stone') },
   currency,
   crest,
 };

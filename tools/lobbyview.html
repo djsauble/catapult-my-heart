@@ -29,6 +29,8 @@
 //                      name each pad's buttons its own way. A list sets them one by one: ps,switch
 //   &ready=1           and press ready for them
 //   &device=pad0       who pressed pause (kbm)
+//   &faction=orcs      the pause card's "yours" box, for whoever paused, as that faction (none if not given)
+//   &super=1           and their super's card is taken, so its line names its button
 //   &watching=1        the pause card of a game with nobody playing ("Stop watching")
 //   &outcome=draw      make the ending a draw, whatever happened
 //   &trouble=1         show the trouble box, with a made-up error
@@ -59,7 +61,7 @@ const log = (line) => console.log(line);
 const print = (line) => { out.textContent = `${line}\n${out.textContent}`.slice(0, 6000); };
 
 // ---- Fake gamepads, in the standard layout
-const PAD = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, back: 8, start: 9, l3: 10, r3: 11, up: 12, down: 13, left: 14, right: 15 };
+const PAD = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, back: 8, start: 9, l3: 10, r3: 11, up: 12, down: 13, left: 14, right: 15, super: 8 };
 const pads = [];
 const padCount = Number(q.get('pads') ?? (screen === 'ending' ? 0 : Math.max(0, humans - 1)));
 // The ids real pads give, so src/input.js can tell what they are.
@@ -167,7 +169,7 @@ function randomCommands(game, rng) {
   if (game.phase !== 'fight') return;
   for (const p of game.players) {
     if (!p.alive) continue;
-    const units = Object.keys(p.unlocked).filter((k) => !['barracks', 'tower', 'mine', 'special'].includes(k));
+    const units = Object.keys(p.unlocked).filter((k) => !['barracks', 'tower', 'mine', 'wall', 'special', 'special2'].includes(k));
     game.command(p.id, { type: 'recruit', unit: rng.pick(units), party: rng.int(3) });
     if (rng.chance(0.3)) {
       const kind = rng.pick(['barracks', 'tower', 'mine']);
@@ -186,7 +188,8 @@ async function begin() {
   if (screen === 'pause') {
     shown = mapId; paintBackground();
     audio.setMusic(mapId);
-    overlays.showPause({ device: q.get('device') || 'kbm', watching: q.get('watching') === '1' });
+    const mine = q.get('faction') ? { faction: q.get('faction'), color: 'Blue', superOn: q.get('super') === '1' } : null;
+    overlays.showPause({ device: q.get('device') || 'kbm', watching: q.get('watching') === '1', mine });
   } else if (screen === 'ending') {
     shown = mapId; paintBackground();
     log('Playing a short game for the ending...');

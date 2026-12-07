@@ -388,7 +388,7 @@ function pause(device, extra = {}) {
 }
 function sideOf(h) {
   const p = h && S.match ? S.match.game.players[h.player] : null;
-  return p ? { faction: p.faction, color: colorName(p.id) } : null;
+  return p ? { faction: p.faction, color: colorName(p.id), superOn: !!(p.super && p.super.unlocked) } : null;
 }
 
 // The pause card asks for the first seat whose gamepad went missing, by color. Any gamepad may
@@ -513,10 +513,11 @@ function pollAll() {
 // claimed: gamepads whose press this frame claimed a seat. That press does nothing else.
 function play(states, dt, claimed) {
   const m = S.match;
-  // Start or Back on a player's device pauses. The keyboard may always pause, and in a game
-  // with nobody playing, anyone may.
+  // Start on a player's device pauses (Esc or P on the keyboard). The keyboard may always pause,
+  // and in a game with nobody playing, anyone may. A gamepad's Back does not: in a fight it is the
+  // super. The keyboard's Back is Tab, and its super is R, so Tab still pauses and shows the controls.
   for (const s of states) {
-    if (!(s.pressed.start || s.pressed.back) || claimed.has(s.id)) continue;
+    if (!(s.pressed.start || (s.id === 'kbm' && s.pressed.back)) || claimed.has(s.id)) continue;
     if (s.id === 'kbm' || !m.humans.length || m.humans.some((h) => h.device === s.id)) { pause(s.id); return; }
   }
   if (S.whistle) { S.whistle = false; audio.sfx('round_start'); }

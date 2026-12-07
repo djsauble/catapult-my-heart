@@ -6,11 +6,11 @@
 import {
   OUTLINE, TAU, clamp, lerp, ease, easeIn, wave, strike, loop, hash, shade, alpha, at, clipped,
   paint, rrect, ellipse, circle, poly, rpoly, soft, limb, line, beam, dot, eyes, mouth, flag, banner,
-  pole, star, sparkle, roundPath, rrectPath, ellipsePath, smoothPath, polyPath,
+  pole, star, sparkle, glow, roundPath, rrectPath, ellipsePath, smoothPath, polyPath,
 } from '../draw.js';
 import {
-  SKIN, ROPE, folk, idlePose, walkPose, chopPose, beast, beastPose, rock, stones, flagpole,
-  rising, cracks, smoke,
+  SKIN, ROPE, folk, along, idlePose, walkPose, chopPose, beast, beastPose, rock, stones, flagpole,
+  rising, cracks, smoke, wallGate,
 } from './shared.js';
 
 // The Dwarf palette.
@@ -26,7 +26,7 @@ const D = {
   grass: '#7cb24d', grassDark: '#5b8c36',
   glass: '#bfe3ee', lamp: '#ffd75e',
 };
-const BEARD = { ginger: '#dc7a30', brown: '#7a4a2a', soot: '#6e625b', white: '#f1ece2', blond: '#e8bf5a', grey: '#b0a99f' };
+const BEARD = { ginger: '#dc7a30', brown: '#7a4a2a', soot: '#6e625b', white: '#f1ece2', blond: '#e8bf5a', grey: '#b0a99f', silver: '#d3d0ca' };
 
 // ---------------------------------------------------------------------------------------------------
 // Small parts: rivets, horns, springs, and a two-bone reach for the machines
@@ -83,7 +83,8 @@ function joint(s, h, l1, l2, bend = 1) {
 
 // An enormous beard. It hangs to the belt. o.len: how far down, in head radii. o.braids: two
 // braids with gold beads. o.fork: a forked tip. Also draws the mustache, a mouth in the beard when
-// the pose shouts, and a big round nose with a rosy tip (the mead, mostly).
+// the pose shouts, and a big round nose with a rosy tip (the mead, mostly). o.mass: false leaves the
+// beard itself out, for a dwarf who has drawn his own.
 function beard(color, o = {}) {
   return (c, H) => {
     const r = H.r, len = o.len ?? 1.8, P = H.P || {}, skin = (H.L && H.L.skin) || SKIN.peach;
@@ -103,11 +104,13 @@ function beard(color, o = {}) {
       [1.02 * r, 0.35 * r + b * 0.42], [1.18 * r, 0.7 * r], [1.05 * r, 0.28 * r],
       [0.62 * r, 0.42 * r], [0.12 * r, 0.5 * r], [-0.3 * r, 0.12 * r],
     ];
-    soft(c, pts, color, { shade: dark, light: lite, sd: 2.6, ld: 1.4 });
-    // A few strands, so it reads as hair and not a bib.
-    line(c, [[0.12 * r, 0.95 * r], [0.08 * r, b * 0.75]], dark, 1.1);
-    line(c, [[0.58 * r, 1.0 * r], [0.62 * r, b * 0.8]], dark, 1.1);
-    line(c, [[-0.25 * r, 0.8 * r], [-0.26 * r, b * 0.55]], dark, 1.1);
+    if (o.mass !== false) {
+      soft(c, pts, color, { shade: dark, light: lite, sd: 2.6, ld: 1.4 });
+      // A few strands, so it reads as hair and not a bib.
+      line(c, [[0.12 * r, 0.95 * r], [0.08 * r, b * 0.75]], dark, 1.1);
+      line(c, [[0.58 * r, 1.0 * r], [0.62 * r, b * 0.8]], dark, 1.1);
+      line(c, [[-0.25 * r, 0.8 * r], [-0.26 * r, b * 0.55]], dark, 1.1);
+    }
     // The mouth shows only when it is busy.
     const m = P.mouth;
     if (m === 'open' || m === 'o') ellipse(c, 0.72 * r, 0.88 * r, 0.22 * r, m === 'o' ? 0.18 * r : 0.26 * r, '#7a2e2a', { lw: 1.6, light: false, shade: false });
@@ -469,6 +472,346 @@ const kegRunner = {
 };
 
 // ---------------------------------------------------------------------------------------------------
+// The Greybeard: the oldest dwarf in the hall. His beard is so long that he braids it and tucks it
+// into his belt, so he does not trip on it. His hammer is older than the hill, his helmet has fit
+// him since he was a boy (he says), and one eyebrow is always up. He has seen it all before.
+// ---------------------------------------------------------------------------------------------------
+
+// Bigger and wider than the others, the way a door is bigger than a window.
+const OLD = { headR: 12.5, bodyW: 24, bodyH: 16, legLen: 7.5, legW: 6.8, armLen: 13, armW: 6 };
+
+// A plait from (x0, y0) down to (x1, y1), w wide: a fat strand with its locks crossing left and right
+// all the way down, the upper lock over the lower, the way hair hangs.
+function plait(c, x0, y0, x1, y1, w, color) {
+  const dark = shade(color, -0.3), lite = shade(color, 0.32);
+  const n = Math.max(2, Math.round((y1 - y0) / 4.6)), seg = (y1 - y0) / n;
+  limb(c, [[x0, y0], [x1, y1]], w, color);
+  for (let i = n - 1; i >= 0; i--) {
+    const u = (i + 0.5) / n, x = lerp(x0, x1, u), y = lerp(y0, y1, u), s = i % 2 ? 1 : -1;
+    ellipse(c, x + s * w * 0.15, y, w * 0.42, seg * 0.7, color, { rot: -s * 0.55, shade: dark, light: lite, sd: 1.2, ld: 0.7, lw: 1.6 });
+  }
+}
+
+// A great silver beard: a cloud from ear to ear and down to the belt, gathered at the bottom into one
+// fat braid. The belt (drawn later, over it) holds it all in; below the belt the braid hangs on down
+// over his tunic, nearly to his boots, with a gold bead and a tuft at the end that will not stay tidy.
+// H.belt is where the belt is and H.end where the braid stops, both in head space.
+function braidedBeard(color) {
+  const face = beard(color, { len: 1.4, mass: false });
+  return (c, H) => {
+    const r = H.r, dark = shade(color, -0.28);
+    const bx = 0.34 * r, belt = H.belt ?? 1.42 * r, end = H.end ?? 2.05 * r, sway = H.braidSway || 0;
+    const tx = bx + sway;
+    // The cloud: from ear to ear, puffed out past his cheeks, and down under the belt.
+    const cloud = [[-0.58 * r, -0.1 * r], [-0.74 * r, 0.55 * r], [-0.6 * r, 1.1 * r], [-0.24 * r, belt + 1], [0.34 * r, belt + 2],
+      [0.86 * r, belt + 1], [1.2 * r, 1.0 * r], [1.26 * r, 0.6 * r], [1.0 * r, 0.32 * r], [0.5 * r, 0.42 * r], [0.0 * r, 0.4 * r], [-0.3 * r, 0.1 * r]];
+    soft(c, cloud, color, { shade: dark, light: shade(color, 0.3), sd: 2.8, ld: 1.4 });
+    line(c, [[-0.3 * r, 0.75 * r], [-0.24 * r, 1.12 * r]], dark, 1.1);
+    line(c, [[0.86 * r, 0.9 * r], [0.8 * r, 1.2 * r]], dark, 1.1);
+    // The braid, from the bottom of the cloud to a gold ring, and the tuft below the ring.
+    soft(c, [[tx - 2.8, end - 0.5], [tx + 3, end - 0.5], [tx + 4.2, end + 3.6], [tx + 1.6, end + 2.6], [tx + 0.2, end + 4.6],
+      [tx - 1.4, end + 2.6], [tx - 3.8, end + 3.4]], color, { shade: dark, light: false, sd: 1, lw: 1.8 });
+    plait(c, bx, belt - 0.6 * r, tx, end - 0.5, 8.4, color);
+    rrect(c, tx - 3.1, end - 1.3, 6.2, 2.4, 1, D.gold, { light: false, shade: D.goldDark, lw: 1.5, sd: 0.8 });
+    face(c, H);
+  };
+}
+
+// Silver tufts behind the ears, sticking out. Everything above them went years ago.
+function oldTufts(color) {
+  return (c, H) => {
+    const r = H.r;
+    soft(c, [[-0.6 * r, -0.5 * r], [-1.16 * r, -0.56 * r], [-0.98 * r, -0.3 * r], [-1.3 * r, -0.12 * r], [-1.02 * r, 0.06 * r],
+      [-1.22 * r, 0.34 * r], [-0.7 * r, 0.36 * r]], color, { sd: 1.4, ld: 0.8, lw: 2 });
+  };
+}
+
+// The tiny horned helmet he has worn since he was a lad, perched on a bald head that shines. Then the
+// eyebrows, which are bushy and do not agree: the near one is up, the far one is not having it.
+function tinyHelm(col, color, raise = 0) {
+  return (c, H) => {
+    const r = H.r;
+    sparkle(c, -0.52 * r, -0.58 * r, 2.8, '#fffdf5');
+    at(c, 0.1 * r, -0.86 * r, 0.14, (h) => {
+      horn(h, [-0.36 * r, -0.2 * r], [-0.8 * r, -0.22 * r], [-0.72 * r, -0.78 * r], 0.26 * r, D.horn, { lw: 2 });
+      const dome = (cc) => { cc.moveTo(-0.54 * r, 0.04 * r); cc.bezierCurveTo(-0.52 * r, -0.76 * r, 0.52 * r, -0.76 * r, 0.54 * r, 0.04 * r); cc.closePath(); };
+      paint(h, dome, D.steel, { sd: 1.6, ld: 1.1 });
+      rrect(h, -0.6 * r, -0.17 * r, 1.2 * r, 0.28 * r, 1.4, col.main, { shade: col.dark, light: col.light, sd: 1, ld: 0.6, lw: 2 });
+      horn(h, [0.34 * r, -0.22 * r], [0.78 * r, -0.26 * r], [0.68 * r, -0.8 * r], 0.24 * r, D.horn, { lw: 2 });
+    });
+    // Near: up, arched, enormous, and wondering, with tufts that go their own way. Far: flat, low, and
+    // squinting. Whiter than the beard, so it shows on the bald head.
+    const u = raise * 2.4, brow = shade(color, 0.45), browDark = shade(color, -0.18);
+    const near = [[-0.3, -0.36, 0.5], [-0.42, -0.6, 0.7], [-0.2, -0.62, 0.9], [-0.12, -0.84, 1], [0.04, -0.72, 1], [0.16, -0.9, 1],
+      [0.3, -0.74, 1], [0.46, -0.8, 0.9], [0.52, -0.62, 0.8], [0.64, -0.46, 0.6], [0.46, -0.46, 0.7], [0.26, -0.54, 0.9], [0.04, -0.5, 1], [-0.14, -0.42, 0.8]];
+    soft(c, near.map(([x, y, k]) => [x * r, y * r - u * k]), brow, { shade: browDark, light: false, sd: 1.3, lw: 2 });
+    soft(c, [[0.5 * r, -0.3 * r], [0.76 * r, -0.36 * r], [1.0 * r, -0.26 * r], [1.02 * r, -0.12 * r], [0.76 * r, -0.16 * r], [0.52 * r, -0.14 * r]], brow, { shade: browDark, light: false, sd: 0.9, lw: 1.8 });
+  };
+}
+
+// A long cloak in the player color, nearly to the ground, for a dwarf with a reputation.
+function cloak(col, swing = 0) {
+  return (c) => {
+    const flare = 2.5 + swing * 2.5;
+    rpoly(c, [[-9, -16], [5, -16], [1, 1], [-15 - flare, 3.5], [-18 - flare * 0.7, -2]], 3, col.main, { shade: col.dark, light: col.light, sd: 2.6 });
+    line(c, [[-6, -12], [-12 - flare * 0.8, 2]], col.dark, 1.2);
+    line(c, [[-1, -11], [-4 - flare * 0.4, 1.5]], col.dark, 1.2);
+  };
+}
+
+// A great two-handed hammer: a head like a small anvil, a band in the player color, and gold at the
+// end of the handle. It has a name. He will not tell you what it is. shift slides it down the shaft,
+// for holding it by the far hand, which is higher up.
+function greatHammer(col, shift = 0) {
+  return (c) => {
+    if (shift) c.translate(0, shift);
+    limb(c, [[0, 9], [0, -25]], 3.8, D.darkwood, { light: true });
+    for (const y of [2, 5.5]) line(c, [[-2.2, y + 1], [2.2, y - 1]], D.leather, 1.6);
+    circle(c, 0, 10.5, 2.6, D.gold, { lw: 1.6, sd: 0.9, light: D.goldLight });
+    const hd = (b) => rrectPath(b, -10.5, -37, 21, 13, 3);
+    paint(c, hd, D.steel, { sd: 2.4, ld: 1.2 });
+    clipped(c, hd, (b) => {
+      b.fillStyle = col.main; b.fillRect(-4, -38, 8, 15);
+      b.fillStyle = col.dark; b.fillRect(-4, -28.5, 8, 5);
+      b.fillStyle = col.light; b.fillRect(-4, -36, 8, 1.8);
+    });
+    paint(c, hd, null);
+    for (const s of [-1, 1]) rrect(c, s * 10.5 - 2.5, -38.4, 5, 15.8, 1.6, D.steelDark, { lw: 2, light: D.steel, sd: 1 });
+    line(c, [[-8, -34.5], [-2.5, -34.5]], alpha('#ffffff', 0.6), 1.2);
+  };
+}
+
+// Dust and a bonk where the hammer lands. x, y is the face of the hammer, in body space.
+function bonk(c, x, y, big) {
+  const s = big ? 1 : 0.6;
+  for (const [dx, dy, r] of [[-7, -2, 4.2], [7, -2.5, 4.6], [0, -5, 3.6], [11, 0, 3]]) circle(c, x + dx * s, y + dy * s, r * s, '#e9dfcc', { lw: 1.6, light: false, sd: 1.2 });
+  if (big) {
+    star(c, x + 10, y - 9, 4.4, '#ffd43b', { lw: 1.5, light: false, sd: 1 });
+    for (const a of [-2.6, -0.5, -0.1]) line(c, [[x + Math.cos(a) * 10, y - 3 + Math.sin(a) * 10], [x + Math.cos(a) * 15, y - 3 + Math.sin(a) * 15]], OUTLINE, 1.4);
+  }
+}
+
+// The hammer is held by where the near hand goes on it (H) and its angle (G). The far hand is a
+// little higher up the shaft. At rest he carries it on his far shoulder, by the far hand alone,
+// with the head up behind his own; the near hand is on his hip.
+const GRIP_GAP = 7;
+const HAMMER = { rest: [[4.5, -9.6], -0.7], back: [[-4, -18], -0.95], hit: [[15, -13], 1.8] };
+
+const greybeard = {
+  w: 124, h: 92,
+  draw(ctx, p) {
+    const col = p.color, t = p.t || 0;
+    let pose, H = HAMMER.rest[0], G = HAMMER.rest[1], raise = 0, k = 0, hip = [-5, -5.5];
+    if (p.anim === 'attack') {
+      k = strike(t);
+      // On the way back it stays out in front until the last moment, then goes back on his shoulder,
+      // rather than standing straight up over his head like a hat.
+      const back = t > 0.5 && k > 0;
+      const to = k < 0 ? HAMMER.back : HAMMER.hit, u = back ? Math.pow(k, 0.4) : Math.abs(k);
+      H = [lerp(HAMMER.rest[0][0], to[0][0], u), lerp(HAMMER.rest[0][1], to[0][1], u)];
+      G = lerp(HAMMER.rest[1], to[1], u);
+      // On the way back up, it comes up in front of him and well clear of his nose.
+      if (back) { const a = Math.sin(Math.PI * u); H = [H[0] + a * 3.5, H[1] - a * 1.5]; }
+      pose = {
+        ...idlePose(0), lean: k * (k < 0 ? 0.18 : 0.15), squash: k < 0 ? -k * 0.05 : -k * 0.03,
+        nearFoot: [4 + Math.max(0, k) * 3.5, 0], farFoot: [-3.5 - Math.max(0, k) * 1.5, 0],
+        mouth: k > 0.45 ? 'open' : k < -0.4 ? 'grit' : 'flat',
+      };
+      raise = k > 0.6 ? 1 : k < -0.4 ? 0.5 : 0;
+    } else if (p.anim === 'walk') {
+      pose = walkPose(t, { ...WADDLE, stride: 5.2, lift: 3.6 });
+      H = [4.5, -9.6 - Math.abs(pose._s) * 0.6];
+      G = -0.7 + pose._s * 0.04;
+      hip = [-5 + pose._s * 1.2, -5.5];
+    } else {
+      pose = idlePose(t);
+      H = [4.5, -9.6 - wave(t) * 0.4];
+      // The eyebrow goes up a little further, now and then. He is not convinced.
+      raise = t >= 0.5 && t < 0.75 ? 0.45 : 0;
+    }
+    // Both hands on it once he means business. Behind his head while it points up or back.
+    const both = Math.abs(k) > 0.15, behind = G < 0.1;
+    pose.farHand = along(H, G, -GRIP_GAP); pose.farGrip = G; pose.farBend = 1;
+    pose.nearHand = both ? H : hip; pose.nearGrip = G;
+    pose.nearBend = both ? 0 : 1;
+    const silver = BEARD.silver, whiskers = braidedBeard(silver);
+    // A size up from the others. He was always big, and the years have not shrunk him.
+    at(ctx, 0, 0, 0, (c) => folk(c, dwarfLook(col, {
+      ...OLD, beardColor: null, hairBack: oldTufts(silver), hat: tinyHelm(col, silver, raise),
+      skin: SKIN.peach, back: cloak(col, pose._s || 0),
+      farItem: behind ? greatHammer(col, GRIP_GAP) : null,
+      nearItem: behind ? null : greatHammer(col),
+      // The beard goes over his arms (there is a lot of it), and the belt goes over the beard, which is
+      // the whole point of the belt. Then his hand, back on top.
+      front: (c, J) => {
+        const by = -J.L.bodyH * 0.36;
+        // The braid stops short of his boots, which have stopped it short often enough.
+        at(c, J.head[0], J.head[1], J.P.headTilt, (h) => whiskers(h, { ...J, r: J.L.headR, belt: by - J.head[1], end: J.L.legLen - 5.8 - J.P.bob - J.head[1], braidSway: -(pose._s || 0) * 1.4 }));
+        rrect(c, -1.5, by - 2.2, 13.5, 4.4, 1, D.leather, { outline: false, light: false, sd: 0.8 });
+        line(c, [[-1.5, by - 2.2], [12, by - 2.2]], OUTLINE, 1.4);
+        line(c, [[-1.5, by + 2.2], [12, by + 2.2]], OUTLINE, 1.4);
+        rrect(c, 3.2, by - 3.7, 7.4, 7.4, 1.6, D.gold, { shade: D.goldDark, light: D.goldLight, lw: 1.8, sd: 1 });
+        rrect(c, 5.4, by - 1.5, 3, 3, 0.6, D.leather, { lw: 1.2, light: false, shade: false });
+        const hd = J.P.nearHand;
+        circle(c, hd[0], hd[1], J.L.armW * 0.62, J.L.skin, { light: false, sd: 1.2 });
+        if (p.anim === 'attack' && t >= 0.5 && t < 0.75) {
+          const head = along(H, G, -30.5), face = [head[0] + Math.cos(G) * 13, head[1] + Math.sin(G) * 13];
+          bonk(c, face[0], face[1], t < 0.6);
+        }
+      },
+    }), pose), 1.07);
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------
+// The Runebeard: a dwarf who reads stones. The runes in his beard glow when he is thinking, which is
+// always. He holds up a tablet of carved runes, and when he shoves it at something, it listens.
+// ---------------------------------------------------------------------------------------------------
+
+const RUNE = { glow: '#7ff1ff', core: '#effeff', cut: '#5d5650' };
+
+// One rune: a few straight strokes, centered on x, y, s tall. Five kinds, the dwarves' favorites.
+function rune(c, x, y, s, kind, color, w = 1.2) {
+  const h = s / 2, q = s * 0.32;
+  const strokes = [
+    [[[0, -h], [0, h]], [[0, -h * 0.35], [q, -h * 0.85]], [[0, h * 0.1], [q, -h * 0.4]]],
+    [[[0, -h], [0, h]], [[-q, -h], [0, -h * 0.25], [q, -h]]],
+    [[[0, -h], [0, h]], [[0, -h * 0.55], [q, -h * 0.1], [0, h * 0.35]]],
+    [[[-q, -h], [q, h]], [[q, -h], [-q, h]]],
+    [[[0, -h], [q, 0], [0, h], [-q, 0], [0, -h]]],
+  ][((kind % 5) + 5) % 5];
+  for (const st of strokes) line(c, st.map(([a, b]) => [x + a, y + b]), color, w);
+}
+
+// A rune that glows: a soft halo of see-through strokes, then a bright core.
+function glowRune(c, x, y, s, kind, bright = 1) {
+  rune(c, x, y, s, kind, alpha(RUNE.glow, 0.3 + bright * 0.3), 2.6 + bright * 1.4);
+  rune(c, x, y, s, kind, bright > 0.5 ? RUNE.core : RUNE.glow, 1.2);
+}
+
+// A long dark beard with glowing runes in it.
+function runeBeard(color, bright) {
+  const mass = beard(color, { len: 1.9 });
+  return (c, H) => {
+    const r = H.r;
+    mass(c, H);
+    glowRune(c, 0.0 * r, 1.22 * r, 4.6, 0, bright);
+    glowRune(c, 0.58 * r, 1.32 * r, 4.6, 2, bright);
+    glowRune(c, 0.28 * r, 1.82 * r, 4.4, 4, bright);
+  };
+}
+
+// A tall felt hat in the player color, with holes cut for the horns of the helmet underneath. He
+// will not take the helmet off. He tried the hat without the holes, once.
+function runeHat(col, bright) {
+  return (c, H) => {
+    const r = H.r;
+    const hat = (cc) => {
+      cc.moveTo(-1.08 * r, -0.4 * r);
+      cc.quadraticCurveTo(-0.62 * r, -1.35 * r, -0.12 * r, -2.2 * r);
+      cc.quadraticCurveTo(0.5 * r, -2.85 * r, 1.12 * r, -2.5 * r);
+      cc.quadraticCurveTo(0.5 * r, -2.3 * r, 0.52 * r, -1.4 * r);
+      cc.quadraticCurveTo(0.7 * r, -0.85 * r, 1.08 * r, -0.4 * r);
+      cc.closePath();
+    };
+    paint(c, hat, col.main, { shade: col.dark, light: col.light, sd: 2.8, ld: 1.5 });
+    // A gold star on the tip, a band with a rune, and a brim.
+    star(c, 1.14 * r, -2.5 * r, 3.2, D.gold, { lw: 1.4, light: false, sd: 0.8 });
+    ellipse(c, 0, -0.42 * r, 1.36 * r, 0.24 * r, col.dark, { shade: shade(col.dark, -0.2), light: col.main, sd: 1.2, ld: 0.8 });
+    rrect(c, -0.98 * r, -0.88 * r, 1.98 * r, 0.34 * r, 1.5, D.gold, { shade: D.goldDark, light: D.goldLight, sd: 1, ld: 0.6 });
+    glowRune(c, 0.12 * r, -0.71 * r, 3, 3, bright);
+    // The horns, through their holes.
+    for (const [b, m, tip, w] of [[[-0.6, -1.1], [-1.42, -1.1], [-1.28, -1.95], 0.36], [[0.42, -1.12], [1.22, -1.2], [1.08, -2.02], 0.34]]) {
+      ellipse(c, b[0] * r, b[1] * r, 0.2 * r, 0.14 * r, shade(col.dark, -0.35), { outline: false, light: false, shade: false });
+      horn(c, [b[0] * r, b[1] * r], [m[0] * r, m[1] * r], [tip[0] * r, tip[1] * r], w * r, D.horn);
+    }
+  };
+}
+
+// The tablet: a stone with an arched top and runes cut in it. They glow when he means it. A corner
+// is chipped. Nobody talks about the corner.
+// It is grey slate, so it reads as stone and not as ice: the runes are cut in dark, and the glow sits
+// down in the cuts. It only spills out over the stone when he means it. It is square, with iron on
+// its corners and rivets in the iron, because it is a dwarf's.
+function runeTablet(c, x, y, rot, bright) {
+  at(c, x, y, rot, (k) => {
+    const slate = '#8f8a86';
+    const slab = (b) => roundPath(b, [[-8, -9.5, 1.5], [8, -9.5, 1.5], [8, 6.5, 0.6], [5, 10, 0.6], [-8, 10, 1.5]], 1.5);
+    paint(k, slab, slate, { shade: shade(slate, -0.28), light: shade(slate, 0.34), sd: 2.4, ld: 1.3 });
+    // A few flecks, and the scar where the corner went.
+    clipped(k, slab, (cc) => { for (const [fx, fy] of [[-5.4, 1.2], [5.2, 0.4], [-1, 8.4], [0.6, -7.4]]) dot(cc, fx, fy, 0.55, shade(slate, 0.4)); });
+    line(k, [[7.6, 7], [5.5, 9.6]], shade(slate, 0.35), 1);
+    // Iron on three corners. The fourth went with the corner.
+    for (const [cx, cy, sx, sy] of [[-8, -9.5, 1, 1], [8, -9.5, -1, 1], [-8, 10, 1, -1]]) {
+      poly(k, [[cx, cy], [cx + sx * 5.2, cy], [cx, cy + sy * 5.2]], D.iron, { lw: 1.5, light: false, sd: 0.8 });
+      rivet(k, cx + sx * 1.6, cy + sy * 1.6, 0.8);
+    }
+    for (const [rx, ry, kind] of [[-2.6, -2.6, 0], [2.6, -2.6, 2], [-2.6, 5, 4], [2.4, 4.6, 1]]) {
+      if (bright > 0.5) rune(k, rx, ry, 5.4, kind, alpha(RUNE.glow, (bright - 0.5) * 1.1), 3.8);
+      rune(k, rx, ry, 5.4, kind, RUNE.cut, 2.3);
+      rune(k, rx, ry, 5.4, kind, bright > 0.8 ? RUNE.core : alpha(RUNE.glow, 0.45 + bright * 0.55), 1.1);
+    }
+  });
+}
+
+// A burst of light and runes off the front of the tablet when the spell goes.
+function runeBurst(c, x, y, u) {
+  glow(c, x, y, 14 - u * 3, RUNE.glow, 0.75 - u * 0.35);
+  for (let i = 0; i < 5; i++) {
+    const a = -1.1 + (i / 4) * 2.2, r0 = 8 + u * 2, r1 = 12 + u * 2;
+    line(c, [[x + Math.cos(a) * r0, y + Math.sin(a) * r0], [x + Math.cos(a) * r1, y + Math.sin(a) * r1]], RUNE.glow, 1.8);
+  }
+  for (const [dx, dy, kind] of [[6, -9, 0], [10, 1, 3], [4, 9, 1]]) glowRune(c, x + dx + u * 3, y + dy, 4.6, kind, 1);
+}
+
+const SLIGHT = { headR: 11.5, bodyW: 19, bodyH: 14.5, legLen: 7, legW: 5.6, armLen: 12.5, armW: 5 };
+
+const runebeard = {
+  w: 112, h: 92,
+  draw(ctx, p) {
+    const col = p.color, t = p.t || 0;
+    // Where the tablet is (its middle, in body space), and how it is turned.
+    let pose, tab = [21, -10], rot = 0.06, bright = 0.35, burst = -1;
+    if (p.anim === 'attack') {
+      const k = strike(t);
+      // Up over his head to wind up, then shoved straight out in front.
+      if (k < 0) { tab = [lerp(21, 9, -k), lerp(-10, -34, -k)]; rot = lerp(0.06, -0.3, -k); bright = 0.35 + -k * 0.5; }
+      else { tab = [lerp(21, 28, k), lerp(-10, -14, k)]; rot = lerp(0.06, 0.12, k); bright = 0.35 + k * 0.65; }
+      pose = {
+        ...idlePose(0), lean: k * 0.14, squash: k < 0 ? -k * 0.04 : -k * 0.03,
+        nearFoot: [4 + Math.max(0, k) * 3.5, 0], farFoot: [-3 - Math.max(0, k) * 1.5, 0],
+        brow: k < -0.3 ? 1 : 0, eyes: k > 0.5 ? 'shut' : 'open', mouth: k > 0.45 ? 'open' : k < -0.4 ? 'o' : 'flat',
+      };
+      if (t >= 0.5 && t < 0.75) burst = (t - 0.5) / 0.25;
+    } else if (p.anim === 'walk') {
+      pose = walkPose(t, { ...WADDLE, swing: 0 });
+      tab = [21, -10 - Math.abs(pose._s) * 0.8];
+      rot = 0.06 + pose._s * 0.05;
+    } else {
+      pose = idlePose(t);
+      tab = [21, -10 - wave(t) * 0.5];
+      bright = 0.3 + (wave(t) + 1) * 0.12;
+    }
+    const cr = Math.cos(rot), sr = Math.sin(rot);
+    const onTab = (x, y) => [tab[0] + x * cr - y * sr, tab[1] + x * sr + y * cr];
+    pose.nearHand = onTab(-6, 7.5);
+    pose.farHand = onTab(6.5, 1); pose.farBend = 1;
+    const whiskers = runeBeard('#5a3c2c', bright);
+    folk(ctx, dwarfLook(col, {
+      ...SLIGHT, beardColor: null, hat: runeHat(col, bright), skin: SKIN.pale, swing: pose._s || 0,
+      // The beard hangs over his arms, so the runes in it show. The tablet is held out in front of it.
+      front: (c, J) => {
+        at(c, J.head[0], J.head[1], J.P.headTilt, (h) => whiskers(h, { ...J, r: J.L.headR }));
+        runeTablet(c, tab[0], tab[1], rot, bright);
+        if (burst >= 0) runeBurst(c, tab[0] + 9, tab[1] - 2, burst);
+        const hd = J.P.nearHand;
+        circle(c, hd[0], hd[1], J.L.armW * 0.62, J.L.skin, { light: false, sd: 1.2 });
+      },
+    }), pose);
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------
 // The Clanker: a steam-powered suit of armor. The dwarf drives it from inside, by the porthole.
 // ---------------------------------------------------------------------------------------------------
 
@@ -824,6 +1167,180 @@ const chucker = {
     crewDwarf(ctx, -43, 0, col, pose);
     ironWheel(ctx, -20, -10, 10.5, spin);
     ironWheel(ctx, 22, -10, 10.5, spin);
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------
+// Gerald, the giant mole from the Deep Dig, summoned for sieges. Round, velvety, and very polite. He
+// wears his spectacles for reading and his hard hat for everything else, and he digs through walls
+// with both paws, saying sorry the whole time. His dungarees were a present from the miners.
+// ---------------------------------------------------------------------------------------------------
+
+const MOLE = { fur: '#79665d', furLight: '#a08c81', pink: '#ffb3c1', claw: '#fff1ea', nose: '#ff9fb0', glass: '#e6f6fb' };
+
+// A big pink digging paw: a broad palm with four long claws, pointing along +x.
+function molePaw(c, x, y, rot, far = false) {
+  at(c, x, y, rot, (k) => {
+    const pink = far ? shade(MOLE.pink, -0.14) : MOLE.pink, claw = far ? shade(MOLE.claw, -0.12) : MOLE.claw;
+    for (let i = 0; i < 4; i++) {
+      const v = i - 1.5, a = v * 0.28;
+      const base = [5, v * 3.9], tip = [base[0] + Math.cos(a) * 12.5, base[1] + Math.sin(a) * 12.5 + 1.5];
+      horn(k, base, [base[0] + Math.cos(a) * 7, base[1] + Math.sin(a) * 7 - 1], tip, 4.6, claw, { sd: 1, ld: 0.6, lw: 2 });
+    }
+    ellipse(k, 0, 0, 9, 8.6, pink, { shade: shade(pink, -0.2), sd: 2.2, ld: 1.2 });
+    for (const v of [-1, 0, 1]) dot(k, 3.6, v * 3.7, 1.2, shade(pink, -0.28));
+  });
+}
+
+// A short, chubby mole arm from the shoulder s to the wrist e: fat where it leaves the body, thinner at
+// the wrist, where the paw goes over it. Not a tube. Moles do not have tubes.
+function furArm(c, s, e, w0, w1, fill) {
+  const dx = e[0] - s[0], dy = e[1] - s[1], l = Math.hypot(dx, dy) || 1, nx = -dy / l, ny = dx / l, a = Math.atan2(dy, dx);
+  paint(c, (b) => {
+    b.moveTo(s[0] + nx * w0 / 2, s[1] + ny * w0 / 2);
+    b.quadraticCurveTo((s[0] + e[0]) / 2 + nx * w0 * 0.56, (s[1] + e[1]) / 2 + ny * w0 * 0.56, e[0] + nx * w1 / 2, e[1] + ny * w1 / 2);
+    b.arc(e[0], e[1], w1 / 2, a + Math.PI / 2, a - Math.PI / 2, true);
+    b.quadraticCurveTo((s[0] + e[0]) / 2 - nx * w0 * 0.5, (s[1] + e[1]) / 2 - ny * w0 * 0.5, s[0] - nx * w0 / 2, s[1] - ny * w0 / 2);
+    b.arc(s[0], s[1], w0 / 2, a - Math.PI / 2, a + Math.PI / 2, true);
+    b.closePath();
+  }, fill, { shade: shade(fill, -0.2), light: MOLE.furLight, sd: 2.6, ld: 1.2 });
+}
+
+// A little pink foot with three nubbly toes. The toes are for balance, mostly.
+function moleFoot(c, x, y, far) {
+  const pink = far ? shade(MOLE.pink, -0.16) : MOLE.pink;
+  for (const dx of [3, 6, 8.6]) ellipse(c, x + dx, y - 1.6 - (dx - 6) * 0.2, 2, 1.6, shade(MOLE.claw, far ? -0.12 : 0), { lw: 1.6, light: false, sd: 0.6 });
+  ellipse(c, x, y - 3.4, 7.5, 3.8, pink, { sd: 1.4, ld: 0.8 });
+}
+
+const geraldArt = {
+  w: 124, h: 104,
+  draw(ctx, p) {
+    const col = p.color, t = p.t || 0, walk = p.anim === 'walk', atk = p.anim === 'attack';
+    const k = atk ? strike(t) : 0, a = t * TAU;
+    // The body moves about the ground under his middle. Paws are [x, y, turn], in body space.
+    let bob = 0, tip = 0, squash = 0, nF = [10, 0], fF = [-16, 0], twitch = 0, mood = 'smile', nod = 0;
+    let nP = [33, -21, 0.3], fP = [38, -33, -0.1], high = false;
+    if (walk) {
+      // A shuffle: tiny steps, a lot of wiggle, and paws that paddle as if the air were soil.
+      const s = Math.sin(a), cc = Math.cos(a);
+      nF = [10 + s * 5, -Math.max(0, cc) * 3.2];
+      fF = [-16 - s * 5, -Math.max(0, -cc) * 3.2];
+      bob = -2 * (0.5 + 0.5 * Math.cos(2 * a));
+      tip = s * 0.045;
+      nod = Math.cos(2 * a) * 0.04;
+      nP = [33 + s * 2.5, -21 - cc * 3, 0.3 + s * 0.2];
+      fP = [38 - s * 2.5, -33 + cc * 3, -0.1 - s * 0.2];
+    } else if (atk) {
+      // Both paws up high to wind up, leaning back, then down through the wall in one big swipe.
+      const u = Math.abs(k);
+      if (k < 0) {
+        // The near paw goes up behind his head (see below), so his face stays in view.
+        const e = 1 - (1 - u) * (1 - u);
+        nP = [lerp(33, 42, e), lerp(-21, -66, e), lerp(0.3, -1.0, e)];
+        fP = [lerp(38, 30, u), lerp(-33, -68, u), lerp(-0.1, -1.4, u)];
+        high = u > 0.3;
+        mood = u > 0.5 ? 'grit' : 'smile';
+      } else {
+        nP = [lerp(33, 41, u), lerp(-21, -16, u), lerp(0.3, 1.05, u)];
+        fP = [lerp(38, 41.5, u), lerp(-33, -30, u), lerp(-0.1, 0.85, u)];
+        mood = u > 0.5 ? 'open' : 'smile';
+      }
+      tip = k * (k < 0 ? 0.16 : 0.08);
+      nod = k * 0.08;
+      squash = k < 0 ? -k * 0.04 : -k * 0.03;
+      nF = [10 + Math.max(0, k) * 3, 0];
+    } else {
+      const b = wave(t);
+      bob = -b * 0.8; squash = b * 0.02; twitch = b;
+    }
+    const fur = MOLE.fur, furDark = shade(fur, -0.2);
+
+    moleFoot(ctx, fF[0], fF[1], true);
+    ctx.save();
+    ctx.translate(0, bob);
+    ctx.rotate(tip);
+    ctx.scale(1 + squash, 1 - squash);
+
+    // A stubby pink tail.
+    limb(ctx, [[-38, -15], [-45, -14], [-48, -17]], 4, MOLE.pink, { smooth: true });
+
+    // The body: round, and velvety, with a sheen like a good pair of slippers.
+    const body = (b) => ellipsePath(b, -8, -31, 33, 28.5);
+    paint(ctx, body, fur, { shade: furDark, light: MOLE.furLight, sd: 5, ld: 3 });
+    // The dungarees, in the player color: trousers up past his middle, and a bib up the front.
+    clipped(ctx, body, (c) => {
+      const legs = (b) => { b.moveTo(-50, -34); b.quadraticCurveTo(-8, -27, 30, -35); b.lineTo(30, 10); b.lineTo(-50, 10); b.closePath(); };
+      paint(c, legs, col.main, { shade: col.dark, light: col.light, sd: 4, ld: 2 });
+      for (const x of [-32, -4]) line(c, [[x, -28], [x - 1, -5]], col.dark, 1.3);
+    });
+    paint(ctx, body, null);
+    for (let i = 0; i < 4; i++) { const x = -32 + i * 8, y = -52 + Math.abs(i - 1.5) * 3; line(ctx, [[x, y], [x - 1.5, y + 3]], shade(fur, -0.32), 1.2); }
+    limb(ctx, [[2, -47], [-12, -58], [-24, -60]], 4.4, col.main, { smooth: true });
+    rpoly(ctx, [[0, -48], [17, -46], [18, -26], [0, -24]], 3, col.main, { shade: col.dark, light: col.light, sd: 2.2 });
+    circle(ctx, 3.5, -44.5, 2, D.brass, { lw: 1.4, light: false, sd: 0.6 });
+    // A worm lives in the hip pocket. They are friends. It has come up to see what the noise is.
+    const wy = atk ? -2 * Math.max(0, -k) : walk ? Math.sin(a * 2) * 0.6 : 0;
+    limb(ctx, [[-17.5, -21], [-18.2, -27.5 + wy], [-16, -30.5 + wy]], 3.8, MOLE.pink, { smooth: true, lw: 1.8 });
+    for (const y of [-24.5, -27]) line(ctx, [[-19.6, y + wy * 0.5], [-16.6, y + wy * 0.5]], shade(MOLE.pink, -0.25), 0.9);
+    circle(ctx, -14.6, -31.4 + wy, 2.7, MOLE.pink, { lw: 1.8, light: false, sd: 0.9 });
+    dot(ctx, -13.9, -32.2 + wy, 0.7, OUTLINE);
+    line(ctx, [[-14.6, -30.2 + wy], [-13.6, -29.7 + wy], [-12.6, -30.2 + wy]], OUTLINE, 0.9);
+    // The pocket: a patch with a round bottom, sewn on, open at the top.
+    paint(ctx, (b) => { b.moveTo(-24, -24); b.lineTo(-11, -24); b.lineTo(-11, -18); b.quadraticCurveTo(-11, -13.5, -17.5, -13.5); b.quadraticCurveTo(-24, -13.5, -24, -18); b.closePath(); },
+      col.dark, { lw: 1.8, light: false, shade: false });
+    for (let x = -22.6; x < -12; x += 2.6) line(ctx, [[x, -22.4], [x + 1.2, -22.4]], col.light, 1);
+
+    // The far paw, held up in front of his chest.
+    furArm(ctx, [17, -38], [fP[0] - 3, fP[1] + 1], 15, 9, shade(fur, -0.12));
+    molePaw(ctx, fP[0], fP[1], fP[2], true);
+    // The near paw, on a short, strong arm: behind his head while it is up in the air.
+    const nearPaw = () => { furArm(ctx, [19, -32], [nP[0] - 3, nP[1] + 1], 16, 9.5, fur); molePaw(ctx, nP[0], nP[1], nP[2]); };
+    if (high) nearPaw();
+
+    // The head: big and round, and a long snout with a pink nose that twitches.
+    at(ctx, 20, -48, nod, (h) => {
+      const nx = 31 + twitch * 0.6;
+      paint(h, (b) => ellipsePath(b, 0, 0, 19, 18), fur, { shade: furDark, light: MOLE.furLight, sd: 3.4, ld: 2.2 });
+      // The snout grows out of the face, so only its outer edge gets a line.
+      const edge = (b) => { b.moveTo(6, -9); b.quadraticCurveTo(20, -8, nx - 2, -2); b.quadraticCurveTo(nx + 1, 5, nx - 4, 7.5); b.quadraticCurveTo(16, 10, 6, 7); };
+      paint(h, (b) => { edge(b); b.closePath(); }, fur, { shade: furDark, light: MOLE.furLight, sd: 2.4, ld: 1.4, outline: false });
+      paint(h, edge, null);
+      ellipse(h, 5, 6.5, 4, 2.4, alpha('#ff7f8f', 0.45), { outline: false, light: false, shade: false });
+      if (mood === 'open') ellipse(h, 17, 8.6, 3.2, 2.8, '#7a2e2a', { lw: 1.6, light: false, shade: false });
+      else if (mood === 'grit') rrect(h, 14, 7, 6.5, 2.8, 1, '#fffdf5', { lw: 1.4, light: false, shade: false });
+      else {
+        mouth(h, 17, 7.6, 'smile', 2.6);
+        rrect(h, 15.8, 8.2, 2.6, 2.8, 0.6, '#fffdf5', { lw: 1.1, light: false, shade: false });
+      }
+      for (const [y0, y1] of [[2.5, -2.5], [4, 4.5], [5.5, 10.5]]) line(h, [[nx - 9, y0], [nx + 8, y1]], alpha(OUTLINE, 0.7), 1);
+      ellipse(h, nx, 2, 5.6, 5, MOLE.nose, { shade: shade(MOLE.nose, -0.2), light: '#ffd3dc', sd: 1.4, ld: 1 });
+      dot(h, nx + 2.2, 3, 0.9, shade(MOLE.nose, -0.45));
+      // Tiny eyes, behind tiny spectacles. He can see you. Mostly. The glass first, then the eyes on
+      // it so they show, then the rims and a glint.
+      const lenses = [[6.2, -2.6, 3.6], [12.9, -2.4, 3.1]];
+      line(h, [[-6, -4], [2.6, -3.5]], D.goldDark, 1.3);
+      line(h, [[9.8, -2.6], [9.9, -2.6]], D.goldDark, 1.4);
+      for (const [x, y, r] of lenses) circle(h, x, y, r, alpha(MOLE.glass, 0.55), { outline: false, light: false, shade: false });
+      eyes(h, 9.55, -2.3, { gap: 6.7, r: 1.5, happy: mood === 'open', shut: mood === 'grit' });
+      for (const [x, y, r] of lenses) {
+        circle(h, x, y, r, null, { line: D.goldDark, lw: 1.5 });
+        line(h, [[x + r * 0.2, y - r * 0.7], [x + r * 0.6, y - r * 0.35]], alpha('#ffffff', 0.9), 0.9);
+      }
+      // The hard hat with the candle, the same as the miners wear. He had it made specially.
+      at(h, -1, -7, 0.04, (hh) => candleHat(t, col)(hh, { r: 12.5 }));
+    });
+
+    if (!high) nearPaw();
+
+    // The swipe: claw marks in the air, and some wall coming off.
+    if (atk && t >= 0.5 && t < 0.75) {
+      const fade = t < 0.6 ? 1 : 0.5;
+      for (const dx of [0, 4.5, 9]) line(ctx, [[45 + dx, -39 + dx * 0.3], [50 + dx, -30 + dx * 0.3], [51 + dx * 0.6, -18]], alpha('#ffffff', 0.85 * fade), 2, { smooth: true });
+      for (const [x, y, r, sd] of [[54, -50, 3, 2], [53, -12, 2.6, 5], [47, -58, 2.2, 7]]) rock(ctx, x + (1 - fade) * 3, y, r, '#b3ab9f', sd);
+    }
+    ctx.restore();
+    moleFoot(ctx, nF[0], nF[1], false);
   },
 };
 
@@ -1310,6 +1827,111 @@ const specialArt = {
 };
 
 // ---------------------------------------------------------------------------------------------------
+// The Mason's Hut: a squat stone hut, a wall beside it that is nearly done, and a mug of tea on the
+// windowsill that is nearly cold. The wall has been nearly done for some years. It is a good wall.
+// ---------------------------------------------------------------------------------------------------
+
+// A plumb line: a rod stuck in the wall and leaning out over it like a fishing rod, a string, and a
+// brass bob, to say the wall is straight. It is. Nothing has ever bitten.
+function plumbLine(ctx, x0, y0, x1, y1, drop) {
+  limb(ctx, [[x0, y0], [x1, y1]], 2.4, D.wood);
+  line(ctx, [[x1, y1 + 1], [x1, y1 + drop]], ROPE, 1.2);
+  paint(ctx, (c) => { const by = y1 + drop; c.moveTo(x1 - 3, by); c.quadraticCurveTo(x1, by - 2.5, x1 + 3, by); c.lineTo(x1, by + 6); c.closePath(); }, D.brass, { lw: 1.6, sd: 1, ld: 0.6 });
+}
+
+// A wooden bucket of mortar with a trowel stuck in it, handle up. Or out of it, laid on the wall.
+function mortarBucket(ctx, x, y, trowel) {
+  blob(ctx, x, y - 12, 6.5, 3.2, '#cfc8bb', { lumps: 6, wobble: 0.18, seed: 6, shade: '#aaa297', sd: 1.2, ld: 0.6, lw: 1.8 });
+  if (trowel) {
+    at(ctx, x - 1, y - 13, 0.32, (c) => {
+      poly(c, [[0, 0], [-3.4, -4.5], [0, -9], [3.4, -4.5]], D.bright, { lw: 1.6, light: false, sd: 1 });
+      limb(c, [[0, -8], [0, -12]], 1.4, D.iron, { lw: 1.2 });
+      limb(c, [[0, -12], [0, -19]], 2.8, D.pale, { lw: 1.6 });
+    });
+  }
+  rpoly(ctx, [[x - 7.5, y - 12], [x + 7.5, y - 12], [x + 6, y], [x - 6, y]], 1.5, D.wood, { sd: 1.6, ld: 0.8 });
+  for (const yy of [y - 9, y - 3.5]) line(ctx, [[x - 7, yy], [x + 7, yy]], D.ironDark, 1.4);
+}
+
+function masonsHut(ctx, p) {
+  const col = p.color, hurt = p.hurt || 0, busy = (p.active || 0) > 0.25;
+  // The half-built wall, stepping down to the right, and a plumb line on the top of it.
+  const steps = [[8, 1], [56, 1], [56, -8], [49, -8], [49, -16], [41, -16], [41, -24], [32, -24], [32, -32], [23, -32], [23, -40], [8, -40]];
+  const wall = (c) => roundPath(c, steps.map(([x, y]) => [x, y, 1.5]));
+  block(ctx, wall, 8, -40, 56, 0, D.stone, { size: 8, sd: 3 });
+  plumbLine(ctx, 13, -40, 29, -58, 19);
+  if (busy) {
+    // A new stone, just set and tapped down. The wall is now very slightly more done.
+    rrect(ctx, 32.5, -32, 8.5, 8, 1.5, shade(D.stone, 0.08), { sd: 1.6, ld: 1 });
+    for (const [x0, y0, x1, y1] of [[36, -36, 35, -40], [40, -35, 42, -38.5], [32, -35, 29.5, -38]]) line(ctx, [[x0, y0], [x1, y1]], OUTLINE, 1.3);
+    at(ctx, 47, -18, -1.3, (c) => {
+      poly(c, [[0, 0], [-3.4, -4.5], [0, -9], [3.4, -4.5]], D.bright, { lw: 1.6, light: false, sd: 1 });
+      limb(c, [[0, -9], [0, -16]], 2.8, D.pale, { lw: 1.6 });
+    });
+  }
+  mortarBucket(ctx, 49, 1, !busy);
+
+  // The chimney, then the hut: squat, stone, and in no hurry.
+  chimney(ctx, -29, -70, 11, 24, -0.05);
+  const walls = (c) => roundPath(c, [[-54, 2, 2], [11, 2, 2], [9, -46, 3], [-52, -46, 3]]);
+  block(ctx, walls, -54, -46, 11, 2, D.stone, { size: 9, sd: 4 });
+  block(ctx, (c) => rrectPath(c, -56, -9, 68, 11, 2), -56, -9, 12, 2, D.stoneDark, { size: 11, sd: 2 });
+
+  // The roof: low and wide, slates in the player color, and a ridge beam.
+  const roof = (c) => roundPath(c, [[-58.5, -40, 3], [17, -40, 3], [-2, -78, 5], [-41, -78, 5]]);
+  paint(ctx, roof, col.main, { shade: col.dark, light: col.light, sd: 5, ld: 2 });
+  clipped(ctx, roof, (c) => {
+    for (let i = 1; i <= 3; i++) {
+      const y = -78 + i * 10;
+      for (let x = -66 + (i % 2) * 5; x < 22; x += 10) {
+        c.beginPath(); c.arc(x, y - 4, 5, 0.15 * Math.PI, 0.85 * Math.PI);
+        c.lineWidth = 1.2; c.strokeStyle = shade(col.main, -0.32); c.stroke();
+      }
+    }
+  });
+  paint(ctx, roof, null);
+  beam(ctx, -44, -78, 0, -78, 5, D.wood, { light: false });
+  // Goat horns carved on the ends of the ridge, as on every roof a dwarf has ever built.
+  limb(ctx, [[-42, -79], [-47.5, -84], [-46, -89.5], [-42.5, -87.5]], 3.4, D.horn, { smooth: true });
+  limb(ctx, [[-1, -79], [4.5, -84], [3, -89.5], [-0.5, -87.5]], 3.4, D.horn, { smooth: true });
+
+  // The door: oak, iron bands, and a stone step worn hollow in the middle.
+  const dr = (c) => { c.moveTo(-41, -1); c.lineTo(-41, -20); c.arc(-33, -20, 8, Math.PI, 0); c.lineTo(-25, -1); c.closePath(); };
+  paint(ctx, dr, D.wood, { sd: 2.4 });
+  clipped(ctx, dr, (c) => { line(c, [[-33, 0], [-33, -30]], shade(D.wood, -0.35), 1.2); c.fillStyle = D.ironDark; c.fillRect(-42, -22, 18, 3); c.fillRect(-42, -9, 18, 3); });
+  paint(ctx, dr, null);
+  circle(ctx, -29.5, -13, 1.5, D.gold, { lw: 1.2, light: false, shade: false });
+  rrect(ctx, -44, -2, 22, 4.5, 1.5, D.stoneDark, { light: false, sd: 1.2 });
+
+  // The window, the sill, and the tea.
+  roundWindow(ctx, -10, -27, 6, col);
+  rrect(ctx, -23, -20, 26, 3.6, 1, D.wood, { light: false, sd: 1 });
+  limb(ctx, [[2.6, -25], [5.2, -24.6], [5.2, -22], [2.6, -21.8]], 1.6, '#fbf3df', { lw: 1.4 });
+  rrect(ctx, -3.6, -27.5, 6.8, 7.6, 1.4, '#fbf3df', { shade: '#e2d6bb', sd: 1.2, ld: 0.6, lw: 1.8 });
+  line(ctx, [[-3, -24.4], [2.6, -24.4]], col.main, 1.6);
+
+  cracks(ctx, hurt, [[-50, -42, 18, 26], [-22, -44, 26, 12], [-46, -74, 36, 24], [12, -36, 10, 26]], 63);
+}
+
+const special2Art = {
+  w: 120, h: 140,
+  draw(ctx, p) { rising(ctx, p, 116, 104, (c) => masonsHut(c, p), special2Art); },
+  live(ctx, p) {
+    if ((p.built ?? 1) < 1) return;
+    // The tea is still steaming. Somebody will drink it in a minute.
+    for (let i = 0; i < 2; i++) {
+      const u = loop(p.time + i * 0.8, 1.6), x = -0.5 + i * 2, y = -30 - u * 12;
+      ctx.globalAlpha = (1 - u) * 0.85;
+      line(ctx, [[x, y], [x + 2 * Math.sin(u * 7 + i), y - 3], [x, y - 6]], '#fffdf5', 1.5, { smooth: true });
+    }
+    ctx.globalAlpha = 1;
+    smoke(ctx, -30, -100, p.time, 0.35, '#d8d2ca');
+    flagpole(ctx, -14, -78, 20, p.color, loop(p.time, 1.3), { w: 16, fh: 10 });
+    if (p.hurt > 0.4) smoke(ctx, -16, -60, p.time + 0.5, p.hurt);
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------
 // Money and crest
 // ---------------------------------------------------------------------------------------------------
 
@@ -1348,10 +1970,14 @@ function crest(ctx, size) {
 export default {
   faction: 'dwarves',
   units: {
-    conscript: axebeard, archer: crossbeard, cavalry: boarRider, ram: ironGoat, catapult: chucker,
-    shieldbeard, kegrunner: kegRunner, clanker,
+    conscript: axebeard, archer: crossbeard, veteran: greybeard, mage: runebeard,
+    cavalry: boarRider, ram: ironGoat, catapult: chucker,
+    shieldbeard, kegrunner: kegRunner, clanker, gerald: geraldArt,
   },
-  buildings: { keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, special: specialArt },
+  buildings: {
+    keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, special: specialArt, special2: special2Art,
+    wall: wallGate('stone'),
+  },
   currency,
   crest,
 };

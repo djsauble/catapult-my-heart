@@ -1,39 +1,62 @@
 // The special stuff, all in one place: what special units do beyond their plain stats, what
-// special buildings do, the six static abilities, and the six actions.
+// special buildings do, the six static abilities, the six actions, and the six supers.
 //
 // The core rules call these hooks at the right moments. Every number lives in config.js:
-// FACTIONS[id].static and .action, unit.def.traits, and building.def.traits. Chance comes from
-// game.rng, never Math.random.
+// FACTIONS[id].static, .action, and .super, unit.def.traits, and building.def.traits. Chance comes
+// from game.rng, never Math.random.
 //
 // A word on who is who:
 //   a unit has `type` (its key), `def` (its config entry), `owner`, `team`, `status`, `boost`,
 //     `calm` (seconds since it last swung or was hit), `tgt` (what it fights), and `moved`
-//   a building has `kind`, `def`, `owner`, `team`, `built` (0..1), `dead`
-//   a player has `mods`, `upgrades`, `done` (finished buildings by kind), and `faction`
+//   a building has `kind`, `def`, `owner`, `team`, `built` (0..1), `dead`, and `wrapT` (seconds
+//     left wrapped in vines: a wrapped building does nothing, so its aura and trait wait too)
+//   a player has `mods`, `upgrades`, `done` (finished buildings by kind), `faction`, and `super`
+//     ({ id, unlocked, cooldown, max, radius, active }: active is the seconds left of one that lasts)
 //   a hit is { from, owner, team, kind, via, x, y, projectile? }. `from` is the unit or building
 //     that struck, or null for an action or an area. `via` is 'melee', 'shot', 'siege', 'magic',
 //     'blast', 'burn', or 'sting'. A hit with chain: true is a spark that already jumped.
 //   `strong` is true once the player has taken the s_action (or s_static) card.
+//   a wall (game.walls) keeps enemies out of a zone once its gates are up: see units.js. Anything
+//     that makes units near an enemy wall puts them outside it (placeOutside), and anything that
+//     picks a fight for a unit skips what a wall keeps it from (wallInWay).
 //
 // Where each faction's things live:
-//   elves       keen (mods), storm (area), Blade Dancer (incoming), Treesinger (act), Moonwell (building)
-//   dwarves     veins (mods), quake (action), Keg Runner (act), Clanker (core splash), Bombard (core shooter)
+//   everyone    the Veteran (config only), the Mage (hit: its hex; the frog status is in units.js)
+//   elves       keen (mods), storm (area), Blade Dancer (incoming), Treesinger (act), Moonwell (building),
+//               Fletchery (mods), moonrise (super)
+//   dwarves     veins (mods), quake (action), Keg Runner (act), Clanker (core splash), Bombard (core shooter),
+//               Mason's Hut (building), gerald (super, and Gerald himself: a core buildingsOnly unit)
 //   men         drill (mods), call (action and area), Pikeman (core reach and bonus), Knight
-//               (unit and outgoing), Bard (unit), Market (mods)
+//               (unit and outgoing), Bard (unit), Market (mods), Snack Bar (death), lunch (super and
+//               incoming)
 //   orcs        horde (mods), frenzy (action), Berserker (unit), the Coat (death), Ogre (core splash),
-//               War Drums (building)
+//               War Drums (building), Rude Totem (building), family (super)
 //   woodland    regrow (unit), tangle (area), Bear (core splash), Skunk (land and area), Old Mossy
-//               (config only), Beehive (building)
+//               (config only), Beehive (building), Scarecrow (core: game.decoys, and lureFor in
+//               units.js), overgrowth (super and area; game.js stops a wrapped building)
 //   elementals  unstable (death), meteor (area), Frostling (hit), Magma Brute (unit), Stormcaller
-//               and the Storm Spire (hit and land)
+//               and the Storm Spire (hit and land), Humming Crystal (mods), shock (super)
 import { RULES, FACTIONS } from './config.js';
 import { emit, damage, heal, kill, addArea, addStatus } from './combat.js';
 import { forUnitsNear } from './grid.js';
-import { spawnUnit, holdAt, sendAlong, postAt, walkToward } from './units.js';
+import { pointAlong } from './nav.js';
+import { refreshMods } from './mods.js';
+import { spawnUnit, holdAt, sendAlong, postAt, walkToward, wallAt, wallInWay, nearestGate, placeOutside } from './units.js';
 
 const isUnit = (thing) => thing.type !== undefined;
 const actionOf = (p) => FACTIONS[p.faction].action;
+const superOf = (p) => FACTIONS[p.faction].super;
 const DODGE = Object.fromEntries(RULES.dodgeable.map((via) => [via, true]));
+// A finished building that is not wrapped in vines does its job.
+const working = (b) => !b.dead && b.built >= 1 && !(b.wrapT > 0);
+
+// How many of a player's buildings of a kind are working.
+function workingCount(game, p, kind) {
+  if (!(p.done[kind] > 0)) return 0;
+  let n = 0;
+  for (const b of game.buildings) if (b.owner === p.id && b.kind === kind && working(b)) n++;
+  return n;
+}
 
 // Living units of another team whose edge is within r of (x, y). A fresh list, so it is safe to
 // hurt them one by one even if that makes more units (goblins) or fewer.
@@ -95,9 +118,12 @@ export const ACTIONS = {
   },
 
   // Men. Militia turn up at the cursor, hold it, and go home when their time is up. The cursor
-  // must be near something the player owns: you cannot shout that far.
+  // must be near something the player owns: you cannot shout that far. Nor over an enemy wall:
+  // they turn up outside it.
   call: {
     check(game, p, x, y) {
+      const W = game.map.width, H = game.map.height;
+      if (wallAt(game, p.team, Math.min(W - 30, Math.max(30, x)), Math.min(H - 30, Math.max(30, y)))) return 'wall';
       const reach = actionOf(p).reach;
       for (const u of game.units) if (!u.dead && u.owner === p.id && Math.hypot(u.x - x, u.y - y) <= reach) return null;
       for (const b of game.buildings) if (!b.dead && b.owner === p.id && Math.hypot(b.x - x, b.y - y) - b.radius <= reach) return null;
@@ -113,10 +139,12 @@ export const ACTIONS = {
         kind: 'call', owner: p.id, x: cx, y: cy, r: RULES.postSpacing * Math.sqrt(count) + 24, duration: a.life, units: [],
       });
       for (let i = 0; i < count; i++) {
-        const post = postAt(game, plan, plan.next++);
+        const spot = postAt(game, plan, plan.next++);
+        const post = placeOutside(game, p.team, cx, cy, spot.x, spot.y);
         // They rush in from a little way off, all round the spot.
         const ang = (i / count) * Math.PI * 2 + game.rng() * 0.6;
-        const u = spawnUnit(game, p.id, a.unit, post.x + Math.cos(ang) * a.rush, post.y + Math.sin(ang) * a.rush, { life: a.life, post });
+        const at = placeOutside(game, p.team, cx, cy, post.x + Math.cos(ang) * a.rush, post.y + Math.sin(ang) * a.rush);
+        const u = spawnUnit(game, p.id, a.unit, at.x, at.y, { life: a.life, post });
         if (u) area.units.push(u.id);
       }
     },
@@ -155,6 +183,114 @@ export const ACTIONS = {
         kind: 'meteor', owner: p.id, x, y, r: strong ? a.strongRadius : a.radius, duration: a.delay,
         dmg: a.dmg, edgeDmg: a.edgeDmg, buildingMult: a.buildingMult,
       });
+    },
+  },
+};
+
+// ------------------------------------------------------------------------------------------------
+// Supers
+//
+// Like the actions: check() says whether the super may go off at (x, y), null if so, or a refusal
+// reason; run() makes it happen. The core checks the phase, the card, and the cooldown first, then
+// check(), then starts the cooldown, counts it, emits the super event, and calls run(). A super that
+// lasts a while sets p.super.active to its seconds, and the core counts them down.
+// ------------------------------------------------------------------------------------------------
+
+export const SUPERS = {
+  // Elves. Every unit on the side, wherever it is, mended all the way.
+  moonrise: {
+    check: null,
+    run(game, p) {
+      for (const u of game.units) if (!u.dead && u.team === p.team && u.hp < u.maxHp) heal(game, u, u.maxHp - u.hp);
+    },
+  },
+
+  // Dwarves. Gerald pops up at the cursor, anywhere at all, walls or no walls. He knocks on the
+  // buildings near him, one after another, and tunnels home when his time is up (a retire, not a loss).
+  gerald: {
+    check: null,
+    run(game, p, x, y) {
+      const s = superOf(p);
+      const W = game.map.width, H = game.map.height;
+      const u = spawnUnit(game, p.id, s.unit, Math.min(W, Math.max(0, x)), Math.min(H, Math.max(0, y)), { life: s.life });
+      if (u) p.super.active = s.life;
+    },
+  },
+
+  // Men. For a while, harm cannot send a unit of theirs home (see hooks.incoming).
+  lunch: {
+    check: null,
+    run(game, p) {
+      p.super.active = superOf(p).duration;
+    },
+  },
+
+  // Orcs. The family pours out of the home gate (a host's, for an orc on a friend's couch) and
+  // marches by road on the nearest enemy keep. Free, in no party, and taking no room, like barracks
+  // troops, so they go on to the next keep when theirs falls.
+  family: {
+    check: null,
+    run(game, p) {
+      const s = superOf(p);
+      const home = game.buildingById(p.home);
+      if (!home) return;
+      let goal = null, bestD = Infinity;
+      for (const q of game.players) {
+        if (!q.alive || q.team === p.team || q.keep === null) continue;
+        const k = game.buildingById(q.keep);
+        if (!k) continue;
+        const d = Math.hypot(k.x - home.x, k.y - home.y);
+        if (d < bestD) { bestD = d; goal = k; }
+      }
+      if (!goal) return;
+      const gate = game.nav.nodes.get(game.map.slots[home.slot].node);
+      const points = game.nav.path(gate, game.nav.nodes.get(game.map.slots[goal.slot].node)).points;
+      // In rows down the road from the gate, a few abreast.
+      for (let i = 0; i < s.count; i++) {
+        const d = Math.floor(i / s.abreast) * s.gap;
+        const lane = ((i % s.abreast) - (s.abreast - 1) / 2) * (2 * RULES.laneWidth / s.abreast);
+        const at = pointAlong(points, d);
+        const spot = placeOutside(game, p.team, gate.x, gate.y, at.x - at.dy * lane, at.y + at.dx * lane);
+        spawnUnit(game, p.id, s.unit, spot.x, spot.y, { lane, points, goal, job: 'march', from: d });
+      }
+    },
+  },
+
+  // Woodland. Vines wrap every enemy building in the circle: it does nothing till they let go (see
+  // b.wrapT in game.js). A keep shakes them off sooner. The area is for the picture.
+  overgrowth: {
+    check: null,
+    run(game, p, x, y) {
+      const s = superOf(p);
+      addArea(game, { kind: 'overgrowth', owner: p.id, x, y, r: s.radius, duration: s.duration });
+      p.super.active = s.duration;
+      const owners = [];
+      for (const b of foeBuildingsIn(game, p.team, x, y, s.radius)) {
+        const t = b.kind === 'keep' ? s.keepDuration : s.duration;
+        if (!(b.wrapT >= t)) b.wrapT = t;
+        if (!owners.includes(b.owner)) owners.push(b.owner);
+      }
+      // A wrapped Market earns nothing, and so on: their owners' numbers are made fresh.
+      for (const id of owners) refreshMods(game, game.players[id]);
+    },
+  },
+
+  // Elementals. Every enemy unit on the map, wherever it is, gets a jolt and a stun. Only units
+  // of players on another side: nobody else.
+  shock: {
+    check: null,
+    run(game, p, x, y) {
+      const s = superOf(p);
+      const list = [];
+      for (const u of game.units) {
+        const q = game.players[u.owner];
+        if (!u.dead && q && q.team !== p.team) list.push(u);
+      }
+      const hit = { from: null, owner: p.id, team: p.team, kind: 'spark', via: 'magic', x, y };
+      for (const u of list) {
+        damage(game, u, s.dmg, hit);
+        addStatus(u, 'stun', s.stun);
+      }
     },
   },
 };
@@ -240,6 +376,8 @@ export const AREAS = {
     },
     end: null,
   },
+  // Vines, for the picture. The buildings they wrap keep count themselves (b.wrapT).
+  overgrowth: { tick: null, end: null },
 };
 
 // ------------------------------------------------------------------------------------------------
@@ -289,6 +427,44 @@ function beehive(game, b, bees, dt) {
     damage(game, u, bees.dps * bees.tick, hit);
     addStatus(u, 'slow', bees.slow);
   }
+}
+
+// Mason's Hut: mends its owner's other finished buildings near it. Never a keep: a keep that could
+// be mended would never lose the last round on health.
+function masonsHut(game, b, h, dt) {
+  b.auraT -= dt;
+  if (b.auraT > 0) return;
+  b.auraT += RULES.auraTick;
+  for (const o of game.buildings) {
+    if (o === b || o.dead || o.owner !== b.owner || o.kind === 'keep' || o.built < 1 || o.hp >= o.maxHp) continue;
+    if (Math.hypot(o.x - b.x, o.y - b.y) - o.radius > h.range) continue;
+    heal(game, o, h.rate * RULES.auraTick);
+  }
+}
+
+// Rude Totem: enemies near it hit softer.
+function rudeTotem(game, b, s, dt) {
+  b.auraT -= dt;
+  if (b.auraT > 0) return;
+  b.auraT += RULES.auraTick;
+  for (const u of foesIn(game, b.team, b.x, b.y, s.range)) addStatus(u, 'weak', s.seconds);
+}
+
+// Snack Bar: a beaten unit of a war party (one that was bought, not summoned) may go straight
+// back to its party's reserve, if there is room there. It was counted in the pop while it stood,
+// so going back takes no more room. One working Snack Bar is enough; more do not raise the odds.
+function snack(game, u) {
+  const p = game.players[u.owner];
+  const odds = FACTIONS[p.faction].buildings.special2.traits.snack;
+  if (!odds || !(p.done.special2 > 0) || !u.def.buyable || u.def.tags.includes('summon')) return;
+  let bar = null;
+  for (const b of game.buildings) if (b.owner === p.id && b.kind === 'special2' && working(b)) { bar = b; break; }
+  if (!bar) return;
+  const party = p.parties[u.party];
+  if (party.reserve.length >= RULES.reserveMax || p.pop > p.popCap) return;
+  if (game.rng() >= odds) return;
+  party.reserve.push(u.type);
+  emit(game, 'recruit', { player: p.id, party: u.party, unit: u.type, building: bar.id });
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -359,19 +535,23 @@ function kegRunner(game, u, k, dt) {
   return true;
 }
 
+// Nothing behind an enemy wall but its gates. Held at a wall with nothing in sight, he runs round
+// it to the nearest gate.
 function findMark(game, u, notice) {
   let best = null, bestD = Infinity;
+  const walls = game.walls.length > 0;
   for (const b of game.buildings) {
     if (b.dead || b.team === u.team) continue;
     const d = Math.hypot(b.x - u.x, b.y - u.y) - b.radius;
-    if (d <= notice && d < bestD) { bestD = d; best = b; }
+    if (d <= notice && d < bestD && !(walls && wallInWay(game, u, b))) { bestD = d; best = b; }
   }
   if (best) return best;
   forUnitsNear(game, u.x, u.y, notice + RULES.maxUnitRadius, (v) => {
     if (v.team === u.team) return;
     const d = Math.hypot(v.x - u.x, v.y - u.y) - v.radius;
-    if (d <= notice && d < bestD) { bestD = d; best = v; }
+    if (d <= notice && d < bestD && !(walls && wallInWay(game, u, v))) { bestD = d; best = v; }
   });
+  if (!best && u.walled) best = nearestGate(game, u.walled, u.x, u.y);
   return best;
 }
 
@@ -389,7 +569,7 @@ function goBoom(game, u, k) {
 function hopOut(game, coat, c) {
   for (let i = 0; i < c.count; i++) {
     const ang = (i / c.count) * Math.PI * 2 + game.rng() * 0.5;
-    const x = coat.x + Math.cos(ang) * 10, y = coat.y + Math.sin(ang) * 10;
+    const { x, y } = placeOutside(game, coat.team, coat.x, coat.y, coat.x + Math.cos(ang) * 10, coat.y + Math.sin(ang) * 10);
     const g = spawnUnit(game, coat.owner, c.unit, x, y, {
       party: coat.party, source: coat.source, life: coat.life, lane: coat.lane + (i - (c.count - 1) / 2) * 14,
     });
@@ -429,6 +609,16 @@ function chainOn(game, first, hit, ch) {
   }
 }
 
+// A Mage's hex: one draw for each unit its bolt harms. Now and then a frog; else a burn, a slow,
+// or a weak spell, even odds. `by` lit the fire, if it is one.
+const HEXES = ['burn', 'slow', 'weak'];
+function hexOn(game, u, h, by) {
+  const r = game.rng();
+  if (r < h.frogChance) { addStatus(u, 'frog', h.frog); return; }
+  const name = HEXES[Math.min(HEXES.length - 1, Math.floor(((r - h.frogChance) / (1 - h.frogChance)) * HEXES.length))];
+  addStatus(u, name, h[name], name === 'burn' ? by : null);
+}
+
 // Unstable. A burst can knock down another elemental, which bursts too, so bursts wait in a
 // queue rather than going off inside one another.
 function burst(game, u, b) {
@@ -454,8 +644,9 @@ function burst(game, u, b) {
 // ------------------------------------------------------------------------------------------------
 
 export const hooks = {
-  // A player's numbers changed (an upgrade, a building finished or fell). The static abilities
-  // that change numbers, and the Market, go here.
+  // A player's numbers changed (an upgrade, a building finished, fell, or was wrapped or let go).
+  // The static abilities that change numbers, the Market, the Fletchery, and the Humming Crystal
+  // go here.
   mods(game, p, mods) {
     const f = FACTIONS[p.faction];
     const st = f.static;
@@ -484,21 +675,31 @@ export const hooks = {
         mods.burst = { dmg: strong ? st.strongDmg : st.dmg, radius: strong ? st.strongRadius : st.radius };
         break;
     }
-    // A finished Market earns, each one. Its discount comes once, however many you have.
+    // A working Market earns, each one. Its discount comes once, however many you have.
     const sb = f.buildings.special.traits;
-    const markets = p.done.special || 0;
-    if (markets > 0) {
-      if (sb.income) mods.income += sb.income * markets;
-      if (sb.discount) mods.discount *= 1 - sb.discount;
+    if (sb.income || sb.discount) {
+      const markets = workingCount(game, p, 'special');
+      if (markets > 0) {
+        if (sb.income) mods.income += sb.income * markets;
+        if (sb.discount) mods.discount *= 1 - sb.discount;
+      }
+    }
+    // A working Fletchery, or Humming Crystal. One is enough: more do not stack.
+    const s2 = f.buildings.special2.traits;
+    if ((s2.volley || s2.quicken) && workingCount(game, p, 'special2') > 0) {
+      if (s2.volley) mods.shotDmg *= 1 + s2.volley;
+      if (s2.quicken) { mods.actionCd *= 1 - s2.quicken; mods.superCd *= 1 - s2.quicken; }
     }
   },
 
-  // Once a step, for every finished building, before units act.
+  // Once a step, for every finished building that is not wrapped in vines, before units act.
   building(game, b, dt) {
     const tr = b.def.traits;
     if (tr.healAura) moonwell(game, b, tr.healAura, dt);
     else if (tr.drums) drums(game, b, tr.drums, dt);
     else if (tr.bees) beehive(game, b, tr.bees, dt);
+    else if (tr.repairAura) masonsHut(game, b, tr.repairAura, dt);
+    else if (tr.scare) rudeTotem(game, b, tr.scare, dt);
   },
 
   // Once a step, for every unit, before it acts (and even while stunned).
@@ -558,23 +759,29 @@ export const hooks = {
     return amount;
   },
 
-  // What the target takes: the Blade Dancer's dodge. Not while stunned or rooted.
+  // What the target takes: the Blade Dancer's dodge (not while stunned, a frog, or rooted), and
+  // Packed Lunch, which leaves a unit at 1 health at the least while it lasts, whatever the harm.
   incoming(game, target, amount, hit) {
     if (!isUnit(target)) return amount;
+    const s = target.status;
     const dodge = target.def.traits.dodge;
-    if (dodge && DODGE[hit.via] && target.status.stun <= 0 && target.status.root <= 0 && game.rng() < dodge) {
+    if (dodge && DODGE[hit.via] && s.stun <= 0 && s.frog <= 0 && s.root <= 0 && game.rng() < dodge) {
       emit(game, 'dodge', { unit: target.id, x: target.x, y: target.y });
       return 0;
     }
+    const sp = game.players[target.owner].super;
+    if (sp.active > 0 && sp.id === 'lunch' && amount > target.hp - 1) return target.hp - 1;
     return amount;
   },
 
-  // After harm has landed: the Frostling's chill, and sparks that jump.
+  // After harm has landed: the Frostling's chill, a Mage's hex, and sparks that jump. A unit the
+  // blow sends home gets no hex: no draw is wasted on it.
   hit(game, target, dealt, hit) {
     const from = hit.from;
     if (!from || !from.def) return;
     const tr = from.def.traits;
     if (tr.chill && isUnit(target)) addStatus(target, 'slow', tr.chill);
+    if (tr.hex && isUnit(target) && target.hp > 0) hexOn(game, target, tr.hex, hit.owner ?? null);
     if (tr.chain && hit.via === 'magic' && !hit.chain) chainOn(game, target, hit, tr.chain);
   },
 
@@ -585,13 +792,17 @@ export const hooks = {
     if (st) addArea(game, { kind: 'stink', owner: p.owner, x: p.toX, y: p.toY, r: st.radius, duration: st.duration, weak: st.weak, acc: 0 });
   },
 
-  // A unit fell. Units that went home without being beaten do nothing special.
+  // A unit fell. Gerald going home, beaten or not, is the end of his super. Units that went home
+  // without being beaten do nothing else special.
   death(game, u, by, retired) {
+    const sp = game.players[u.owner].super;
+    if (sp.active > 0 && sp.id === 'gerald' && u.type === superOf(game.players[u.owner]).unit) sp.active = 0;
     if (retired) return;
     const tr = u.def.traits;
     if (tr.coat) hopOut(game, u, tr.coat);
     const b = game.players[u.owner].mods.burst;
     if (b) burst(game, u, b);
+    if (u.party !== null) snack(game, u);
   },
 
   // A building fell. The core has already paid the bounty and freed its spot.

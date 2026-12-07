@@ -9,19 +9,21 @@ import {
   vowelsOf, VOWELS, layerGains, LAYERS, LAYER_RAMPS, pc, SCALES, NOTE_PC,
 } from '../src/audio/theory.js';
 import {
-  EVENT_TYPES, soundsFor, lookups, SILENT, PROJECTILES, BOOM_KINDS, ACTION_IDS, FACTION_IDS,
-  LAUNCH_SOUND, LANDING_SOUND, BUILDING_HIT, Throttle, SFX_RULES,
+  EVENT_TYPES, soundsFor, lookups, SILENT, PROJECTILES, BOOM_KINDS, ACTION_IDS, SUPER_IDS, FACTION_IDS, BUILDING_KINDS,
+  LAUNCH_SOUND, LANDING_SOUND, BUILDING_HIT, BOOM_SOUND, ACTION_SOUND, SUPER_SOUND, Throttle, SFX_RULES,
 } from '../src/audio/events.js';
-import { SFX, SFX_NAMES } from '../src/audio/sfx.js';
+import { SFX, SFX_NAMES, SUPER_LABELS } from '../src/audio/sfx.js';
 import { measure, db } from '../src/audio/meter.js';
 import { GameAudio, TRACKS as AUDIO_TRACKS } from '../src/audio/audio.js';
+import { FACTIONS, PROJECTILES as RULES_PROJECTILES, BUILDING_KINDS as RULES_BUILDING_KINDS } from '../src/sim/config.js';
 
 const scores = Object.fromEntries(TRACK_ORDER.map((id) => [id, compileSong(TRACKS[id])]));
 const MAP_SONGS = ['meadow', 'desert', 'snow', 'volcano'];
-// Section 5.3 of the spec, copied here on purpose so the test notices if events.js drifts.
+// Section 5.3 of the spec, copied here on purpose so the test notices if events.js drifts. The
+// walls added 'breach', and the supers 'super'.
 const SPEC_EVENTS = ['spawn', 'attack', 'hit', 'dodge', 'death', 'build', 'built', 'razed', 'bounty', 'captured',
   'recruit', 'march', 'order', 'action', 'boom', 'zap', 'heal', 'alert', 'round_end', 'round_start', 'pick',
-  'exiled', 'eliminated', 'over', 'denied'];
+  'exiled', 'eliminated', 'over', 'denied', 'breach', 'super'];
 
 // Every note of a part, with the step it falls on.
 function notesOf(score, part) {
@@ -393,6 +395,7 @@ test('every game event has a sound, or a reason to be quiet', () => {
     boom: { r: 140, kind: 'meteor' }, zap: { fromX: 0, fromY: 0, toX: 1, toY: 1 }, heal: {},
     alert: { player: 0, kind: 'keep' }, round_end: { round: 1 }, round_start: { round: 2 }, pick: { player: 0, upgrade: 'b_blades' },
     exiled: { player: 0, host: 2 }, eliminated: { player: 1 }, over: { winner: 0, kind: 'conquest' }, denied: { player: 0, reason: 'gold' },
+    breach: { zone: 2, owner: 1, by: 0, r: 150 }, super: { player: 0, id: 'lunch' },
   };
   for (const type of SPEC_EVENTS) {
     const sounds = soundsFor({ type, x: 10, y: 10, ...samples[type] }, look);
@@ -438,7 +441,7 @@ test('each faction marches to its own silly horn', () => {
     const look = lookups({ players: [{ faction, kind: 'human' }] });
     return soundsFor({ type: 'march', player: 0, party: 0, x: 0, y: 0 }, look)[0].name;
   });
-  assert.equal(new Set(horns).size, 6);
+  assert.equal(new Set(horns).size, FACTION_IDS.length);
   for (const h of horns) assert.ok(SFX_NAMES.includes(h), h);
   assert.equal(soundsFor({ type: 'march', player: 3, faction: 'elves' })[0].name, 'horn_elves', 'a faction on the event works too');
   assert.equal(soundsFor({ type: 'march', player: 3 }, lookups(null))[0].name, 'horn', 'with nothing to go on, a plain horn');
@@ -638,6 +641,134 @@ test('zaps and dodges, which the rules send now, make their sounds', () => {
   }
   // A spark's chain jumps land as hits of kind 'spark'. The zap already said it, so they are quiet.
   assert.deepEqual(soundsFor({ type: 'hit', x: 1, y: 1, kind: 'spark', target: 2, building: false, dmg: 5 }), []);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// New toys: walls that come down all at once, the Mage's hexes, and a super for each faction.
+// ---------------------------------------------------------------------------------------------------
+
+test("the sound's copies of the rules' lists still match the rules", () => {
+  // events.js keeps its own lists, so the sound never has to load the rules. When the rules grow a
+  // projectile, a blast, a faction, an action, or a super, this says which list to add it to.
+  // Without it, the new thing would just be quiet, or borrow somebody else's sound.
+  for (const kind of Object.keys(RULES_PROJECTILES)) assert.ok(PROJECTILES.includes(kind), `the projectile ${kind} is in PROJECTILES`);
+  assert.deepEqual([...BUILDING_KINDS].sort(), [...RULES_BUILDING_KINDS].sort());
+  for (const [id, f] of Object.entries(FACTIONS)) {
+    assert.ok(FACTION_IDS.includes(id), `${id} has a horn`);
+    assert.ok(ACTION_IDS.includes(f.action.id), `${id}'s action, ${f.action.id}, has a sound`);
+    assert.ok(SUPER_IDS.includes(f.super.id), `${id}'s super, ${f.super.id}, has a sound`);
+    for (const [key, u] of Object.entries(f.units)) {
+      if (u.projectile) assert.ok(PROJECTILES.includes(u.projectile), `${id} ${key} throws a ${u.projectile}`);
+      if (u.traits && u.traits.boom) assert.ok(BOOM_KINDS.includes(u.traits.boom), `${id} ${key} makes a ${u.traits.boom} blast`);
+    }
+  }
+});
+
+test('a hex goes fwip and lands in a sparkle, and a frog says ribbit', () => {
+  assert.equal(soundsFor({ type: 'attack', unit: 1, owner: 0, kind: 'hex', x: 1, y: 1 })[0].name, 'fwip');
+  // A landing, just as src/sim/combat.js sends it: a little blast, then a hit for each thing it
+  // harmed. The rules make a frog straight after its hit, so by the time the frame is heard,
+  // unit 7 is a frog.
+  const game = {
+    players: [{ faction: 'men', kind: 'human' }],
+    unitById: (id) => ({ type: 'conscript', status: { stun: 0, frog: id === 7 ? 2 : 0 } }),
+  };
+  const look = lookups(game);
+  const landing = [
+    { type: 'boom', x: 50, y: 50, r: 30, kind: 'hex' },
+    { type: 'hit', x: 50, y: 50, kind: 'hex', target: 6, building: false, dmg: 14 },
+    { type: 'hit', x: 52, y: 50, kind: 'hex', target: 7, building: false, dmg: 14 },
+    { type: 'hit', x: 52, y: 50, kind: 'hex', target: 20, building: true, dmg: 4 },
+  ];
+  const heard = landing.map((ev) => soundsFor(ev, look).map((s) => s.name));
+  assert.deepEqual(heard, [['sparkle'], ['sparkle'], ['sparkle', 'ribbit'], ['sparkle']]);
+  // They all land at the same moment, so it is one sparkle, however many it hexes. The ribbit too.
+  const throttle = new Throttle();
+  const played = [];
+  for (const names of heard) for (const name of names) if (throttle.allow(name, 1)) { throttle.started(name, 1, 0.3); played.push(name); }
+  assert.deepEqual(played, ['sparkle', 'ribbit']);
+  // With no game to ask (the mix tests, the jukebox's brawl), nobody is a frog: the same every time.
+  assert.deepEqual(soundsFor(landing[2]).map((s) => s.name), ['sparkle']);
+  // An arrow into a frog is just an arrow.
+  assert.deepEqual(soundsFor({ type: 'hit', kind: 'arrow', target: 7, building: false }, look).map((s) => s.name), ['thunk']);
+  // A small blast: softer than a rock, and heard only where somebody is looking.
+  const boom = soundsFor(landing[0], look)[0];
+  assert.equal(boom.where, 'world');
+  assert.ok(boom.volume < soundsFor({ type: 'boom', kind: 'rock', r: 30 })[0].volume);
+  // Chatter, the first to go when it is busy. Not the frog: the frog is the joke.
+  for (const name of ['fwip', 'sparkle']) assert.equal(SFX_RULES[name].level, 0, `${name} is chatter`);
+  assert.ok(SFX_RULES.ribbit.gap >= 0.5 && SFX_RULES.ribbit.max === 1, 'one frog at a time');
+  for (const name of ['fwip', 'sparkle', 'ribbit']) {
+    const got = pretendAudio().play(name);
+    assert.deepEqual(got.problems, [], name);
+    assert.ok(got.seconds > 0.1 && got.seconds < 0.4, `${name} is short: ${got.seconds}`);
+  }
+});
+
+test('a breach brings the whole wall down in one long crash, and the gates go quietly with it', () => {
+  const game = { players: [{ faction: 'dwarves', kind: 'human' }, { faction: 'orcs', kind: 'bot' }, { faction: 'elves', kind: 'bot' }] };
+  const look = lookups(game);
+  // Just as src/sim/game.js sends them: each gate razed, then the breach.
+  const fall = [
+    { type: 'razed', building: 11, owner: 0, kind: 'wall', by: 1, x: 100, y: 50 },
+    { type: 'razed', building: 12, owner: 0, kind: 'wall', by: 1, x: 200, y: 150 },
+    { type: 'breach', zone: 3, owner: 0, by: 1, x: 150, y: 100, r: 130 },
+  ];
+  const heard = fall.flatMap((ev) => soundsFor(ev, look));
+  assert.deepEqual(heard.map((s) => s.name), ['wall_fall'], 'one crash, not a crumble for every gate');
+  assert.equal(heard[0].where, 'ui', 'your own wall is heard wherever you are looking');
+  assert.equal(soundsFor({ type: 'breach', zone: 3, owner: 1, by: 0, x: 1, y: 1, r: 130 }, look)[0].where, 'ui', 'and so is one you knocked down');
+  assert.equal(soundsFor({ type: 'breach', zone: 3, owner: 0, by: null, x: 1, y: 1, r: 130 }, look)[0].where, 'ui', 'even when nobody did it');
+  assert.equal(soundsFor({ type: 'breach', zone: 4, owner: 1, by: 2, x: 1, y: 1, r: 130 }, look)[0].where, 'near', 'two bots: hushed off screen, not skipped');
+  // While a gate stands, it is a building like any other.
+  for (const type of ['build', 'built']) assert.ok(soundsFor({ type, building: 11, owner: 0, kind: 'wall', x: 1, y: 1 }, look).length, type);
+  assert.equal(soundsFor({ type: 'hit', kind: 'melee', building: true, target: 11, x: 1, y: 1 }, look)[0].name, 'thud');
+  // Any other building still crumbles.
+  assert.equal(soundsFor({ type: 'razed', building: 9, owner: 1, kind: 'special2', by: 0 }, look)[0].name, 'crumble');
+  // News, like a keep falling, but smaller and sooner done.
+  assert.equal(SFX_RULES.wall_fall.level, 2);
+  assert.ok(SFX_RULES.wall_fall.gap >= 0.5);
+  const wall = pretendAudio().play('wall_fall'), keep = pretendAudio().play('keep_fall');
+  assert.deepEqual(wall.problems, []);
+  assert.ok(wall.seconds < keep.seconds, `a wall (${wall.seconds} s) is over before a keep (${keep.seconds} s)`);
+  assert.ok(wall.seconds > 1, 'but it is a long crash all the same');
+});
+
+test('every super has its own big sound, and a super that reaches everywhere is heard everywhere', () => {
+  const game = { players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'bot' }] };
+  const look = lookups(game);
+  const names = SUPER_IDS.map((id) => soundsFor({ type: 'super', player: 0, id, x: 5, y: 5 }, look)[0].name);
+  assert.equal(new Set(names).size, SUPER_IDS.length, 'a sound for each super, and no two alike');
+  const actions = new Set(Object.values(ACTION_SOUND));
+  SUPER_IDS.forEach((id, i) => {
+    const name = names[i];
+    assert.equal(name, SUPER_SOUND[id]);
+    assert.ok(SFX_NAMES.includes(name), `${name} exists`);
+    assert.ok(!actions.has(name), `${name} is not an action's sound`);
+    assert.ok(SUPER_LABELS[id], `the jukebox has a label for ${id}`);
+    // News: it gets through a full mix, and the same super twice at once is one sound.
+    assert.equal(SFX_RULES[name].level, 2, name);
+    assert.ok(SFX_RULES[name].gap >= 0.5 && SFX_RULES[name].max === 1, name);
+    const got = pretendAudio().play(name);
+    assert.deepEqual(got.problems, [], name);
+    // A little grander than an action, and done well before the jukebox would call it too long.
+    assert.ok(got.seconds >= 1.2 && got.seconds <= 2.5, `${name} rings for ${got.seconds} s`);
+  });
+  // Your own super is heard in full. A bot's is hushed off screen, unless it reaches everywhere.
+  for (const id of SUPER_IDS) assert.equal(soundsFor({ type: 'super', player: 0, id, x: 5, y: 5 }, look)[0].where, 'ui', id);
+  assert.equal(soundsFor({ type: 'super', player: 1, id: 'shock', x: 5, y: 5 }, look)[0].where, 'ui', 'a jolt to every unit is heard by all');
+  assert.equal(soundsFor({ type: 'super', player: 1, id: 'gerald', x: 5, y: 5 }, look)[0].where, 'near', 'a mole somewhere else is hushed');
+  // A super nobody has written a sound for yet still makes one.
+  assert.ok(SFX_NAMES.includes(soundsFor({ type: 'super', player: 0, id: 'polka', x: 5, y: 5 }, look)[0].name));
+  // The controller plays super_ready by name when a super comes back. It is not the action's chime.
+  assert.ok(SFX_NAMES.includes('super_ready'));
+  assert.notEqual(SFX.super_ready, SFX.ready);
+  assert.equal(SFX_RULES.super_ready.level, 2);
+  assert.deepEqual(pretendAudio().play('super_ready').problems, []);
+  // Gerald is big. Beaten, he gets the big poof. His time up, he tunnels home with the happy one.
+  const gerald = (retired) => soundsFor({ type: 'death', unit: 3, owner: 0, faction: 'dwarves', unitType: 'gerald', x: 1, y: 2, by: retired ? null : 1, retired })[0].name;
+  assert.equal(gerald(false), 'poof_big');
+  assert.equal(gerald(true), 'poof_home');
 });
 
 test('every sound effect builds a graph a browser would accept', () => {

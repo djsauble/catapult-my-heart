@@ -2,7 +2,7 @@
 // the game itself. It presses real keys, clicks a real mouse, and pushes fake gamepads.
 //
 //   npm run smoke
-//   node tools/smoke.mjs [--out shots] [--only title,keys,pad,four,three,cards,couch,demos] [--speed 20] [--at-once 3]
+//   node tools/smoke.mjs [--out shots] [--only title,keys,pad,four,three,cards,super,couch,demos] [--speed 20] [--at-once 3]
 //
 // Each check prints one line, ok or FAIL. A screenshot of each step goes in --out (shots/ by
 // default, which git ignores). The exit code is 1 if any check failed or any page had an error.
@@ -15,13 +15,19 @@
 // What it walks:
 //   title    the title page, with a game going on behind it; the keyboard goes from the maps to
 //            the seats, sits down, readies up, waits out the count of three, and plays. Sound on.
-//   keys     ?play=meadow&humans=1&rich=1: the keyboard builds a mine, recruits two into party B,
-//            marches them, sends everyone somewhere, uses the action, and pauses and carries on
-//   pad      ?play=meadow&humans=2: a gamepad does all that as human 2, then wanders off
-//   four     ?play=volcano&humans=4: four windows, and each one follows its own player. Then two
-//            gamepads drop and come back in the other order, and each child claims their own seat
+//   keys     ?play=meadow&humans=1&rich=1: the keyboard builds a mine and the second special
+//            building, walls home, recruits two into party B and a Veteran and a Mage into party Y,
+//            marches them, sends everyone somewhere, uses the action and the super (R), and pauses
+//            and carries on. All sixteen cards fit the window.
+//   pad      ?play=meadow&humans=2: a gamepad does most of that as human 2, the super on Back (which
+//            does not pause), then wanders off
+//   four     ?play=volcano&humans=4: four windows, and each one follows its own player, with all
+//            sixteen cards in each. Then two gamepads drop and come back in the other order, and
+//            each child claims their own seat
 //   three    ?play=snow&humans=3: three windows and the whole map in the spare quarter
 //   cards    &round=2: the upgrade cards, and picking one starts the round
+//   super    &round=4: the super is card 1 after round 3, taking it puts its badge on screen, and
+//            R sets it off
 //   couch    Chrome's own sound rule, and only a gamepad (a PlayStation one): the band waits, the
 //            title page says a key or a click lets it in, and it names the pad's own buttons
 //   demos    ?demo=<map>&speed=20 on all four maps, to the ending, and then play again
@@ -187,6 +193,63 @@ async function checkLooks(g, what, opts) {
   check(r.problems.length === 0, `${what}: the screen shows it (${r.problems.length ? r.problems.join('; ') : r.seen})`);
 }
 
+// Every card of every player (sixteen for the six factions) is in their window, and none sits on
+// another, or on a party badge, the action, or the super.
+async function checkCards(g, what) {
+  const r = await g.ev(`return import('./src/sim/config.js').then(({ FACTIONS }) => {
+    const problems = [], counts = [];
+    const over = (a, b) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
+    app.views.forEach((v, n) => {
+      if (v.player === null) return;
+      const f = FACTIONS[app.game.players[v.player].faction], want = f.buildingOrder.length + f.unitOrder.length;
+      const L = app.hud.layout(v, app.game), name = 'window ' + (n + 1);
+      counts.push(want);
+      if (!L || L.cards.length !== want) { problems.push(name + ' has ' + (L ? L.cards.length : 0) + ' cards of ' + want); return; }
+      const dock = [...L.parties, L.action, L.super].filter(Boolean);
+      L.cards.forEach((c, i) => {
+        if (c.x < -0.5 || c.y < -0.5 || c.x + c.w > v.rect.w + 0.5 || c.y + c.h > v.rect.h + 0.5) problems.push(name + ': ' + c.key + ' is off the window');
+        for (const d of [...L.cards.slice(i + 1), ...dock]) if (over(c, d)) problems.push(name + ': ' + c.key + ' sits on ' + (d.key || 'the dock'));
+      });
+    });
+    return { problems, counts: counts.join(', ') };
+  })`);
+  check(!r.problems.length, `${what}: every card fits (${r.problems.length ? r.problems.slice(0, 4).join('; ') : `${r.counts} cards`})`);
+}
+
+// Steps through window v's cards with press() until the one with this key is in hand, the way a
+// person would: at most once round all sixteen.
+async function stepTo(g, v, key, press) {
+  const held = () => g.ev(`const a = app.views[${v}].armed; return a ? a.key : null`);
+  for (let i = 0; i < 16 && (await held()) !== key; i++) await press();
+  return (await held()) === key;
+}
+
+// A free spot in a player's home zone, the one nearest the middle of window v.
+const freeSpot = (g, v, pid) => g.ev(`const v = app.views[${v}]; const z = app.game.zones.find((z) => z.home === ${pid});
+  const list = z.spots.filter((i) => app.game.canBuild(${pid}, i)).map((i) => app.game.spots[i]);
+  list.sort((a, b) => Math.hypot(a.x - v.cam.x, a.y - v.cam.y) - Math.hypot(b.x - v.cam.x, b.y - v.cam.y));
+  return { i: list[0].index, x: list[0].x, y: list[0].y };`);
+
+// A player's home zone: where it is, and how many gates its wall will have.
+const homeZone = (g, pid) => g.ev(`const z = app.game.zones.find((z) => z.home === ${pid}); return { zone: z.index, x: z.x, y: z.y, r: z.r, gates: app.game.wallPlan(z.index).gates.length };`);
+
+// The wall round a zone, as the rules have it: who owns it, and its gates.
+const wallOf = (g, zone) => g.ev(`const w = app.game.walls.find((w) => w.zone === ${zone} && !w.dead); if (!w) return null;
+  const gates = w.gates.map((id) => app.game.buildingById(id)).filter(Boolean);
+  return { owner: w.owner, built: w.built, gates: gates.length, ok: gates.every((b) => b.kind === 'wall' && b.owner === w.owner && b.wall === w.id), all: app.game.walls.length };`);
+
+// Lets the gates go up: plays ahead in steps of ten seconds until the wall stands.
+async function raiseWall(g, zone) {
+  for (let i = 0; i < 12; i++) {
+    const w = await wallOf(g, zone);
+    if (!w || w.built >= 1) break;
+    await g.ev('app.advance(10)');
+  }
+  await g.frames(3);
+  const w = await wallOf(g, zone);
+  return !!w && w.built >= 1;
+}
+
 // A DOM screen (sel: '.lobby' or '.overlay') is really on screen: it has a size, it is visible and
 // not see-through, nothing covers its middle, and it has words in it. inner: the part to measure.
 function shownWhy(g, sel, inner) {
@@ -279,8 +342,9 @@ await section('keys', async (open) => {
   const g = await open('/index.html?play=meadow&humans=1&rich=1&mute=1&factions=men,orcs,elves,dwarves&seed=3');
   await g.until('return window.app && app.frames > 10');
   check(await g.ev('return app.state === "play" && app.controllers.length === 1'), 'a play link skips the title page');
+  await checkCards(g, 'one window at 1600 x 900');
   // A mine.
-  for (let i = 0; i < 12 && (await g.ev('const a = app.views[0].armed; return a ? a.key : null')) !== 'mine'; i++) await g.key('KeyE');
+  for (let i = 0; i < 16 && (await g.ev('const a = app.views[0].armed; return a ? a.key : null')) !== 'mine'; i++) await g.key('KeyE');
   check(await g.ev('const a = app.views[0].armed; return !!a && a.key === "mine"'), 'E steps to the mine card');
   const spot = await g.ev('const z = app.game.zones.find((z) => z.home === 0); const i = z.spots.find((i) => app.game.canBuild(0, i)); const s = app.game.spots[i]; return { i, x: s.x, y: s.y };');
   let p = await g.screenOf(0, spot.x, spot.y);
@@ -289,9 +353,32 @@ await section('keys', async (open) => {
   await g.shot('10-keys-mine-armed');
   await g.click(p.x, p.y - 6);
   check(await g.ev(`const b = app.game.buildingById(app.game.spots[${spot.i}].building); return !!b && b.kind === "mine" && b.owner === 0`), 'a click builds a mine there');
+  // The second special building, on another spot at home.
+  check(await stepTo(g, 0, 'special2', () => g.key('KeyE')), 'E steps on to the second special building');
+  const spot2 = await freeSpot(g, 0, 0);
+  p = await g.screenOf(0, spot2.x, spot2.y);
+  await g.move(p.x, p.y - 6);
+  await g.click(p.x, p.y - 6);
+  check(await g.ev(`const b = app.game.buildingById(app.game.spots[${spot2.i}].building); return !!b && b.kind === "special2" && b.owner === 0`), 'a click builds it there (the Snack Bar)');
+  // A wall round home. The Wall card points at a zone, not a spot.
+  check(await stepTo(g, 0, 'wall', () => g.key('KeyQ')), 'Q steps back to the Wall card');
+  const home = await homeZone(g, 0);
+  p = await g.screenOf(0, home.x + 40, home.y - 50);
+  await g.move(p.x, p.y);
+  check(await g.ev('return app.views[0].hoverZone') === home.zone, 'the cursor in the home zone lights its ring');
+  await g.shot('11-keys-wall-plan');
+  await g.click(p.x, p.y);
+  let wall = await wallOf(g, home.zone);
+  check(!!wall && wall.owner === 0 && wall.all === 1 && wall.ok && wall.gates === home.gates && home.gates > 0,
+    `a click walls the home zone, with a gate on each road in (${wall ? `${wall.gates} gates of ${home.gates}` : 'no wall'})`);
+  check(await raiseWall(g, home.zone), 'the gates go up, and the wall stands');
+  check(await g.ev('return (app.renderer.stats.pieces || 0) > 0'), `and the screen draws it (${await g.ev('return app.renderer.stats.pieces || 0')} pieces)`);
+  await g.page.wait(300);
+  await g.shot('12-keys-walled');
+  await checkLooks(g, 'the walled home');
   // Two units in party B.
   await g.key('Backspace');
-  for (let i = 0; i < 14 && (await g.ev('const a = app.views[0].armed; return a ? a.key : null')) !== 'conscript'; i++) await g.key('KeyE');
+  for (let i = 0; i < 16 && (await g.ev('const a = app.views[0].armed; return a ? a.key : null')) !== 'conscript'; i++) await g.key('KeyE');
   check(await g.ev('const a = app.views[0].armed; return !!a && a.kind === "unit"'), 'E steps on to a unit card');
   await g.key('Digit1');
   await g.key('Digit1');
@@ -306,6 +393,18 @@ await section('keys', async (open) => {
   await g.shot('12-keys-picker');
   await g.key('Digit1');
   check(await g.ev(`const q = app.game.players[0].parties[0]; return q.state === "marching" && q.route === ${JSON.stringify(road)}`), '1 again marches them down the road shown');
+  // A Veteran and a Mage in party Y, and off they go.
+  check(await stepTo(g, 0, 'veteran', () => g.key('KeyE')), 'E steps to the Veteran');
+  await g.key('Digit2');
+  check(await stepTo(g, 0, 'mage', () => g.key('KeyE')), 'and on to the Wizard');
+  await g.key('Digit2');
+  check(await g.ev('return app.game.players[0].parties[1].reserve.join(" ")') === 'veteran mage', '2 puts one of each in party Y');
+  await g.key('Backspace');
+  await g.key('Digit2');
+  await g.key('Digit2');
+  check(await g.ev('return app.game.players[0].parties[1].state') === 'marching', '2 twice marches them');
+  check(await g.until('const us = app.game.units.filter((u) => u.owner === 0 && u.party === 1 && !u.dead); return us.some((u) => u.type === "veteran") && us.some((u) => u.type === "mage")', 4000),
+    'and the Veteran and the Wizard walk out');
   // Everyone to a spot.
   const keep = await g.ev('const k = app.game.buildingById(app.game.players[0].keep); return { x: k.x, y: k.y };');
   p = await g.screenOf(0, keep.x + 260, keep.y - 280);
@@ -326,6 +425,12 @@ await section('keys', async (open) => {
   check(await g.until('return app.game.units.some((u) => u.owner === 0 && u.life > 0)', 2000), 'and the Militia turn up');
   await g.page.wait(400);
   await g.shot('14-keys-action');
+  // The super, on R. rich=1 has its card taken: Packed Lunch.
+  await g.ev('app.game.players[0].super.cooldown = 0;');
+  await g.key('KeyR');
+  check(await g.ev('const q = app.game.players[0]; return q.stats.supers === 1 && q.super.cooldown > 30 && q.super.active > 0'), 'R sets off the super (Packed Lunch), and it starts to come back');
+  await g.page.wait(400);
+  await g.shot('14-keys-super');
   // Pause, and carry on.
   await g.key('Escape');
   check(await g.ev('return app.state === "paused" && app.overlays.active === "pause"'), 'Esc pauses');
@@ -350,7 +455,7 @@ await section('pad', async (open) => {
   const g = await open('/index.html?play=meadow&humans=2&rich=1&mute=1&factions=men,orcs,elves,dwarves&seed=3', { pads: 1 });
   await g.until('return window.app && app.frames > 10');
   check(await g.ev('return app.views.length === 2 && app.views[1].device === "pad0" && app.views[1].player === 1'), 'two windows, and the gamepad has the second');
-  for (let i = 0; i < 12 && (await g.ev('const a = app.views[1].armed; return a ? a.key : null')) !== 'mine'; i++) await g.pad(0, 'rb');
+  for (let i = 0; i < 16 && (await g.ev('const a = app.views[1].armed; return a ? a.key : null')) !== 'mine'; i++) await g.pad(0, 'rb');
   check(await g.ev('const a = app.views[1].armed; return !!a && a.key === "mine"'), 'RB steps to the mine card');
   const spot = await g.ev(`const v = app.views[1]; const z = app.game.zones.find((z) => z.home === 1);
     const list = z.spots.filter((i) => app.game.canBuild(1, i)).map((i) => app.game.spots[i]);
@@ -360,17 +465,37 @@ await section('pad', async (open) => {
   await g.shot('20-pad-aim');
   await g.pad(0, 'rt');
   check(await g.ev(`const b = app.game.buildingById(app.game.spots[${spot.i}].building); return !!b && b.kind === "mine" && b.owner === 1`), 'RT builds a mine there');
+  // The second special building, and a wall round home.
+  check(await stepTo(g, 1, 'special2', () => g.pad(0, 'rb')), 'RB steps on to the second special building');
+  const spot2 = await freeSpot(g, 1, 1);
+  check(await g.steer(0, 1, spot2.x, spot2.y, `return app.views[1].hoverSpot === ${spot2.i}`), 'the right stick steers the cursor onto another spot');
+  await g.pad(0, 'rt');
+  check(await g.ev(`const b = app.game.buildingById(app.game.spots[${spot2.i}].building); return !!b && b.kind === "special2" && b.owner === 1`), 'RT builds it there (the Rude Totem)');
+  check(await stepTo(g, 1, 'wall', () => g.pad(0, 'lb')), 'LB steps back to the Wall card');
+  const home = await homeZone(g, 1);
+  check(await g.steer(0, 1, home.x - 40, home.y - 60, `return app.views[1].hoverZone === ${home.zone} && !app.views[1].hoverHud`), 'the right stick lights the home zone\'s ring');
+  await g.pad(0, 'rt');
+  const wall = await wallOf(g, home.zone);
+  check(!!wall && wall.owner === 1 && wall.ok && wall.gates === home.gates && home.gates > 0,
+    `RT walls the home zone, with a gate on each road in (${wall ? `${wall.gates} gates of ${home.gates}` : 'no wall'})`);
+  check(await raiseWall(g, home.zone), 'and the wall goes up');
+  await g.page.wait(300);
+  await g.shot('20-pad-walled');
+  // A Veteran and a Mage, in party B.
   await g.pad(0, 'lt');
-  for (let i = 0; i < 14 && (await g.ev('const a = app.views[1].armed; return a ? a.kind : null')) !== 'unit'; i++) await g.pad(0, 'rb');
+  check(await stepTo(g, 1, 'veteran', () => g.pad(0, 'rb')), 'RB steps to the Veteran');
   await g.pad(0, 'b');
+  check(await stepTo(g, 1, 'mage', () => g.pad(0, 'rb')), 'and on to the Shaman');
   await g.pad(0, 'b');
-  check(await g.ev('return app.game.players[1].parties[0].reserve.length') === 2, 'B twice puts two in party B');
+  check(await g.ev('return app.game.players[1].parties[0].reserve.join(" ")') === 'veteran mage', 'B puts one of each in party B');
   await g.pad(0, 'lt');
   await g.pad(0, 'b');
   check(await g.ev('const pk = app.views[1].picker; return !!pk && pk.party === 0'), 'B opens the road picker');
   await g.shot('21-pad-picker');
   await g.pad(0, 'b');
   check(await g.ev('return app.game.players[1].parties[0].state') === 'marching', 'B again marches');
+  check(await g.until('const us = app.game.units.filter((u) => u.owner === 1 && u.party === 0 && !u.dead); return us.some((u) => u.type === "veteran") && us.some((u) => u.type === "mage")', 4000),
+    'and the Bruiser and the Shaman walk out');
   const keep = await g.ev('const k = app.game.buildingById(app.game.players[1].keep); return { x: k.x, y: k.y };');
   const goal = { x: keep.x - 200, y: keep.y - 260 };
   await g.steer(0, 1, goal.x, goal.y, `const c = app.views[1].cursor; return Math.hypot(c.x - ${goal.x}, c.y - ${goal.y}) < 40 && !app.views[1].hoverHud`);
@@ -383,6 +508,15 @@ await section('pad', async (open) => {
   check(await g.ev('const q = app.game.players[1]; return q.stats.actions === 1 && q.action.cooldown > 30'), 'A uses the action (Frenzy)');
   await g.page.wait(400);
   await g.shot('22-pad-action');
+  // The super, on Back. In a fight Back is the super, and does not pause.
+  await g.ev('app.game.players[1].super.cooldown = 0;');
+  const grunts = await g.ev('return app.game.units.filter((u) => u.owner === 1 && !u.dead).length');
+  await g.pad(0, 'back');
+  check(await g.ev('const q = app.game.players[1]; return q.stats.supers === 1 && q.super.cooldown > 30'), 'Back sets off the super (The Whole Family), and it starts to come back');
+  check(await g.ev('return app.state') === 'play', 'and Back does not pause');
+  check(await g.until(`return app.game.units.filter((u) => u.owner === 1 && !u.dead).length >= ${grunts} + 12`, 3000), 'and the whole family turns up');
+  await g.page.wait(400);
+  await g.shot('22-pad-super');
   await checkLooks(g, 'two windows');
   await g.pad(0, 'start');
   check(await g.ev('return app.state') === 'paused', 'Start pauses');
@@ -412,6 +546,7 @@ await section('four', async (open) => {
   check(views.length === 4 && new Set(views.map((v) => v.player)).size === 4, `four windows for four players (${views.map((v) => `${v.player}:${v.device}`).join(', ')})`);
   check(views.every((v) => v.w >= 630 && v.h >= 350), `each window is about 640 x 360 (${views.map((v) => `${v.w}x${v.h}`).join(', ')})`);
   check(await g.ev('return app.views.every((v) => { const p = app.game.players[v.player]; const k = app.game.buildingById(p.keep); return Math.hypot(v.cam.x - k.x, v.cam.y - k.y) < 500; })'), 'each window starts at its own keep');
+  await checkCards(g, 'four windows at 1280 x 720');
   for (let i = 0; i < 3; i++) {
     const before = await g.ev('return app.views.map((v) => v.cam.x)');
     await g.stick(i, [1, 0, 0, 0], 250);
@@ -484,6 +619,28 @@ await section('cards', async (open) => {
   await g.page.wait(300);
   await g.shot('51-round2');
   await checkLooks(g, 'round 2');
+  return g;
+});
+
+await section('super', async (open) => {
+  const g = await open('/index.html?play=desert&humans=1&round=4&mute=1&seed=2&factions=elves,orcs');
+  await g.until('return window.app && app.frames > 10');
+  const offers = await g.ev('return app.game.players[0].offers');
+  check(await g.ev('return app.game.phase === "intermission"') && offers[0] === 'u_super', `after round 3 the super is card 1 (${offers.join(', ')})`);
+  await g.page.wait(300);
+  await g.shot('52-super-card');
+  check(await g.ev('return app.views[0].pickIndex') === 0, 'and it is the card lit');
+  await g.key('Enter');
+  check(await g.ev('return app.game.players[0].super.unlocked'), 'Enter takes it');
+  check(await g.until('return app.game.phase === "fight" && app.game.round === 4', 3000), 'and round 4 starts');
+  check(await g.ev('return !!app.hud.layout(app.views[0], app.game).super'), 'with the super\'s badge beside the action');
+  await checkCards(g, 'with the badge');
+  await g.ev('app.game.players[0].super.cooldown = 0;');
+  await g.key('KeyR');
+  check(await g.ev('const q = app.game.players[0]; return q.stats.supers === 1 && q.super.cooldown > 30'), 'R sets off Moonrise');
+  await g.page.wait(500);
+  await g.shot('53-super-moonrise');
+  await checkLooks(g, 'Moonrise');
   return g;
 });
 

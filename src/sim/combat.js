@@ -42,12 +42,13 @@ const isUnit = (thing) => thing.type !== undefined;
 const chestOf = (u) => Math.min(36, Math.max(16, Math.round((u.radius || 12) * 1.7)));
 
 // Harm. `hit` says who struck and how: { from, owner, team, kind, via, x, y }.
-//   from   the unit or building that struck, or null (an action, an area, a burn)
+//   from   the unit or building that struck, or null (an action, an area, a burn, a super)
 //   owner  the player who gets the credit, or null
 //   team   the striker's team. Nobody harms their own side, ever.
 //   kind   'melee', a projectile kind, 'blast', 'burn', or anything the special rules like
 //   via    'melee', 'shot', 'siege', 'magic', 'blast', or 'burn': what resist looks at
-// Gives back the harm done.
+// Gives back the harm done. The special rules may cut it to nothing on the way in (a dodge), or
+// stop it short of sending a unit home (Packed Lunch): see hooks.incoming.
 export function damage(game, target, amount, hit) {
   if (!target || target.dead || !(amount > 0) || !hit) return 0;
   if (hit.team === target.team) return 0;
@@ -60,6 +61,7 @@ export function damage(game, target, amount, hit) {
     const owner = game.players[from.owner];
     if (isUnit(from)) {
       dmg *= owner.mods.unitDmg * from.boost.dmg;
+      if (from.ranged) dmg *= owner.mods.shotDmg;
       if (from.status.weak > 0) dmg *= RULES.status.weak;
       const def = from.def;
       if (!unit) {
@@ -73,7 +75,7 @@ export function damage(game, target, amount, hit) {
         dmg *= best;
       }
     } else if (from.kind === 'keep' || from.kind === 'tower') {
-      dmg *= owner.mods.towerDmg;
+      dmg *= owner.mods.towerDmg * owner.mods.shotDmg;
     }
   }
   dmg = hooks.outgoing(game, target, dmg, hit);
@@ -139,6 +141,7 @@ export function kill(game, u, by = null, retired = false) {
 }
 
 // A building falls. Whoever struck the last blow gets a bounty, unless `bounty` is false.
+// A keep takes its home zone with it (game._keepFell), and a gate its whole wall (game._wallFell).
 export function raze(game, b, by = null, { bounty = true } = {}) {
   if (!b || b.dead) return;
   b.dead = true;
@@ -167,6 +170,15 @@ export function raze(game, b, by = null, { bounty = true } = {}) {
   hooks.razed(game, b, by);
   refreshMods(game, owner);
   if (b.kind === 'keep') game._keepFell(b, by);
+  else if (b.kind === 'wall') game._wallFell(b, by);   // one gate down, and the whole wall comes down
+}
+
+// What a shot is, for resist and dodge: 'siege' for siege (or a building's splash), 'magic' for a
+// spark or anything shot by something tagged 'magic' (a Mage), else 'shot'.
+export function shotVia(def, projectile, siege) {
+  if (siege) return 'siege';
+  if (projectile === 'spark' || (def.tags !== undefined && def.tags.includes('magic'))) return 'magic';
+  return 'shot';
 }
 
 // Harm everything of another team within r of (x, y): full in the middle, half at the edge.

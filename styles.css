@@ -199,6 +199,9 @@ body { line-height: 1.3; -webkit-font-smoothing: antialiased; }
 .teams.is-tight .seat-specials canvas { width: 1.75rem; height: 1.75rem; }
 .teams.is-tight .seat-hint { display: none; }
 .teams.is-tight .seat-status { font-size: 0.9rem; }
+/* Compact and still too tall (three seats a team on a 720p screen): each of a seat's lines (always,
+   its button, and its super) keeps to one line, cut short. The whole line is in its title. */
+.teams.is-packed .seat-lines li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .who-foot { display: flex; align-items: stretch; gap: 1.2rem; }
 .difficulty { display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem 0.9rem; }

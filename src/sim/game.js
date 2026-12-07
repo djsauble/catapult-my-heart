@@ -15,10 +15,10 @@
 //   mods.js       a player's numbers (player.mods), made from upgrades and the special rules.
 //   grid.js       the spatial grids that keep "who is near" quick.
 //   specials.js   everything that makes the six factions different: special unit traits, special
-//                 buildings, static abilities, and actions. ACTIONS[id].check/run, AREAS[kind].tick/end,
-//                 and hooks.mods / building / unit / act / outgoing / incoming / hit / land /
-//                 death / razed. Each one says when it runs. Its header says where each faction's
-//                 things live.
+//                 buildings, static abilities, actions, and supers. ACTIONS[id].check/run,
+//                 SUPERS[id].check/run, AREAS[kind].tick/end, and hooks.mods / building / unit /
+//                 act / outgoing / incoming / hit / land / death / razed. Each one says when it
+//                 runs. Its header says where each faction's things live.
 //
 // One step (tick) does, in order: money, cooldowns, and the muster out of the gates; buildings
 // (going up, auras, barracks, shooting); units (status, thinking, moving, swinging); the crowd;
@@ -27,30 +27,56 @@
 //
 // Every unit is on a path or holding a post (see units.js). Party units have `party` 0, 1, or 2.
 // Barracks troops have `source` (the barracks id). Summoned units have `life` > 0.
+//
+// WALLS. A player may wall a zone they own ({ type: 'wall', zone }). The wall is a ring round the
+// zone, RULES.wall.pad past its edge, with a gate where each road crosses the ring (nav.js,
+// ringCrossings). game.walls lists the walls standing or going up:
+//   { id, zone (index), owner, team, x, y, r (the ring), gates (building ids), built (0..1, the
+//     least-built gate), dead }
+// and zone.wall is its id, or null. Each gate is an ordinary building of kind 'wall' (spot null,
+// zone the zone's index), with b.wall (the wall's id) and b.dir (the way the road runs there, out of
+// the ring, for the picture). Units walk through gates. Once every gate is up, nobody of another
+// team gets in from outside (units.js says how). Knock any gate down and the whole wall comes down:
+// the others fall with it (one bounty, for the first), and the rules emit 'breach'.
+//
+// SUPERS. Each faction has one (FACTIONS[id].super), unlocked by the card u_super, which is card 1
+// for everyone without it in the intermission after round RULES.superRound, and never before. Then
+// { type: 'super', x, y } sets it off, and its cooldown starts. Each player has
+//   p.super = { id, unlocked, cooldown, max, radius (its circle, 0 for none), active (seconds left of
+//     one that goes on a while, for the pictures and the rules) }
+// and p.stats.supers counts them. What each one does is in specials.js (SUPERS).
+//
+// VINES. Overgrowth wraps enemy buildings: b.wrapT is the seconds left. A wrapped building does
+// nothing at all till it is free: it does not go up, shoot, train, or run its aura or its trait (a
+// Market, say, earns nothing, see specials.js). Mines still dig.
 
 import { RULES, FACTIONS, UPGRADES, UPGRADE_ORDER, DIFFICULTY, BUILD_KINDS } from './config.js';
-import { prepareMap } from './nav.js';
+import { prepareMap, ringCrossings } from './nav.js';
 import { makeRng } from './rng.js';
 import { createUnitGrid, rebuildUnitGrid, createBuildingGrid, rebuildBuildingGrid, forUnitsNear } from './grid.js';
 import {
-  emit, alert, damage, heal, kill, raze, splash, launch, addArea, addStatus,
+  emit, alert, damage, heal, kill, raze, splash, launch, addArea, addStatus, shotVia,
   stepProjectiles, stepAreas, unitsNear, enemiesNear, friendsNear, buildingsNear,
 } from './combat.js';
-import { spawnUnit, stepUnits, separate, sendAlong, holdAt, postAt, clearTarget, setTarget, dropTarget, walkToward, speedOf } from './units.js';
+import {
+  spawnUnit, stepUnits, separate, sendAlong, holdAt, postAt, clearTarget, setTarget, dropTarget, walkToward, speedOf,
+  wallAt, wallInWay, nearestGate, placeOutside,
+} from './units.js';
 import { makeMods, refreshMods, refreshUnit } from './mods.js';
-import { ACTIONS, AREAS, hooks } from './specials.js';
+import { ACTIONS, SUPERS, AREAS, hooks } from './specials.js';
 
 // The helpers the special rules (and tools) need, all from one place.
 export {
   emit, alert, damage, heal, kill, raze, splash, launch, addArea, addStatus,
   unitsNear, enemiesNear, friendsNear, buildingsNear,
   spawnUnit, sendAlong, holdAt, postAt, clearTarget, setTarget, dropTarget, walkToward, speedOf, makeMods, refreshMods, refreshUnit,
-  ACTIONS, AREAS, hooks,
+  wallAt, wallInWay, nearestGate, placeOutside,
+  ACTIONS, SUPERS, AREAS, hooks,
 };
 
 const OK = Object.freeze({ ok: true });
 const no = (reason) => ({ ok: false, reason });
-const COMMANDS = new Set(['build', 'recruit', 'march', 'order', 'assign', 'action', 'pick']);
+const COMMANDS = new Set(['build', 'wall', 'recruit', 'march', 'order', 'assign', 'action', 'super', 'pick']);
 const isParty = (n) => n === 0 || n === 1 || n === 2;
 // How high a building's shots start, in world units over its foot: where its lookout is in the
 // pictures (src/gfx/art). For the pictures only; a shot's flight and hit take no notice.
@@ -81,7 +107,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     pickTimeLeft: 0,
     winner: null,
     outcome: null,
-    players: [], units: [], buildings: [], projectiles: [], zones: [], spots: [], areas: [],
+    players: [], units: [], buildings: [], projectiles: [], zones: [], spots: [], areas: [], walls: [],
     events: [],
     // For the rules. Read if you like, but do not lean on these.
     nextId: 1,
@@ -95,6 +121,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     frame: 0,
     lastError: null,          // the last exception a command swallowed, for debugging
     bursts: [], bursting: false, // Unstable bursts waiting to go off (specials.js)
+    decoys: [],               // standing buildings with the decoy trait, built or not (units.js, lureFor)
   };
 
   // Zones and their build spots.
@@ -105,6 +132,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       home, owner: home ?? z.owner ?? null,
       capture: { by: null, progress: 0 }, contested: false, spots: [],
       lastTeam: -1,   // the team that stood in it alone at the last look, or -1
+      wall: null,     // the id of the wall round it, standing or going up, or null
     };
     for (const s of z.spots || []) {
       const spot = { index: game.spots.length, zone: index, x: s.x, y: s.y, building: null };
@@ -112,6 +140,11 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       zone.spots.push(spot.index);
     }
     game.zones.push(zone);
+  });
+  // Where each zone's wall would put its gates. A zone no road crosses into cannot be walled.
+  const wallPlans = game.zones.map((z) => {
+    const r = z.r + RULES.wall.pad;
+    return { x: z.x, y: z.y, r, gates: ringCrossings(nav, z.x, z.y, r, RULES.wall.mergeGap) };
   });
 
   // Players, each with a keep at its slot.
@@ -128,7 +161,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       alive: true, exiled: false, keep: null, home: null,
       gold: RULES.startGold, income: 0,
       pop: 0, popCap: RULES.popCap,
-      unlocked: { conscript: true, archer: true, barracks: true, tower: true, mine: true },
+      unlocked: { conscript: true, archer: true, barracks: true, tower: true, mine: true, wall: true },
       upgrades: {},
       parties: [0, 1, 2].map(() => ({
         reserve: [], count: 0, route: null, order: null, state: 'home',
@@ -137,12 +170,15 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
         musterT: 0, plan: null,
       })),
       action: { id: f.action.id, cooldown: RULES.actionFirstWait, max: f.action.cooldown, strong: false, radius: f.action.radius, reach: f.action.reach || 0 },
+      // The super is locked till its card is taken.
+      super: { id: f.super.id, unlocked: false, cooldown: 0, max: f.super.cooldown, radius: f.super.radius, active: 0 },
       offers: null, picked: false,
-      stats: { trained: 0, lost: 0, kills: 0, built: 0, razed: 0, zones: 0, earned: 0, spent: 0, actions: 0 },
+      stats: { trained: 0, lost: 0, kills: 0, built: 0, razed: 0, zones: 0, earned: 0, spent: 0, actions: 0, supers: 0 },
       // For the rules.
       mods: null,
-      owned: { keep: 0, barracks: 0, tower: 0, mine: 0, special: 0 }, // standing, built or not
-      done: { keep: 0, barracks: 0, tower: 0, mine: 0, special: 0 },  // standing and finished
+      // A wall counts its gates here. Its cost step counts the zones walled (see costOf).
+      owned: { keep: 0, barracks: 0, tower: 0, mine: 0, wall: 0, special: 0, special2: 0 }, // standing, built or not
+      done: { keep: 0, barracks: 0, tower: 0, mine: 0, wall: 0, special: 0, special2: 0 },  // standing and finished
       alertAt: { keep: -99, building: -99, zone: -99 },
     };
     p.mods = makeMods(game, p);
@@ -182,9 +218,12 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       // For the rules.
       def, dead: false, tgt: null, think: 0, slot: null, door: null,
       auraT: 0, aura: null,   // for special buildings with an aura (specials.js)
+      wall: null, dir: null,  // a gate: its wall's id, and which way its road runs ({ x, y })
+      wrapT: 0,               // seconds left wrapped in vines (Overgrowth), doing nothing
     };
     p.owned[kind] = (p.owned[kind] || 0) + 1;
     if (built >= 1) p.done[kind] = (p.done[kind] || 0) + 1;
+    if (def.traits.decoy) game.decoys.push(b);
     game.buildings.push(b);
     game.byId.set(b.id, b);
     game.buildingsDirty = true;
@@ -245,6 +284,14 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       const b = list[i];
       if (b.dead) continue;
       b.hurtT += dt;
+      // Wrapped in vines: nothing at all till it is free, and then its owner's numbers are made
+      // fresh, for a Market or the like that stopped working while it was wrapped.
+      if (b.wrapT > 0) {
+        b.wrapT -= dt;
+        if (b.wrapT > 0) continue;
+        b.wrapT = 0;
+        refreshMods(game, game.players[b.owner]);
+      }
       if (b.built < 1) { construct(b, dt); continue; }
       hooks.building(game, b, dt);
       if (b.dead) continue;
@@ -258,12 +305,29 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     const step = dt / RULES.buildTime;
     b.built = Math.min(1, b.built + step);
     b.hp = Math.min(b.maxHp, b.hp + b.maxHp * (1 - RULES.buildStartHp) * step);
+    // A wall is as built as its least-built gate, and counts as one thing built.
+    const w = b.wall !== null ? wallById(b.wall) : null;
+    if (w) w.built = leastBuilt(w);
     if (b.built >= 1) {
       p.done[b.kind] = (p.done[b.kind] || 0) + 1;
-      p.stats.built++;
+      if (!w || w.built >= 1) p.stats.built++;
       emit(game, 'built', { building: b.id, owner: b.owner, kind: b.kind, x: b.x, y: b.y });
       refreshMods(game, p);
     }
+  }
+
+  function wallById(id) {
+    for (const w of game.walls) if (w.id === id) return w;
+    return null;
+  }
+
+  function leastBuilt(w) {
+    let least = 1;
+    for (const id of w.gates) {
+      const g = game.byId.get(id);
+      if (g && !g.dead && g.built < least) least = g.built;
+    }
+    return least;
   }
 
   function stepBarracks(b, dt) {
@@ -336,7 +400,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     launch(game, {
       kind: s.projectile, from: b, owner: b.owner, team: b.team, x: b.x, y: b.y,
       z0: SHOT_FROM[b.kind] ?? 60, target: t, dmg: s.dmg * (b.kind === 'keep' ? keepDmgOf(p) : 1), splash: sp, homing: !sp,
-      via: sp ? 'siege' : s.projectile === 'spark' ? 'magic' : 'shot', boom: sp ? 'cannon' : null,
+      via: shotVia(b.def, s.projectile, sp > 0), boom: sp ? 'cannon' : null,
     });
     emit(game, 'attack', { building: b.id, owner: b.owner, kind: s.projectile, x: b.x, y: b.y });
   }
@@ -410,6 +474,9 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       p.gold += rate * dt;
       p.stats.earned += rate * dt;
       if (p.action.cooldown > 0) p.action.cooldown = Math.max(0, p.action.cooldown - dt);
+      const sp = p.super;
+      if (sp.cooldown > 0) sp.cooldown = Math.max(0, sp.cooldown - dt);
+      if (sp.active > 0) sp.active = Math.max(0, sp.active - dt);
       for (let i = 0; i < 3; i++) {
         const party = p.parties[i];
         if (party.muster <= 0) continue;
@@ -572,6 +639,24 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     checkConquest();
   };
 
+  // A gate fell (raze calls this): the whole wall comes down. The others fall with no bounty of
+  // their own, and the wall is gone from the list. Each gate's raze comes back here, and finds the
+  // wall already down.
+  game._wallFell = function wallFell(gate, by) {
+    const w = wallById(gate.wall);
+    if (!w || w.dead) return;
+    w.dead = true;
+    game.walls = game.walls.filter((x) => x !== w);
+    const zone = game.zones[w.zone];
+    if (zone.wall === w.id) zone.wall = null;
+    for (const id of w.gates) {
+      const b = game.byId.get(id);
+      if (b && !b.dead) raze(game, b, by, { bounty: false });
+    }
+    const who = by !== null && by !== undefined && game.players[by] ? by : null;
+    emit(game, 'breach', { zone: w.zone, owner: w.owner, by: who, x: w.x, y: w.y, r: w.r });
+  };
+
   function eliminate(p) {
     if (!p.alive) return;
     p.alive = false;
@@ -581,6 +666,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     p.offers = null;
     p.picked = true;
     p.income = 0;
+    p.super.active = 0;
     for (const u of game.units) if (!u.dead && u.owner === p.id) kill(game, u, null, true);
     for (const b of game.buildings) if (!b.dead && b.owner === p.id && b.kind !== 'keep') raze(game, b, null, { bounty: false });
     // Their shots in the air and their storms and clouds go home with them. They are marked, not
@@ -646,7 +732,11 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
   }
 
   function makeOffers(p) {
+    // The super: card 1 for everyone without it after round superRound, and never before. After
+    // that it is one more unlock, till it is taken.
+    const wantsSuper = !p.super.unlocked && (p.upgrades.u_super || 0) < 1 && game.round >= RULES.superRound;
     const unlocks = UPGRADE_ORDER.filter((id) => {
+      if (UPGRADES[id].kind === 'super') return wantsSuper && game.round > RULES.superRound;
       if (UPGRADES[id].kind !== 'unlock' || (p.upgrades[id] || 0) >= 1) return false;
       const key = unlockKey(p.faction, id);
       return key !== null && !p.unlocked[key];
@@ -655,8 +745,9 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     game.rng.shuffle(unlocks);
     game.rng.shuffle(boosts);
     const offers = [];
-    // Card 1: an unlock, if any are left.
-    if (unlocks.length) offers.push(unlocks.pop()); else if (boosts.length) offers.push(boosts.pop());
+    // Card 1: the super, the first time it comes up; else an unlock, if any are left.
+    if (wantsSuper && game.round === RULES.superRound) offers.push('u_super');
+    else if (unlocks.length) offers.push(unlocks.pop()); else if (boosts.length) offers.push(boosts.pop());
     // Card 2: an unlock half the time, else a boost.
     if (unlocks.length && game.rng() < RULES.secondUnlockChance) offers.push(unlocks.pop());
     else if (boosts.length) offers.push(boosts.pop());
@@ -675,6 +766,11 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     if (up.kind === 'unlock') {
       const key = unlockKey(p.faction, id);
       if (key) p.unlocked[key] = true;
+    }
+    // The super is ready a little while after its card is taken.
+    if (up.kind === 'super' && !p.super.unlocked) {
+      p.super.unlocked = true;
+      p.super.cooldown = RULES.superFirstWait;
     }
     refreshMods(game, p);
     if (id === 'b_bricks') for (const b of game.buildings) if (!b.dead && b.owner === p.id) b.hp = b.maxHp;
@@ -796,6 +892,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       bs[k++] = b;
     }
     bs.length = k;
+    if (game.decoys.length) game.decoys = game.decoys.filter((b) => !b.dead);
     rebuildBuildingGrid(game.bgrid, game.buildings, 60);
     game.buildingsDirty = false;
   }
@@ -883,11 +980,13 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     if (!p.alive) return no('dead');
     switch (cmd.type) {
       case 'build': return build(p, cmd);
+      case 'wall': return wall(p, cmd);
       case 'recruit': return recruit(p, cmd);
       case 'march': return march(p, cmd);
       case 'order': return order(p, cmd);
       case 'assign': return assign(p, cmd);
       case 'action': return action(p, cmd);
+      case 'super': return superCmd(p, cmd);
     }
     return no('bad');
   }
@@ -924,6 +1023,29 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       else b.assign = { mode: 'party', party: 0 };
     }
     emit(game, 'build', { building: b.id, owner: p.id, kind, x: b.x, y: b.y });
+    return OK;
+  }
+
+  // A wall round a zone: one gate goes up where each road crosses the ring, all at once.
+  function wall(p, cmd) {
+    const zi = cmd.zone;
+    if (!Number.isInteger(zi) || zi < 0 || zi >= game.zones.length) return no('bad');
+    const can = game.canWall(p.id, zi);
+    if (!can.ok) return can;
+    const cost = game.costOf(p.id, 'wall');
+    p.gold = Math.max(0, p.gold - cost);
+    p.stats.spent += cost;
+    const plan = wallPlans[zi];
+    const w = { id: game.nextId++, zone: zi, owner: p.id, team: p.team, x: plan.x, y: plan.y, r: plan.r, gates: [], built: 0, dead: false };
+    game.walls.push(w);
+    game.zones[zi].wall = w.id;
+    for (const c of plan.gates) {
+      const b = makeBuilding(p, 'wall', c.x, c.y, { spot: null, zone: zi, built: 0 });
+      b.wall = w.id;
+      b.dir = { x: c.dx, y: c.dy };
+      w.gates.push(b.id);
+      emit(game, 'build', { building: b.id, owner: p.id, kind: 'wall', x: b.x, y: b.y });
+    }
     return OK;
   }
 
@@ -1065,6 +1187,24 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     return OK;
   }
 
+  // The super: like the action, once its card is taken.
+  function superCmd(p, cmd) {
+    if (!finite(cmd.x) || !finite(cmd.y)) return no('bad');
+    const sp = p.super;
+    if (!sp.unlocked) return no('locked');
+    if (sp.cooldown > 0) return no('cooldown');
+    const h = SUPERS[sp.id] || {};
+    if (h.check) {
+      const reason = h.check(game, p, cmd.x, cmd.y);
+      if (reason) return no(reason);
+    }
+    sp.cooldown = sp.max;
+    p.stats.supers++;
+    emit(game, 'super', { player: p.id, id: sp.id, x: cmd.x, y: cmd.y });
+    if (h.run) h.run(game, p, cmd.x, cmd.y);
+    return OK;
+  }
+
   // --------------------------------------------------------------------------------------------
   // Helpers
   // --------------------------------------------------------------------------------------------
@@ -1097,8 +1237,10 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     if (Object.hasOwn(f.units, key)) {
       return Math.round(f.units[key].cost * m.unitCost * (m.costBy[key] ?? 1) * m.discount);
     }
-    if (BUILD_KINDS.includes(key)) {
-      const base = f.buildings[key].cost + RULES.costStep[key] * (p.owned[key] || 0);
+    if (BUILD_KINDS.includes(key) || key === 'wall') {
+      // A wall's step counts the zones walled; everything else counts what is standing.
+      const have = key === 'wall' ? game.walls.filter((w) => w.owner === p.id).length : (p.owned[key] || 0);
+      const base = f.buildings[key].cost + RULES.costStep[key] * have;
       return Math.round(base * m.buildCost * (m.costBy[key] ?? 1) * m.discount);
     }
     return NaN;
@@ -1111,7 +1253,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     if (!p) return no('bad');
     const f = FACTIONS[p.faction];
     const isUnit = Object.hasOwn(f.units, key);
-    if (!isUnit && !BUILD_KINDS.includes(key)) return no('bad');
+    if (!isUnit && !BUILD_KINDS.includes(key) && key !== 'wall') return no('bad');
     if (isUnit && !f.units[key].buyable) return no('bad');
     if (!p.alive) return no('dead');
     if (!p.unlocked[key]) return no('locked');
@@ -1127,6 +1269,30 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     if (!p || !p.alive || !spot || spot.building !== null) return false;
     return game.zones[spot.zone].owner === p.id;
   };
+
+  // Whether a player could wall a zone now (not counting the phase): { ok, reason }. 'zone' if
+  // it is not theirs, or no road crosses its ring; 'walled' if it has a wall, up or going up.
+  game.canWall = function canWall(playerId, zoneIndex) {
+    const p = game.players[playerId];
+    if (!p || !Number.isInteger(zoneIndex) || zoneIndex < 0 || zoneIndex >= game.zones.length) return no('bad');
+    if (!p.alive) return no('dead');
+    if (!p.unlocked.wall) return no('locked');
+    const z = game.zones[zoneIndex];
+    if (z.owner !== p.id || !wallPlans[zoneIndex].gates.length) return no('zone');
+    if (z.wall !== null) return no('walled');
+    if (p.gold + 1e-9 < game.costOf(playerId, 'wall')) return no('gold');
+    return OK;
+  };
+
+  // Where a zone's wall goes, walled or not: { x, y, r (the ring), gates: [{ x, y, dx, dy, edge }] }.
+  // A fresh copy, for the pictures and the bots.
+  game.wallPlan = function wallPlan(zoneIndex) {
+    const plan = wallPlans[zoneIndex];
+    return plan ? { x: plan.x, y: plan.y, r: plan.r, gates: plan.gates.map((c) => ({ ...c })) } : null;
+  };
+
+  // A wall standing or going up, by its id (a gate's b.wall, or a zone's z.wall), or null.
+  game.wallById = (id) => wallById(id);
 
   game.spotNear = function spotNear(x, y, max = Infinity) {
     let best = -1, bestD = max;
@@ -1175,6 +1341,11 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       info.name = thing.name;
       info.desc = thing.desc;
       info.flavor = thing.flavor || '';
+    } else if (up.kind === 'super') {
+      info.label = 'Super';
+      info.name = f.super.name;
+      info.desc = f.super.desc;
+      info.flavor = f.super.flavor;
     } else if (up.from) {
       const src = f[up.from];
       info.label = src.name;
@@ -1198,13 +1369,14 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     if (p && finite(gold)) p.gold = Math.max(0, p.gold + gold);
   };
 
-  // Unlocks a unit key or building kind ('all' for everything).
+  // Unlocks a unit key, a building kind, or 'super' (ready at once). 'all' is everything.
   game.unlock = function unlock(playerId, key) {
     const p = game.players[playerId];
     if (!p) return;
     const f = FACTIONS[p.faction];
     const keys = key === 'all' ? [...f.unitOrder, ...f.buildingOrder] : [key];
-    for (const k of keys) if (Object.hasOwn(f.units, k) || BUILD_KINDS.includes(k)) p.unlocked[k] = true;
+    for (const k of keys) if (Object.hasOwn(f.units, k) || BUILD_KINDS.includes(k) || k === 'wall') p.unlocked[k] = true;
+    if (key === 'all' || key === 'super') { p.super.unlocked = true; p.super.cooldown = 0; }
   };
 
   game.applyUpgrade = function applyUpgradeCheat(playerId, upgradeId) {

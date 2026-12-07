@@ -44,7 +44,10 @@ async function load() {
     import('../src/gfx/fx.js'), import('../src/gfx/minimap.js'), import('../src/gfx/renderer.js'),
     import('../src/sim/maps.js'), import('../src/sim/game.js'), import('../src/sim/bots.js'), import('../src/sim/config.js'),
   ]);
-  return { ...fx, ...minimap, ...renderer, MAPS: maps.MAPS, createGame: game.createGame, createBots: bots.createBots, FACTION_ORDER: config.FACTION_ORDER };
+  return {
+    ...fx, ...minimap, ...renderer, MAPS: maps.MAPS, createGame: game.createGame, createBots: bots.createBots, FACTION_ORDER: config.FACTION_ORDER,
+    spawnUnit: game.spawnUnit, raze: game.raze,
+  };
 }
 
 function botsGame(L, id, rounds = 3) {
@@ -152,6 +155,114 @@ for (const id of MAP_IDS) {
     assert.deepEqual(small.slice(0, 5), [], 'no word on the world under 11 px, even in a 640 x 360 window');
   });
 }
+
+// Bots build no walls and set off no supers, so the game above never shows them. Here one is
+// staged: a six-seat map with one of each faction, every home walled, a crowd in the middle (with
+// somebody standing just behind a wall, and frogs), one wall knocked down, the middle zone ready
+// to wall, and every super set off. It is drawn in player 0's window with the Wall card in hand,
+// over a zone it can wall and over one it cannot, and in a window that belongs to nobody.
+test('walls, a breach, frogs, vines, lunch, and every super, drawn with the Wall card in hand', async () => {
+  const L = await load();
+  const map = L.MAPS.volcano;
+  const g = L.createGame({
+    map, seed: 5,
+    players: map.slots.map((s, i) => ({ slot: i, faction: L.FACTION_ORDER[i % L.FACTION_ORDER.length], kind: 'bot' })),
+    options: { rounds: 3, roundTime: 120, pickTime: 1 },
+  });
+  for (const p of g.players) { g.unlock(p.id, 'all'); g.grant(p.id, 5000); }
+  const pc = pretendCanvas();
+  const canvas = { width: 1280, height: 720, getContext: () => pc.ctx, getBoundingClientRect: () => ({ width: 1280, height: 720 }) };
+  const renderer = L.createRenderer(canvas);
+  renderer.setGame(g, { seed: 5, warm: false });
+  renderer.skip.add('ground');
+  const said = [];
+  const warn = console.warn;
+  console.warn = (...args) => { if (!(args[0] === '[renderer]' && /^prop /.test(String(args[1])))) said.push(args.map(String).join(' ')); };
+  const homeOf = (id) => g.zones.findIndex((z) => z.home === id);
+  const mid = g.zones.findIndex((z) => z.home === null);
+  const seen = { breaches: 0, supers: 0, frogs: 0, pieces: 0 };
+  const views = [
+    { player: 0, rect: { x: 0, y: 0, w: 638, h: 358 }, cam: { x: 0, y: 0, zoom: 0.8 }, cursor: { sx: 0, sy: 0, x: 0, y: 0 }, flags: [], alerts: [], toasts: [], picker: null, party: null,
+      armed: { kind: 'building', key: 'wall' }, hoverZone: null, hoverSpot: -1, hoverBuilding: null },
+    { player: null, rect: { x: 642, y: 362, w: 638, h: 358 }, cam: { x: g.map.width / 2, y: g.map.height / 2, zoom: 0.36 }, flags: [], alerts: [] },
+  ];
+  const v = views[0];
+  let frame = 0;
+  // A frame looking at (x, y), with the cursor over zone hz.
+  const draw = (x, y, hz) => {
+    v.cam.x = x; v.cam.y = y; v.cursor.x = x; v.cursor.y = y; v.hoverZone = hz;
+    renderer.begin(frame * DT, DT);
+    for (const w of views) renderer.drawWorld(w, g, views);
+    renderer.drawOverview({ x: 642, y: 0, w: 638, h: 358 }, g, views);
+    renderer.end();
+    renderer.minimap.draw(pc.ctx, { x: 500, y: 10, w: 120, h: 100 }, g, v, { views, time: frame * DT });
+    const d = renderer.fx.debug();
+    seen.breaches = Math.max(seen.breaches, d.breaches); seen.supers = Math.max(seen.supers, d.supers); seen.frogs = Math.max(seen.frogs, d.frogs);
+    seen.pieces = Math.max(seen.pieces, renderer.stats.pieces);
+    frame++;
+  };
+  const run = (seconds, at, hz) => {
+    for (let t = 0; t < seconds; t += DT) {
+      g.step(DT);
+      renderer.addEvents(g.takeEvents());
+      draw(at.x, at.y, hz);
+    }
+  };
+  try {
+    // Every home walled, and drawn going up.
+    for (const p of g.players) assert.ok(g.command(p.id, { type: 'wall', zone: homeOf(p.id) }).ok, `player ${p.id} walls home`);
+    const home0 = g.wallPlan(homeOf(0));
+    run(4.5, home0, homeOf(0));
+    assert.ok(g.walls.length === g.players.length && g.walls.every((w) => w.built >= 1), 'the walls are up');
+    // A crowd in the middle, somebody just inside player 0's wall behind its south side, and frogs.
+    const m = g.zones[mid];
+    for (const p of g.players) for (let i = 0; i < 6; i++) {
+      L.spawnUnit(g, p.id, ['conscript', 'mage', 'veteran'][i % 3], m.x + Math.cos(p.id + i) * 120, m.y + Math.sin(p.id * 2 + i) * 90);
+    }
+    const behind = L.spawnUnit(g, 0, 'conscript', home0.x, home0.y + home0.r - 18);
+    assert.ok(behind, 'a unit behind the wall');
+    let frogs = 0;
+    for (const u of g.units) if (!u.dead && u.type === 'conscript' && frogs < 4) { u.status.frog = 2; frogs++; }
+    // The middle is player 0's to wall: the ghost of a wall in lime. Player 0's walled home: red.
+    g.zones[mid].owner = 0;
+    assert.ok(g.canWall(0, mid).ok, 'player 0 could wall the middle');
+    assert.equal(g.canWall(0, homeOf(0)).reason, 'walled');
+    run(0.5, m, mid);
+    run(0.3, home0, homeOf(0));
+    // Every super, each where it does something.
+    const enemyOf = (p) => g.players.find((q) => q.team !== p.team);
+    for (const p of g.players) {
+      const foe = enemyOf(p);
+      const keep = g.buildingById(foe.keep);
+      const at = p.super.id === 'gerald' || p.super.id === 'overgrowth' ? { x: keep.x + 40, y: keep.y + 40 } : { x: m.x, y: m.y };
+      const res = g.command(p.id, { type: 'super', x: at.x, y: at.y });
+      assert.ok(res.ok, `${p.super.id}: ${res.reason}`);
+    }
+    // And one wall comes down: player 3's, to player 0.
+    const w3 = g.walls.find((w) => w.owner === 3);
+    L.raze(g, g.buildingById(w3.gates[0]), 0);
+    assert.ok(!g.walls.includes(w3), 'the wall fell');
+    run(0.4, w3, null);
+    assert.ok(g.players.some((p) => p.super.id === 'lunch' && p.super.active > 0), 'lunch is out');
+    assert.ok(g.buildings.some((b) => !b.dead && b.wrapT > 0), 'a building is in vines');
+    const vined = g.buildings.find((b) => !b.dead && b.wrapT > 0);
+    run(0.6, vined, null);
+    run(0.8, m, mid);
+    run(0.4, home0, null);
+  } finally {
+    console.warn = warn;
+  }
+  const problems = renderer.problems.filter((p) => !/^prop /.test(p));
+  assert.deepEqual(problems, [], 'every layer drew');
+  assert.deepEqual(said.filter((s) => /\[fx\]|\[renderer\]/.test(s)), [], 'no event or picture complained');
+  assert.deepEqual(pc.bad.slice(0, 10), [], `${pc.bad.length} numbers a canvas would choke on`);
+  assert.ok(seen.breaches >= 1, 'a breach was shown');
+  assert.ok(seen.supers >= 2, 'Moonrise and Static Shock were shown');
+  assert.ok(seen.frogs >= 1, 'a frog was seen');
+  assert.ok(seen.pieces > 20, `wall pieces were drawn (${seen.pieces})`);
+  const small = pc.fonts.filter((f) => !(f.px >= 11));
+  assert.deepEqual(small.slice(0, 5), [], 'no word on the world under 11 px');
+});
 
 test('words on the world are at least 13 px in a 960-wide window, and bubbles grow with the window', async () => {
   const L = await load();

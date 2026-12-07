@@ -4,8 +4,8 @@
 //   import { createFx, sprite } from './gfx/fx.js';
 //   const fx = createFx({ seed: 7, theme: 'meadow' });
 //   fx.add(events, game)            // turn game events into effects
-//   fx.step(dt, game)               // move everything along. Also hammers, and fireworks at the end.
-//   fx.drawGround(ctx, rect, time)  // scorch marks and cracks. ctx in world units. Before units.
+//   fx.step(dt, game)               // move everything along. Also hammers, frogs, and fireworks at the end.
+//   fx.drawGround(ctx, rect, time)  // scorch marks, cracks, and molehills. ctx in world units. Before units.
 //   fx.draw(ctx, rect, time)        // particles. ctx in world units. After units.
 //   fx.drawText(ctx, game, cam)     // floating words and speech bubbles, in CSS px. cam says where the world is.
 //   fx.say(unitId, text, seconds)   // a speech bubble over a unit
@@ -13,6 +13,14 @@
 //                                   // sky (optional) is the world y it bursts at.
 //   fx.shake(rect)                  // how hard a window over this world rect should shake right now (CSS px)
 //   fx.count                        // live particles
+//   fx.breaches                     // walls coming down: [{ zone, owner, x, y, r, origin, age, life }].
+//                                   // origin is the angle of the gate that fell. The renderer tumbles the pieces.
+//   fx.supers                       // supers going off: [{ id, player, team, x, y, age, life, units, pts }].
+//                                   // Moonrise lists the units it mended (units), Static Shock where it struck
+//                                   // (pts, x and y in turn). The renderer draws the moonlight and the bolts.
+//
+// Some things are watched rather than told: a unit turning into a frog and back (a poof each way),
+// and a blow that Packed Lunch kept from sending a unit home (crumbs).
 //
 // sprite(key, w, h, ax, ay, draw) is the little picture cache the renderer shares. Pictures are
 // made the first time they are drawn, so this file imports cleanly in Node, where nothing is drawn.
@@ -23,7 +31,7 @@
 import { OUTLINE, TAU, artFrame, paint, star, sparkle, rrect, ellipse, circle, blobPath, shade, alpha, line, limb, glow, rpoly, soft, clamp } from './draw.js';
 import { drawCurrency, unitTop } from './sprites.js';
 import { flungGoblin } from './art/orcs.js';
-import { PLAYER_COLORS } from '../sim/config.js';
+import { PLAYER_COLORS, FACTIONS } from '../sim/config.js';
 
 export const CAP = 600;
 const MAX_BUBBLES = 6;          // speech bubbles alive in the whole game
@@ -37,8 +45,14 @@ const SERIF = 'Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman
 // it never does) a few plain words stand in.
 let WORDS = null;
 import('../words.js').then((m) => { WORDS = m; }).catch(() => { WORDS = null; });
-const SPARE = { death: ['Poof.'], dodge: ['Missed.'], captured: ['Ours.'], razed: ['Timber.'], built: ['Ta-da.'] };
-const SPARE_BARKS = { march: ['Off we go.'], fight: ['Oi.'], capture: ['Ours now.'], win: ['Hooray.'], couch: ['Nice couch.'], poof: ['Snack time.'] };
+const SPARE = {
+  death: ['Poof.'], dodge: ['Missed.'], captured: ['Ours.'], razed: ['Timber.'], built: ['Ta-da.'],
+  breach: ['Wall, gone.'], frog: ['Ribbit.'], gerald: ['Hello, Gerald.'], lunch: ['Nom.'],
+};
+const SPARE_BARKS = {
+  march: ['Off we go.'], fight: ['Oi.'], capture: ['Ours now.'], win: ['Hooray.'], couch: ['Nice couch.'], poof: ['Snack time.'],
+  family: ['Everybody out.'],
+};
 const pickFrom = (list, n) => list[Math.floor(clamp(n, 0, 0.9999) * list.length)];
 function floatWord(kind, n) {
   try { if (WORDS && WORDS.floater) { const s = WORDS.floater(kind, n); if (s) return s; } } catch { /* fall through */ }
@@ -152,6 +166,16 @@ export const PICS = {
     g.beginPath(); g.arc(0, 0, 30, 0, TAU); g.fill();
   }, 2),
   goblin: (color) => sprite(`goblin|${color.main}`, 30, 30, 15, 15, (g) => flungGoblin(g, color, 18, 0)),
+  // Where Gerald came up, or went down: a heap of fresh dirt, with a worm who is not pleased.
+  molehill: () => sprite('molehill', 84, 48, 42, 30, (g) => {
+    g.fillStyle = 'rgba(40,28,20,0.28)';
+    g.beginPath(); g.ellipse(2, 4, 36, 11, 0, 0, TAU); g.fill();
+    paint(g, (c) => { c.moveTo(-34, 4); c.bezierCurveTo(-28, -12, -12, -22, 2, -21); c.bezierCurveTo(16, -20, 30, -10, 35, 4); c.quadraticCurveTo(0, 10, -34, 4); c.closePath(); }, '#7a5a3e', { lw: 2, shade: '#5e4330', light: '#9a7654' });
+    for (const [x, y, r] of [[-12, -12, 3.2], [6, -16, 2.6], [16, -7, 3], [-22, -2, 2.4], [24, 0, 2.2], [-3, -4, 2.8]]) paint(g, (c) => blobPath(c, x, y, r, r * 0.8, 5, 0.2, x + y), '#6b4f36', { lw: 1.2, light: false, shade: false });
+    limb(g, [[-6, -18], [-4, -25], [0, -27], [2, -24]], 2.6, '#e89aa0', { smooth: true, lw: 1.3 });
+    circle(g, 1.3, -24.5, 0.7, OUTLINE, { outline: false, light: false, shade: false });
+    for (const s of [-1, 1]) limb(g, [[s * 30, 2], [s * 32, -6]], 1.4, '#6fb64a', { lw: 1 });
+  }),
 };
 
 // ---------------------------------------------------------------------------------------------------
@@ -181,7 +205,20 @@ const BLAST = {
   burst: { shake: 0, ring: '#b78cff' },
   cannon: { shake: 2.5, ring: '#e8e1d6' },
   rock: { shake: 0, ring: '#e8e1d6' },
+  hex: { shake: 0, ring: '#c27bff' },
 };
+// What a wall throws about when it comes down, by its material (FACTIONS[f].buildings.wall.material).
+const RUBBLE = {
+  stone: { k: 'shard', color: '#b9b3aa' }, hedge: { k: 'leaf', color: '#5aa63f' },
+  wood: { k: 'plank', color: '#b07a45' }, rock: { k: 'shard', color: '#8d8296' },
+};
+const DIRT = '#8a6a4a';
+const HEX = '#c27bff';
+// How long each super's pictures last, in seconds. Static Shock is quick; Moonrise lingers.
+const SUPER_LIFE = { moonrise: 2.2, shock: 0.9 };
+const BREACH_LIFE = 1.6;
+// A wall falls in a wave from the gate that broke: the far side goes down this long after.
+export const BREACH_WAVE = 0.55;
 
 export function createFx({ seed = 1, theme = 'meadow' } = {}) {
   const rnd = chance((seed * 2654435761) >>> 0);
@@ -206,14 +243,21 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
     return p;
   }
 
-  const decals = [];     // { kind: 'scorch' | 'crack', x, y, r, age, life, pts }
+  const decals = [];     // { kind: 'scorch' | 'crack' | 'molehill', x, y, r, age, life, pts }
   const floaters = [];   // { text, x, y, age, life, color, size, delay }
   const bubbles = [];    // { unit, x, y, top, text, age, life, w, font }
   const blasts = [];     // { x, y, power, age }
   const pendingBarks = new Map();   // `${player}:${party}` -> clock time it expires
   const hammerT = new Map();        // building id -> seconds until its next tap
-  let lastDeathWord = -9, lastDodgeWord = -9, lastFightBark = -9, lastWinBark = -9, fireworkT = 0;
-  let hitBudget = 0, healBudget = 0;
+  const breaches = [];              // see fx.breaches
+  const supers = [];                // see fx.supers
+  const frogs = new Set();          // ids of units that are frogs right now
+  let lastDeathWord = -9, lastDodgeWord = -9, lastFightBark = -9, lastWinBark = -9, lastFrogWord = -9, lastLunchWord = -9, fireworkT = 0;
+  let hitBudget = 0, healBudget = 0, lunchBudget = 0;
+  // Within one batch of events: the super that is catching what it did (the units Moonrise mends,
+  // the units Static Shock strikes), the first gate that fell (where a breach starts), whether a
+  // wall's gates have said Ta-da yet, and whether anyone's lunch is out.
+  let catching = null, firstGate = null, wallDone = false, lunchOut = false;
 
   // ---- making things ------------------------------------------------------------------------------
 
@@ -343,6 +387,146 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
     stars(x, y, big ? 4 : 3);
   }
 
+  // One bit of rubble flung from (x, y), after a wait.
+  function bit(k, x, y, color, delay, out) {
+    const a = out + R(-0.7, 0.7), sp = R(50, 120);
+    const p = spawn(k, x + R(-8, 8), y + R(-4, 4), R(0.9, 1.3));
+    p.z = R(14, 40); p.vx = Math.cos(a) * sp; p.vy = Math.sin(a) * sp * 0.45;
+    p.vz = R(150, 250); p.g = 620; p.bounce = 0.35; p.color = color;
+    p.size = R(0.8, 1.15); p.rot = R(0, TAU); p.vr = R(-12, 12); p.delay = delay;
+  }
+
+  // The material a player's wall is made of.
+  function rubbleOf(game, owner) {
+    const p = game && game.players ? game.players[owner] : null;
+    const w = p && FACTIONS[p.faction] && FACTIONS[p.faction].buildings.wall;
+    return RUBBLE[w && w.material] || RUBBLE.stone;
+  }
+  const kindOf = (r) => (r.k === 'leaf' ? LEAF : r.k === 'plank' ? PLANK : SHARD);
+
+  // A wall comes down: dust and bits all the way round the ring, in a wave from the gate that broke.
+  function breach(e, game) {
+    const x = Number.isFinite(e.x) ? e.x : 0, y = Number.isFinite(e.y) ? e.y : 0, r = Number.isFinite(e.r) && e.r > 0 ? e.r : 300;
+    let origin = -Math.PI / 2;
+    if (firstGate && Math.abs(Math.hypot(firstGate.x - x, firstGate.y - y) - r) < 80) origin = Math.atan2(firstGate.y - y, firstGate.x - x);
+    firstGate = null;
+    const rub = rubbleOf(game, e.owner), k = kindOf(rub);
+    const n = Math.round(clamp((TAU * r) / 95, 12, 30));
+    for (let i = 0; i < n; i++) {
+      const a = origin + (i / n) * TAU;
+      let d = Math.abs(((a - origin) % TAU + TAU) % TAU);
+      if (d > Math.PI) d = TAU - d;
+      const delay = (d / Math.PI) * BREACH_WAVE + 0.05;
+      const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+      puff(px, py, R(14, 22), dust, { z: R(4, 26), vz: R(14, 40), vx: Math.cos(a) * R(10, 40), vy: Math.sin(a) * R(4, 14), life: R(0.9, 1.3), delay });
+      if (i % 2 === 0) bit(k, px, py, rub.color, delay, a);
+      if (i % 5 === 0) {
+        const s = spawn(STAR, px, py, R(0.55, 0.8));
+        s.z = 30; s.size = 0.6; s.color = '#ffd84a'; s.vz = R(40, 70); s.vx = Math.cos(a) * 50; s.drag = 2.5; s.vr = R(-8, 8); s.delay = delay;
+      }
+    }
+    blast(x, y, 9);
+    const gx = x + Math.cos(origin) * r, gy = y + Math.sin(origin) * r;
+    word(floatWord('breach', rnd()), gx, gy - 130, '#faf9f6', { size: 22, life: 2.2 });
+    breaches.push({ zone: e.zone, owner: e.owner, x, y, r, origin, age: 0, life: BREACH_LIFE });
+    if (breaches.length > 12) breaches.shift();
+  }
+
+  // Gerald comes up, or goes down: a heap of dirt and a spray of clods.
+  function molehill(x, y) {
+    for (let i = 0; i < 7; i++) puff(x + R(-20, 20), y + R(-6, 6), R(9, 15), DIRT, { z: R(2, 20), vz: R(20, 50), life: R(0.6, 1) });
+    debris(SHARD, x, y, 8, '#6b4f36', { spMax: 110, upMin: 160, upMax: 260, size: R(0.6, 0.9) });
+    stars(x, y, 2, { z: 34 });
+    decal('molehill', x, y, 34, 8);
+  }
+
+  // A blow Packed Lunch kept from sending a unit home: crumbs, and now and then a word.
+  function crumbs(u) {
+    if (lunchBudget < 1) return;
+    lunchBudget -= 1;
+    debris(SHARD, u.x, u.y, 4, rnd() < 0.5 ? '#e8c07a' : '#c98a3e', { z: 26, spMin: 30, spMax: 80, upMin: 80, upMax: 150, size: 0.42, life: 0.7 });
+    if (rnd() < 0.25) { const p = spawn(SNACK, u.x, u.y, 1); p.z = 34; p.vz = 40; p.drag = 0.6; p.vr = R(-2, 2); p.size = 0.6; }
+    if (clock - lastLunchWord > 2.5 && rnd() < 0.3) { lastLunchWord = clock; word(floatWord('lunch', rnd()), u.x, u.y - 64, '#ffe08a', { size: 13 }); }
+  }
+  const lunchFor = (game, owner) => {
+    const p = game && game.players ? game.players[owner] : null;
+    return !!(p && p.super && p.super.id === 'lunch' && p.super.active > 0);
+  };
+  // Is this unit one that a blow would have sent home, but lunch said no?
+  const saved = (game, u) => !!(u && !u.dead && u.hp <= 1.001 && lunchFor(game, u.owner));
+
+  // A unit turns into a frog, or back: a small green-and-white poof.
+  function frogPoof(u, into) {
+    const y = u.y;
+    for (let i = 0; i < 4; i++) puff(u.x + R(-9, 9), y + R(-3, 3), R(7, 11), i === 0 ? '#9fdc7a' : '#ffffff', { z: R(6, 22), vz: R(10, 28), life: R(0.45, 0.7) });
+    stars(u.x, y, 2, { z: 26, size: 0.5 });
+    if (into && clock - lastFrogWord > 1.5 && rnd() < 0.4) { lastFrogWord = clock; word(floatWord('frog', rnd()), u.x, y - 46, '#c8f5a8', { size: 13 }); }
+  }
+
+  // Watches every unit for frogs coming and going. A frog that went home goes with its own poof.
+  function frogWatch(game) {
+    if (!game || !Array.isArray(game.units)) return;
+    for (const u of game.units) {
+      if (u.dead || !u.status || !(u.status.frog > 0) || frogs.has(u.id)) continue;
+      frogs.add(u.id);
+      frogPoof(u, true);
+    }
+    if (!frogs.size) return;
+    for (const id of frogs) {
+      const u = game.unitById ? game.unitById(id) : null;
+      if (!u) { frogs.delete(id); continue; }
+      if (!(u.status && u.status.frog > 0)) { frogs.delete(id); frogPoof(u, false); }
+    }
+  }
+
+  // A super went off. The ones that touch the whole map keep a record for the renderer.
+  function superFx(e, game) {
+    const x = Number.isFinite(e.x) ? e.x : 0, y = Number.isFinite(e.y) ? e.y : 0;
+    const p = game && game.players ? game.players[e.player] : null;
+    const team = p ? p.team : null;
+    switch (e.id) {
+      case 'moonrise': case 'shock': {
+        const rec = { id: e.id, player: e.player, team, x, y, age: 0, life: SUPER_LIFE[e.id], units: [], pts: [] };
+        supers.push(rec);
+        if (supers.length > 8) supers.shift();
+        catching = rec;
+        break;
+      }
+      case 'gerald':
+        molehill(x, y);
+        word(floatWord('gerald', rnd()), x, y - 80, '#ffe08a', { size: 18, delay: 0.25 });
+        break;
+      case 'lunch': {
+        for (let i = 0; i < 3; i++) {
+          const s = spawn(SNACK, x + R(-30, 30), y + R(-10, 10), 1.4);
+          s.z = R(20, 40); s.vz = R(40, 70); s.drag = 0.6; s.vr = R(-2, 2); s.size = 0.9; s.delay = i * 0.12;
+        }
+        break;
+      }
+      case 'family': {
+        const home = p && game.buildingById ? game.buildingById(p.home) : null;
+        const slot = home && game.map && game.map.slots ? game.map.slots[home.slot] : null;
+        const gate = slot && game.nav && game.nav.nodes ? game.nav.nodes.get(slot.node) : null;
+        const gx = gate ? gate.x : home ? home.x : x, gy = gate ? gate.y : home ? home.y : y;
+        for (let i = 0; i < 12; i++) puff(gx + R(-50, 50), gy + R(-18, 18), R(16, 26), dust, { z: R(2, 30), vz: R(14, 40), vx: R(-40, 40), life: R(1, 1.6), delay: R(0, 0.5) });
+        stars(gx, gy, 3, { z: 40 });
+        // One of the family says something on the way out.
+        let best = null, bd = 260;
+        if (game && game.units) for (const u of game.units) {
+          if (u.dead || u.owner !== e.player || u.party !== null) continue;
+          const d = Math.hypot(u.x - gx, u.y - gy);
+          if (d < bd) { bd = d; best = u; }
+        }
+        if (best) say(best.id, barkLine('family', best.faction, rnd()), 2.6);
+        break;
+      }
+      case 'overgrowth':
+        twinkles(LEAF, x, y, 12, '#6fb64a', { z: 10, vz: 60, spread: 80, life: 1.1, spin: true });
+        break;
+      default: break;
+    }
+  }
+
   // ---- events ---------------------------------------------------------------------------------------
 
   function unitOf(game, id) { return game && game.unitById ? game.unitById(id) : null; }
@@ -369,9 +553,22 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
           const u = unitOf(game, e.unit);
           if (u) { lastFightBark = clock; say(u.id, barkLine('fight', u.faction, rnd()), 1.8); }
         }
+        // A swing at somebody lunch is keeping on their feet: the blow does nothing, so there is no
+        // hit to show it. Crumbs say it instead.
+        if (lunchOut && e.kind === 'melee' && e.unit !== undefined) {
+          const u = unitOf(game, e.unit);
+          const t = u && u.target !== null && u.target !== undefined ? unitOf(game, u.target) : null;
+          if (saved(game, t)) crumbs(t);
+        }
         if (e.building !== undefined && e.kind === 'cannonball') puff(x + R(-8, 8), y, 10, '#d9d4cc', { z: 62, vz: 20, life: 0.7 });
         break;
       case 'hit': {
+        if (lunchOut && !e.building) { const u = unitOf(game, e.target); if (saved(game, u)) crumbs(u); }
+        // Static Shock: every unit it strikes gets a bolt from the renderer, not sparks from here.
+        if (catching && catching.id === 'shock' && e.kind === 'spark' && !e.building) {
+          if (catching.pts.length < 1200) catching.pts.push(x, y);
+          break;
+        }
         if (hitBudget < 1) break;
         hitBudget -= 1;
         const z = e.building ? 34 : 18;
@@ -388,6 +585,7 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
           case 'stink': puff(x, y, 9, '#b5d36a', { z, life: 0.6, alpha: 0.8 }); break;
           case 'tangle': twinkles(LEAF, x, y, 1, '#6fb64a', { z: 8, life: 0.7, spin: true }); break;
           case 'bees': if (rnd() < 0.25) twinkles(SPARKLE, x, y, 1, '#ffd84a', { z, life: 0.3, size: 0.5 }); break;
+          case 'hex': twinkles(SPARKLE, x, y, 1, '#e7c2ff', { z, life: 0.45, size: 0.8 }); break;
           case 'quake': case 'meteor': case 'keg': case 'burst': break;   // their booms carry it
           default: sparks(x, y, 1, '#ffffff', { z });
         }
@@ -399,6 +597,8 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
         break;
       case 'death': {
         poof(x, y, false);
+        // Gerald tunnels home: another molehill.
+        if (e.unitType === 'gerald') molehill(x, y);
         if (!e.retired && rnd() < 0.16) {
           const p = spawn(SNACK, x, y, 1.3);
           p.z = 26; p.vz = 46; p.drag = 0.6; p.vr = R(-2, 2); p.size = 0.8;
@@ -411,13 +611,26 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
         break;
       case 'built': {
         const c = colorOfPlayer(e.owner);
-        confetti(x, y, 18, [c.main, c.light, '#ffffff', '#ffd84a'], { r: 30, zMin: 50, zMax: 90 });
-        twinkles(SPARKLE, x, y, 5, '#fffbe0', { z: 40, spread: 30, life: 0.9 });
-        word(floatWord('built', rnd()), x, y - 110, '#ffe08a', { size: 16 });
+        // A wall's gates all finish at once: less confetti each, and one Ta-da for the lot.
+        const gate = e.kind === 'wall';
+        confetti(x, y, gate ? 8 : 18, [c.main, c.light, '#ffffff', '#ffd84a'], { r: 30, zMin: 50, zMax: 90 });
+        twinkles(SPARKLE, x, y, gate ? 3 : 5, '#fffbe0', { z: 40, spread: 30, life: 0.9 });
+        if (!gate || !wallDone) word(floatWord('built', rnd()), x, y - 110, '#ffe08a', { size: 16 });
+        if (gate) wallDone = true;
         hammerT.delete(e.building);
         break;
       }
       case 'razed': {
+        // A gate: a little rubble, and no word. The breach that follows says it for the whole wall.
+        if (e.kind === 'wall') {
+          if (!firstGate) firstGate = { x, y };
+          const rub = rubbleOf(game, e.owner);
+          for (let i = 0; i < 5; i++) puff(x + R(-34, 34), y + R(-10, 10), R(14, 22), dust, { z: R(4, 40), vz: R(10, 40), life: R(0.8, 1.3), vx: R(-40, 40) });
+          debris(kindOf(rub), x, y, 4, rub.color, { z: R(20, 50) });
+          stars(x, y, 2, { z: 40 });
+          hammerT.delete(e.building);
+          break;
+        }
         const keep = e.kind === 'keep';
         const n = keep ? 14 : 8;
         for (let i = 0; i < n; i++) puff(x + R(-40, 40), y + R(-12, 12), R(14, keep ? 30 : 22), dust, { z: R(4, 40), vz: R(10, 40), life: R(0.8, 1.4), vx: R(-40, 40) });
@@ -479,6 +692,13 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
         const B = BLAST[kind];
         const r = Number.isFinite(e.r) && e.r > 0 ? e.r : 60;
         blast(x, y, B.shake);
+        if (kind === 'hex') {
+          // A Mage's bolt bursting: a small ring of purple light and a few sparkles. No shake.
+          ring(x, y, Math.max(24, r * 1.1), B.ring, { life: 0.35, width: 5, alpha: 0.8 });
+          twinkles(SPARKLE, x, y, 3, '#f0d4ff', { spread: r * 0.7, z: 12, life: 0.5, size: 0.8 });
+          if (rnd() < 0.5) twinkles(SPARKLE, x, y, 1, HEX, { z: 20, vz: 40, life: 0.6 });
+          break;
+        }
         if (kind === 'rock') {
           for (let i = 0; i < 4; i++) puff(x + R(-14, 14), y + R(-6, 6), R(8, 13), dust, { z: 4, vz: R(10, 30) });
           debris(SHARD, x, y, 2, '#a8a29a', { upMin: 100, upMax: 180, spMax: 80 });
@@ -523,6 +743,11 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
         break;
       }
       case 'heal':
+        // Moonrise: every unit it mends gets a sparkle from the renderer, so none of the budget goes on it.
+        if (catching && catching.id === 'moonrise' && e.target !== undefined) {
+          const u = unitOf(game, e.target);
+          if (u && u.team === catching.team) { if (catching.units.length < 600) catching.units.push(u.id); break; }
+        }
         if (healBudget < 1) break;
         healBudget -= 1;
         twinkles(rnd() < 0.35 ? HEART : PLUS, x, y, 1, rnd() < 0.35 ? '#ff6f91' : '#4fc35a', { z: 22, vz: 26, life: 0.9, size: 0.7 });
@@ -535,6 +760,12 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
         }
         break;
       }
+      case 'breach':
+        breach(e, game);
+        break;
+      case 'super':
+        superFx(e, game);
+        break;
       case 'over': {
         fireworkT = 0;
         if (!game || !game.units) break;
@@ -640,6 +871,9 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
     clock += dt;
     hitBudget = Math.min(8, hitBudget + dt * 150);
     healBudget = Math.min(4, healBudget + dt * 24);
+    lunchBudget = Math.min(4, lunchBudget + dt * 12);
+    for (let i = breaches.length - 1; i >= 0; i--) { breaches[i].age += dt; if (breaches[i].age >= breaches[i].life) breaches.splice(i, 1); }
+    for (let i = supers.length - 1; i >= 0; i--) { supers[i].age += dt; if (supers[i].age >= supers[i].life) supers.splice(i, 1); }
     live = 0;
     for (let i = 0; i < CAP; i++) {
       const p = P[i];
@@ -682,6 +916,7 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
     for (let i = blasts.length - 1; i >= 0; i--) { blasts[i].age += dt; if (blasts[i].age > 0.8) blasts.splice(i, 1); }
     if (pendingBarks.size) for (const [k, until] of pendingBarks) if (until < clock) pendingBarks.delete(k);
     hammers(game, dt);
+    frogWatch(game);
     celebrate(game, dt);
   }
 
@@ -698,6 +933,12 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
         if (!s) continue;
         ctx.globalAlpha = a;
         blit(ctx, s, d.x, d.y, d.r / 30);
+      } else if (d.kind === 'molehill') {
+        // It heaps up fast, then sits there.
+        const s = PICS.molehill();
+        if (!s) continue;
+        ctx.globalAlpha = a;
+        blit(ctx, s, d.x, d.y, (d.r / 34) * (0.4 + 0.6 * Math.min(1, d.age / 0.25)));
       } else if (d.kind === 'crack' && d.pts) {
         ctx.globalAlpha = a;
         ctx.lineJoin = 'round';
@@ -913,10 +1154,13 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
   return {
     add(events, game) {
       if (!events || !events.length) return;
+      catching = null; firstGate = null; wallDone = false;
+      lunchOut = !!(game && Array.isArray(game.players) && game.players.some((p) => p && p.super && p.super.id === 'lunch' && p.super.active > 0));
       for (const e of events) {
         if (!e || !e.type) continue;
         try { onEvent(e, game); } catch (err) { if (typeof console !== 'undefined') console.warn('[fx]', e.type, err && err.message); }
       }
+      catching = null; firstGate = null;
     },
     step,
     draw,
@@ -931,8 +1175,10 @@ export function createFx({ seed = 1, theme = 'meadow' } = {}) {
     setTheme(id) { dust = DUST[id] || DUST.meadow; },
     get count() { return live; },
     get clock() { return clock; },
+    get breaches() { return breaches; },
+    get supers() { return supers; },
     // For tests and tools: what is alive right now.
-    debug() { return { particles: live, floaters: floaters.length, bubbles: bubbles.length, decals: decals.length, blasts: blasts.length }; },
+    debug() { return { particles: live, floaters: floaters.length, bubbles: bubbles.length, decals: decals.length, blasts: blasts.length, breaches: breaches.length, supers: supers.length, frogs: frogs.size }; },
   };
 }
 

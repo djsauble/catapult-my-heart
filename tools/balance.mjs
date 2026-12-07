@@ -21,17 +21,22 @@
 //             children, a parent and two children, and one person or two with a bot friend. The game
 //             is made for this. --strategies narrows the lineups (parent+kid, kid+kid, ...).
 //   pacing    Bots on every map: how long games last, how they end, when the first keep is hit,
-//             when the first building falls, money, the pop cap, and how often actions are used.
-//   usage     Over the factions probe's games: what is bought, built, and picked, per faction,
-//             and how the winners' cards differ from the losers'. Flags anything never used.
+//             when the first building falls, money, the pop cap, and how often actions and supers
+//             are used.
+//   usage     Over the factions probe's games: what is bought, built (walls and the second special
+//             building too), and picked, per faction; walls put up, lost, and broken, and supers
+//             set off; and how the winners' cards differ from the losers'. Flags anything never
+//             used, and a super whose card was taken but never set off.
 //   units     Staged fights on a flat road, equal money's worth of one unit against another, for
-//             every pair: bare, and (for any pair with a shooter, a thrower, or a helper in it) with
-//             a front line of conscripts on both sides. Then how much of each it takes to knock
-//             down a Watch Tower and a keep.
+//             every pair of the units a faction can buy (the Veteran and the Mage too): bare, and
+//             (for any pair with a shooter, a thrower, or a helper in it) with a front line of
+//             conscripts on both sides. Then how much of each it takes to knock down a Watch Tower
+//             and a keep.
 //   siege     Every unit alone against a Watch Tower and a keep with nobody to help them, and how
 //             long siege parties (4 siege units and an escort of 8) take to knock down a keep.
 //   cards     Is each upgrade card worth taking? Mirror bots on the desert, one that always takes the
-//             card and one that never does. A cleaner answer than usage's "won when picked".
+//             card and one that never does. A cleaner answer than usage's "won when picked". The
+//             super's card (u_super) too: its taker sets it off, as any bot does.
 //   all       Every probe at a modest size. With --out <dir>, writes report.txt and report.json there.
 //
 // Options:
@@ -41,7 +46,7 @@
 //   --factions a,b    narrow the factions
 //   --difficulty L    the bots' level (default normal). styles and couch play all three unless this is given.
 //   --strategies a,b  narrow the styles probe, or the couch probe's lineups
-//   --cards a,b       narrow the cards probe (card ids, such as b_muster,u_building)
+//   --cards a,b       narrow the cards probe (card ids, such as b_muster,u_building,u_super)
 //   --budget N        money's worth on each side in the units probe's fights (default 800)
 //   --formation F     the units probe's fights: 'march' (default), strung out the way a party leaves its
 //                     gate, or 'block', four abreast and all together, as when a party meets a crowd at a post
@@ -200,6 +205,8 @@ function grid(head, rows, left = 1) {
 
 const SHORT = { elves: 'elv', dwarves: 'dwa', men: 'men', orcs: 'orc', woodland: 'woo', elementals: 'ele' };
 const unitLabel = (faction, key) => `${SHORT[faction] || faction}:${key}`;
+// Every kind a player puts up, in the order the build cards show them (a wall counts once).
+const KINDS = FACTIONS[FACTION_ORDER[0]].buildingOrder;
 
 const good = (g) => g && !g.error;
 const done = (g) => good(g) && g.kind !== 'unfinished';
@@ -737,6 +744,7 @@ async function pacingProbe(ctx) {
   lines.push(standsOn(t));
   const rows1 = [], rows2 = [], rows3 = [], rows4 = [], data = { size: N, maps: {} };
   const actionUse = {};   // action id -> { uses, minutes }
+  const superUse = {};    // super id -> { uses, minutes, players }, over the players who took its card
   for (const map of maps) {
     const mine = games.filter((g, i) => jobs[i].map === map).filter(good);
     const fin = mine.filter((g) => g.kind !== 'unfinished');
@@ -755,6 +763,12 @@ async function pacingProbe(ctx) {
       const a = actionUse[id] || (actionUse[id] = { uses: 0, minutes: 0, name: FACTIONS[p.faction].action.name });
       a.uses += p.stats.actions;
       a.minutes += p.fightT / 60;
+      if (!p.upgrades.u_super) continue;
+      const sid = FACTIONS[p.faction].super.id;
+      const s = superUse[sid] || (superUse[sid] = { uses: 0, minutes: 0, players: 0, name: FACTIONS[p.faction].super.name });
+      s.uses += p.stats.supers;
+      s.minutes += p.fightT / 60;
+      s.players++;
     }
     rows1.push([map, mine.length, clock(Math.min(...lens)), clock(quantile(lens, 0.25)), clock(median(lens)), clock(quantile(lens, 0.75)), clock(Math.max(...lens)),
       pct(k('conquest') / (mine.length || 1)), pct(k('time') / (mine.length || 1)), pct(k('draw') / (mine.length || 1)), mine.length - fin.length + (games.filter((g, i) => jobs[i].map === map).length - mine.length)]);
@@ -793,8 +807,13 @@ async function pacingProbe(ctx) {
   lines.push('');
   lines.push('How often each action is used, per player who has it, per 10 minutes of fighting:');
   lines.push(grid(['action', 'uses', 'per 10 min'], Object.entries(actionUse).map(([id, a]) => [`${a.name} (${id})`, a.uses, num((a.uses / (a.minutes || 1)) * 10)])));
+  lines.push('');
+  lines.push('And each super, per player who took its card, per 10 minutes of the whole game\'s fighting (the card comes after');
+  lines.push('round 3, so a super used at every chance shows well under its cooldown\'s rate):');
+  lines.push(grid(['super', 'players', 'uses', 'per 10 min'], Object.entries(superUse).map(([id, s]) => [`${s.name} (${id})`, s.players, s.uses, num((s.uses / (s.minutes || 1)) * 10)])));
   lines.push(...errorNotes(t));
   data.actions = actionUse;
+  data.supers = superUse;
   data.games = games;
   return { name: 'pacing', text: lines.join('\n'), data };
 }
@@ -808,13 +827,16 @@ async function usageProbe(ctx) {
   const fs = ctx.factions;
   const t = tally(games);
   const U = {};
-  for (const f of fs) U[f] = { players: 0, unitMoney: {}, units: {}, free: {}, buildMoney: {}, built: {}, cards: {} };
+  for (const f of fs) U[f] = { players: 0, unitMoney: {}, units: {}, free: {}, buildMoney: {}, built: {}, cards: {}, walls: { up: 0, lost: 0, broke: 0 }, supers: 0, superCards: 0 };
   for (const g of games) {
     if (!done(g)) continue;
     for (const p of g.players) {
       const u = U[p.faction];
       if (!u) continue;
       u.players++;
+      for (const k of ['up', 'lost', 'broke']) u.walls[k] += p.walls[k];
+      u.supers += p.stats.supers;
+      if (p.upgrades.u_super) u.superCards++;
       for (const [k, v] of Object.entries(p.spentUnits)) u.unitMoney[k] = (u.unitMoney[k] || 0) + v;
       for (const [k, v] of Object.entries(p.bought)) u.units[k] = (u.units[k] || 0) + v;
       for (const [k, v] of Object.entries(p.free)) u.free[k] = (u.free[k] || 0) + v;
@@ -839,19 +861,34 @@ async function usageProbe(ctx) {
   const keys = (f) => FACTIONS[f].unitOrder.filter((k) => FACTIONS[f].units[k].buyable);
   const totalU = (f) => sum(Object.values(U[f].unitMoney)) || 1;
   const rowsU = [];
-  for (let i = 0; i < 8; i++) {
-    const label = i < 5 ? UNIT_KEYS[i] : `special ${i - 4}`;
-    rowsU.push([label, ...fs.map((f) => { const k = keys(f)[i]; return k ? `${i >= 5 ? `${k} ` : ''}${pct((U[f].unitMoney[k] || 0) / totalU(f))}` : '-'; })]);
+  // The common units by key, then each faction's specials in its own order, named.
+  const nc = UNIT_KEYS.length;
+  for (let i = 0; i < Math.max(...fs.map((f) => keys(f).length)); i++) {
+    const label = i < nc ? UNIT_KEYS[i] : `special ${i - nc + 1}`;
+    rowsU.push([label, ...fs.map((f) => { const k = keys(f)[i]; return k ? `${i >= nc ? `${k} ` : ''}${pct((U[f].unitMoney[k] || 0) / totalU(f))}` : '-'; })]);
   }
   rowsU.push(['units bought a game', ...fs.map((f) => num(sum(Object.values(U[f].units)) / (U[f].players || 1)))]);
   rowsU.push(['free troops a game', ...fs.map((f) => num(sum(Object.values(U[f].free)) / (U[f].players || 1)))]);
   lines.push(grid(['', ...fs], rowsU));
   lines.push('');
-  lines.push('Buildings finished, per player per game (and the share of building money each took):');
-  lines.push(grid(['', ...fs], ['barracks', 'tower', 'mine', 'special'].map((k) => [k, ...fs.map((f) => {
+  lines.push('Buildings finished, per player per game (and the share of building money each took). A wall counts once,');
+  lines.push('when its last gate is up:');
+  lines.push(grid(['', ...fs], KINDS.map((k) => [k, ...fs.map((f) => {
     const total = sum(Object.values(U[f].buildMoney)) || 1;
     return `${num((U[f].built[k] || 0) / (U[f].players || 1))} (${pct((U[f].buildMoney[k] || 0) / total)})`;
   })])));
+  lines.push('');
+  lines.push('Walls and supers, per player per game. Walls put up, lost (knocked down by others, or with the keep), and');
+  lines.push('broken (others\' walls this player knocked down). Supers set off, by everyone, then by those who had the card.');
+  const per = (f, n) => num(n / (U[f].players || 1));
+  lines.push(grid(['', ...fs], [
+    ['walls put up', ...fs.map((f) => per(f, U[f].walls.up))],
+    ['walls lost', ...fs.map((f) => per(f, U[f].walls.lost))],
+    ['walls broken', ...fs.map((f) => per(f, U[f].walls.broke))],
+    ['supers set off', ...fs.map((f) => per(f, U[f].supers))],
+    ['  with the card', ...fs.map((f) => `${num(U[f].supers / (U[f].superCards || 1))} (${U[f].superCards})`)],
+    ['the super', ...fs.map((f) => FACTIONS[f].super.id)],
+  ]));
   lines.push('');
   lines.push('Upgrade cards, all factions together. "Won when picked" against "won when offered and passed over" is a hint, not proof:');
   lines.push('bots pick by the situation they are in, and a player who is winning may simply pick differently.');
@@ -865,7 +902,6 @@ async function usageProbe(ctx) {
       for (const k of ['w', 'd', 'l', 'n']) { a.whenPicked[k] += c.whenPicked[k]; a.whenPassed[k] += c.whenPassed[k]; }
     }
   }
-  const cardName = (id) => (UPGRADES[id].name || (id.startsWith('u_') ? `unlock ${id.slice(2).replace(/(\d)$/, ' $1')}` : id === 's_static' ? 'stronger static' : id === 's_action' ? 'stronger action' : id));
   lines.push(grid(['card', 'name', 'offered', 'picked', 'pick rate', 'won when picked', 'won when passed over', 'gap'],
     UPGRADE_ORDER.map((id) => {
       const a = all[id];
@@ -877,7 +913,7 @@ async function usageProbe(ctx) {
   lines.push('Pick rate (picked when offered), by faction. For unlock cards the unit or building is named:');
   lines.push(grid(['card', ...fs], UPGRADE_ORDER.map((id) => [id, ...fs.map((f) => {
     const c = U[f].cards[id];
-    const tail = id.startsWith('u_') ? ` ${unlockKey(f, id) || '?'}` : '';
+    const tail = UPGRADES[id].kind !== 'boost' ? ` ${unlockKey(f, id) || '?'}` : '';
     return c && c.timesOffered ? `${pct(c.timesPicked / c.timesOffered)}${tail}` : `-${tail}`;
   })])));
   // Flags.
@@ -885,8 +921,9 @@ async function usageProbe(ctx) {
   for (const f of fs) {
     const never = keys(f).filter((k) => !U[f].units[k]);
     if (never.length) flags.push(`${f} never bought: ${never.join(', ')}.`);
-    const neverB = ['barracks', 'tower', 'mine', 'special'].filter((k) => !U[f].built[k]);
+    const neverB = KINDS.filter((k) => !U[f].built[k]);
     if (neverB.length) flags.push(`${f} never built: ${neverB.join(', ')}.`);
+    if (U[f].superCards && !U[f].supers) flags.push(`${f} took the super's card ${U[f].superCards} times, and never set it off.`);
     const neverC = UPGRADE_ORDER.filter((id) => U[f].cards[id] && U[f].cards[id].timesOffered > 0 && U[f].cards[id].timesPicked === 0);
     if (neverC.length) flags.push(`${f} never picked, though offered: ${neverC.map((id) => `${id} (${U[f].cards[id].timesOffered} times)`).join(', ')}.`);
     const scarce = keys(f).filter((k) => U[f].units[k] && (U[f].unitMoney[k] || 0) / totalU(f) < 0.02);
@@ -900,11 +937,28 @@ async function usageProbe(ctx) {
   return { name: 'usage', text: lines.join('\n'), data: { factions: U, cards: all, flags } };
 }
 
+// What an unlock card opens up for a faction: a unit key, a building kind, or for the super's card
+// the super's id. null for a boost.
 function unlockKey(f, id) {
   const fac = FACTIONS[f];
+  if (UPGRADES[id] && UPGRADES[id].kind === 'super') return fac.super.id;
   for (const key of fac.unitOrder) if (fac.units[key].unlock === id) return key;
   for (const kind of fac.buildingOrder) if (fac.buildings[kind].unlock === id) return kind;
   return null;
+}
+
+// The key a bot's taste for a card goes by (bots.js, cardScore): an unlock card's unit or building,
+// and for any other card (the super's too) the card's own id.
+function tasteKey(f, id) {
+  return UPGRADES[id] && UPGRADES[id].kind === 'unlock' ? unlockKey(f, id) : id;
+}
+
+// A card's name in the tables: a boost's own, else what it unlocks.
+function cardName(id) {
+  if (UPGRADES[id].name) return UPGRADES[id].name;
+  if (UPGRADES[id].kind === 'super') return 'the super';
+  if (id.startsWith('u_')) return `unlock ${id.slice(2).replace(/(\d)$/, ' $1')}`;
+  return id === 's_static' ? 'stronger static' : id === 's_action' ? 'stronger action' : id;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1172,7 +1226,7 @@ async function cardsProbe(ctx) {
   const ids = ctx.cards || UPGRADE_ORDER;
   const jobs = [], metas = [];
   for (const id of ids) for (const f of fs) for (const flip of [0, 1]) for (let g = 0; g < N; g++) {
-    const key = id.startsWith('u_') ? unlockKey(f, id) : id;
+    const key = tasteKey(f, id);
     const yes = { pickSense: 1, taste: { [key]: 50 } }, no = { pickSense: 1, taste: { [key]: -50 } };
     jobs.push(ctx.match({ map: 'desert', factions: [f, f], levels: ctx.difficulty, seatTunes: flip ? [no, yes] : [yes, no], seed: seedFor(ctx.seed, 'cards', id, f, flip, g) }));
     metas.push({ id, f, yes: flip ? 1 : 0 });
@@ -1199,7 +1253,7 @@ async function cardsProbe(ctx) {
       taken += g.players[m.yes].picks.filter((x) => x === id).length;
       n++;
     });
-    const name = UPGRADES[id].name || (id.startsWith('u_') ? `unlock ${id.slice(2).replace(/(\d)$/, ' $1')}` : id === 's_static' ? 'stronger static' : id === 's_action' ? 'stronger action' : id);
+    const name = cardName(id);
     const flag = share(r) > 0.65 ? 'must-pick?' : share(r) < 0.35 ? 'trap?' : '';
     rows.push([id, name, r.n, pct(share(r)), span(interval(r)), num(n ? taken / n : null), fs.map((f) => pct(share(byF[f]))).join(' '), flag]);
     data.cards[id] = { ...r, share: share(r), interval: interval(r), taken: n ? taken / n : null, byFaction: byF };

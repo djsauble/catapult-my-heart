@@ -29,17 +29,20 @@
 //   stay readable at any zoom: a moonlit or lightning wash, zone names, party pennants, health bars
 //   (a building going up gets a progress bar), status marks (and a lunch box over every unit of a
 //   player whose Packed Lunch is out), order flags, floating words and speech bubbles, a sign on the
-//   edge for each party out of sight, alerts, other humans' cursors, and the action ring at this
-//   player's cursor (the super's, with the super in hand). Signs that must be seen keep clear of the
-//   HUD (see safeArea).
+//   edge for each party out of sight, alerts, the gates' health bars again (on top: they are the
+//   only sign of how hurt a wall is), the action's and the super's rings at this player's cursor
+//   while each is ready (only the one in hand, with one in hand), and other humans' cursors. Signs
+//   that must be seen keep clear of the HUD (see safeArea).
 //
 // WALLS. A wall (game.walls) is a footing on the ground, its gates (buildings of kind 'wall', drawn
 // like any building), and short pieces stood round the ring between the gates. Where the pieces go
 // is worked out once for each zone and faction (from game.wallPlan) and kept. They rise with
 // wall.built and crack with the worst-hurt gate. When a wall falls, fx.breaches says so, and its
-// pieces tumble in a wave from the gate that broke. The Wall card in hand (view.armed.key 'wall')
+// pieces tumble in a wave from the gate that broke. Props in a wall's line go when it goes up, and
+// stay gone. The Wall card in hand (view.armed.key 'wall')
 // lights the rings this player could wall, and view.hoverZone's ring strongly: lime, with a ghost
-// of the wall and its gates, if it can be walled; red, with its gates marked, if not.
+// of the wall and its gates, if it can be walled; red, with its gates marked, if not (but not
+// over a wall of our own, which just shows).
 //
 // Speed: everything is culled to the window, only what is visible is sorted, and every small
 // picture is drawn once and blitted after that. Nothing here throws because of odd game state:
@@ -585,6 +588,12 @@ export function createRenderer(canvas) {
   const pOpts = { built: 1, hurt: 0, variant: 0, scale: 1, alpha: 1 };
   const lunchOn = [];                 // player id -> Packed Lunch is out, this frame
   const wrapSeen = new Map();         // building id -> when it was first seen in vines
+  // Scenery in a wall's line. terrain.js keeps props off a zone's edge, but a wall stands
+  // RULES.wall.pad farther out, so a tree or a rock could stand up through it. Once a zone has had
+  // a wall this game, the props along its ring are gone for good: the builders cleared the way.
+  const walledOnce = new Set();       // zone indexes that have had a wall this game
+  const cleared = new Set();          // the props taken away for a wall
+  const WALL_CLEAR = 34;              // world units each side of the ring, plus half a prop's radius
 
   function complain(what, err) {
     if (told.has(what)) return;
@@ -624,6 +633,15 @@ export function createRenderer(canvas) {
     const p = game && game.players ? game.players[owner] : null;
     return p && Number.isInteger(p.color) ? p.color : (Number.isInteger(owner) ? owner : -1);
   };
+
+  // Takes away the props whose foot is in zone zi's wall's line.
+  function clearWallLine(zi) {
+    const plan = plans[zi];
+    if (!terrain || !plan || !(plan.r > 0) || !Number.isFinite(plan.x)) return;
+    for (const p of terrain.props) {
+      if (Math.abs(Math.hypot(p.x - plan.x, p.y - plan.y) - plan.r) < WALL_CLEAR + 0.5 * (p.r || 0)) cleared.add(p);
+    }
+  }
 
   function entry(i) {
     let e = pool[i];
@@ -718,7 +736,7 @@ export function createRenderer(canvas) {
     terrain = null; minimap = null; tallest = -1;
     game = g || null;
     wasBuilt.clear();
-    layouts.clear(); wrapSeen.clear();
+    layouts.clear(); wrapSeen.clear(); walledOnce.clear(); cleared.clear();
     fx = createFx({ seed, theme: game && game.map ? game.map.theme : 'meadow' });
     plans = game && typeof game.wallPlan === 'function' && Array.isArray(game.zones) ? game.zones.map((z, i) => game.wallPlan(i)) : [];
     if (!game) return;
@@ -748,6 +766,11 @@ export function createRenderer(canvas) {
     if (game) for (const p of game.players) lunchOn.push(!!(p.super && p.super.id === 'lunch' && p.super.active > 0));
     if (wrapSeen.size) for (const id of wrapSeen.keys()) { const b = game && game.buildingById ? game.buildingById(id) : null; if (!b || !(b.wrapT > 0)) wrapSeen.delete(id); }
     if (game && game.spots) for (const s of game.spots) if (s.building !== null && s.building !== undefined) wasBuilt.add(s.index);
+    if (game && game.walls && game.walls.length) {
+      for (const w of game.walls) {
+        if (w && Number.isInteger(w.zone) && !walledOnce.has(w.zone)) { walledOnce.add(w.zone); clearWallLine(w.zone); }
+      }
+    }
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;
@@ -856,8 +879,15 @@ export function createRenderer(canvas) {
     if (me !== null) {
       fenced('party marks', () => drawPartyMarks(S));
       fenced('alerts', () => drawAlerts(S));
-      fenced('action ring', () => drawActionRing(S));
     }
+    // A gate's bar is the only sign of how hurt its wall is, and the speech bubbles and alert
+    // marks of a fight at a gate crowd over it, so the gates' bars go again, on top.
+    if (g.walls && g.walls.length) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalAlpha = 1;
+      fenced('gate bars', () => drawBars(S, true));
+    }
+    if (me !== null) fenced('action ring', () => drawActionRing(S));
     fenced('cursors', () => drawCursors(S, views || seenViews));
     ctx.restore();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1059,11 +1089,16 @@ export function createRenderer(canvas) {
   // ---- placing a wall ------------------------------------------------------------------------------
 
   const armedWall = (view) => !!(view.armed && view.armed.kind === 'building' && view.armed.key === 'wall');
+  const ownWall = (g, zi, me) => {
+    const z = g.zones[zi];
+    const w = z && z.wall !== null && z.wall !== undefined ? (g.walls || []).find((x) => x && x.id === z.wall) : null;
+    return !!w && w.owner === me;
+  };
 
   // The Wall card in hand: every zone this player could wall now gets a soft ring where the wall
   // would stand, with a little arch where each gate would go. The zone under the cursor
   // (view.hoverZone) gets a strong ring: lime over a ghost of the wall itself if it can be walled,
-  // red with red arches if not.
+  // red with red arches if not, and none over a wall of our own (one just put up is no refusal).
   function drawWallPlans(S) {
     const { g, view, me, wr } = S;
     if (typeof g.canWall !== 'function') return;
@@ -1078,6 +1113,8 @@ export function createRenderer(canvas) {
       const hover = hz === zi;
       const can = g.canWall(me, zi);
       if (!can.ok && !hover) continue;
+      // Our own wall, likely just put up: it is there to see, and no red "no" ring goes over it.
+      if (!can.ok && can.reason === 'walled' && ownWall(g, zi, me)) continue;
       if (!hover) {
         ctx.globalAlpha = 0.5 + 0.3 * pulse;
         ctx.setLineDash([22, 16]); ctx.lineDashOffset = -time * 18;
@@ -1533,6 +1570,7 @@ export function createRenderer(canvas) {
       if (p.y - tallest > y1) break;   // sorted by y: nothing after this can reach up into the window
       if (p.y - p.h + 12 > y1) continue;
       if (p.y + 12 < y0 || p.x + p.w / 2 < x0 || p.x - p.w / 2 > x1) continue;
+      if (cleared.size && cleared.has(p)) continue;   // in a wall's line
       const e = entry(n++); e.y = p.y; e.t = 0; e.o = p; list.push(e);
       stats.props++;
     }
@@ -1946,12 +1984,14 @@ export function createRenderer(canvas) {
     ctx.fillRect(x, y, fw, Math.max(1, h * 0.34));
   }
 
-  function drawBars(S) {
+  // gatesOnly: just the gates' bars (a wall's gates are buildings of kind 'wall'), drawn again last.
+  function drawBars(S, gatesOnly = false) {
     const { g, view, me, zoom, ox, oy, k, ts } = S;
     const hoverB = view.hoverBuilding;
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     for (const b of visBuildings) {
+      if (gatesOnly && b.kind !== 'wall') continue;
       const isKeep = b.kind === 'keep';
       const built = Number.isFinite(b.built) ? clamp(b.built, 0, 1) : 1;
       const going = built < 1;
@@ -2005,6 +2045,7 @@ export function createRenderer(canvas) {
         }
       }
     }
+    if (gatesOnly) return;
     const cu = S.cursorUnit;
     for (const u of visUnits) {
       if (!(u.hp < u.maxHp - 0.5) && u !== cu) continue;
@@ -2201,26 +2242,33 @@ export function createRenderer(canvas) {
     ctx.globalAlpha = 1;
   }
 
-  // The circle the action would cover, at the cursor, while it is ready. With the super in hand
-  // (view.aimingSuper), the super's circle instead, in gold, if it has one.
+  // The circles the action and the super would cover, at the cursor, while each is ready: the
+  // action's in the player's color, the super's (once its card is taken, if it has one) in gold.
+  // Its button sets it off where the cursor is, so the circle shows before it is picked up too.
+  // With one of them in hand (view.aiming, view.aimingSuper), only that one's.
   function drawActionRing(S) {
-    const { g, view, me, zoom, ox, oy } = S;
+    const { g, view, me } = S;
     const p = g.players[me];
     if (!p || !p.alive || g.phase !== 'fight') return;
-    const sp = view.aimingSuper ? p.super : null;
-    const what = sp || p.action;
-    if (!what || !(what.cooldown <= 0) || !(what.radius > 0)) return;
     const cur = view.cursor;
     if (!cur || !Number.isFinite(cur.x) || !Number.isFinite(cur.y)) return;
+    const holding = view.aiming ? (view.aimingSuper ? 'super' : 'action') : null;
+    if (holding !== 'super') aimRing(S, p.action, false);
+    if (holding !== 'action' && p.super && p.super.unlocked) aimRing(S, p.super, true);
+  }
+
+  function aimRing(S, what, gold) {
+    const { view, me, zoom, ox, oy } = S;
+    if (!what || !(what.cooldown <= 0) || !(what.radius > 0)) return;
     const c = colorAt(colors[me] ?? me);
-    const sx = ox + cur.x * zoom, sy = oy + cur.y * zoom, r = what.radius * zoom;
+    const sx = ox + view.cursor.x * zoom, sy = oy + view.cursor.y * zoom, r = what.radius * zoom;
     ctx.globalAlpha = 0.55;
-    ctx.setLineDash(sp ? [18, 9] : [12, 9]);
+    ctx.setLineDash(gold ? [18, 9] : [12, 9]);
     ctx.lineDashOffset = -time * 24;
-    ctx.lineWidth = sp ? 6 : 4.5; ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = gold ? 6 : 4.5; ctx.strokeStyle = OUTLINE;
     ctx.beginPath(); ctx.arc(sx, sy, r, 0, TAU); ctx.stroke();
     ctx.globalAlpha = 0.85;
-    ctx.lineWidth = sp ? 3.5 : 2.5; ctx.strokeStyle = sp ? '#f2c230' : c.light;
+    ctx.lineWidth = gold ? 3.5 : 2.5; ctx.strokeStyle = gold ? '#f2c230' : c.light;
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;

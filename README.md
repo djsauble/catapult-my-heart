@@ -60,7 +60,8 @@ A few more:
 - While you pick a road, LB and RB (Q and E) show you the other roads.
 - Press a party's button once, and RT sends only that party to the cursor.
 - In a fight, Back is the super, so it does not pause. Start does. On the keyboard, Tab still pauses and shows the controls.
-- RT on the action or the super's badge picks it up, and the next RT sets it off at the cursor.
+- RT on the action or the super's badge picks it up, and the next RT sets it off at the cursor. A super that works anywhere goes off at once.
+- Overgrowth and Gerald land at the cursor, and are never spent where they would find no enemy building. The hint line says where to point them, and the gold circle shows Overgrowth's reach.
 - Push the cursor past the edge of your window, and the window scrolls. The mouse does the same at the edge.
 - The little map is in the top right. Point at it and press RT, or click it, to jump there.
 - Between rounds, left and right choose a card, and A takes it. On the keyboard, Space or Enter takes it, or click one.
@@ -86,10 +87,10 @@ And the new toys:
 | Faction | Veteran and mage | Wall | Second special building | Super |
 | --- | --- | --- | --- | --- |
 | Elves | Oakshield and Moonweaver | Thorn Hedge | **Fletchery.** Shooters, towers, and the keep do more harm. | **Moonrise.** Every unit on your side, wherever it is, is mended all the way. |
-| Dwarves | Greybeard and Runebeard | Stone Wall | **Mason's Hut.** Mends your other buildings near it. | **Gerald.** Gerald the mole pops up at the cursor and knocks buildings about for a while, then tunnels home. |
-| Men | Veteran and Wizard | Castle Wall | **Snack Bar.** Now and then, a unit sent home grabs a snack here and pops back into its party. | **Packed Lunch.** For a few seconds, none of your units can be sent home. |
+| Dwarves | Graybeard and Runebeard | Stone Wall | **Mason's Hut.** Mends your other buildings near it. | **Gerald.** Gerald the mole pops up at the cursor and knocks buildings about for a while, then tunnels home. |
+| Men | Veteran and Wizard | Castle Wall | **Snack Bar.** Now and then, a unit sent home grabs a snack here and pops back into its party. One is plenty. | **Packed Lunch.** For a few seconds, none of your units can be sent home. |
 | Orcs | Bruiser and Shaman | Spiky Fence | **Rude Totem.** Enemies near it hit softer. It makes faces at them. | **The Whole Family.** Twelve free Grunts pour out of your gate and march on the nearest enemy keep. |
-| Woodland Creatures | Badger and Wise Toad | Bramble Ring | **Scarecrow.** Very sturdy. Enemies who can see it go for it first. | **Overgrowth.** Vines wrap the enemy buildings in a big circle, and they do nothing for a while. |
+| Woodland Creatures | Badger and Wise Toad | Bramble Ring | **Scarecrow.** Very sturdy. Enemies near it go for it first, unless they are busy fighting. | **Overgrowth.** Vines wrap the enemy buildings in a big circle, and they do nothing for a while. Mines dig on. |
 | Elementals | Crag and Wisp | Ring of Rocks | **Humming Crystal.** Your action and your super come back sooner. | **Static Shock.** Every enemy unit on the map gets a jolt, and stands there stunned. |
 
 The title page shows each faction's gift, action, super, and specials as you pick, and the pause card reminds you.
@@ -108,12 +109,12 @@ People can sit on either side, so two people can play each other as well as play
 ## How a game goes
 
 - **Rounds.** A game is twelve rounds of two minutes of fighting.
-- **Cards.** After each round the world stands still, and everyone picks one of three cards. Unlock cards bring a new unit, or one of your two special buildings. Boost cards make what you have better: sharper, tougher, faster, cheaper, or richer. One card makes your always-on gift stronger, and one does the same for your action. After round 3, everyone who has not got their super is offered it as the first card, and it stays on offer until it is taken. Bots pick at once. People get half a minute, and anyone who has not picked by then gets the first card.
+- **Cards.** After each round the world stands still, and everyone picks one of three cards. Unlock cards bring a new unit, or one of your two special buildings. Boost cards make what you have better: sharper, tougher, faster, cheaper, or richer. One card makes your always-on gift stronger, and one does the same for your action. After round 3, everyone who has not got their super is offered it as the first card, and it is the first card after every round until it is taken. Bots pick at once. People get half a minute, and anyone who has not picked by then gets the first card.
 - **Money.** It grows by itself, for everyone. Mines dig more. Knocking down a building pays a bounty, and knocking down a keep pays a big one.
 - **War parties.** You have three, on B, Y, and X. A unit you buy waits in a party at home until that party marches. Then the party follows its road and fights what it meets on the way. RT sends your parties to the cursor instead.
 - **Barracks.** A barracks sends out a free soldier every few seconds. It sends them down a road at an enemy, or into one of your parties to wait. Point at it and press RT to change which.
 - **Zones.** You can only build on a spot in a zone you own. The zone around your keep is always yours. Stand in any other zone with no enemies about, and in a few seconds it is yours. To take one from somebody, knock down what they built in it first.
-- **Walls.** A wall goes around a whole zone you own, with a gate wherever a road comes in. Each wall costs more than the last. Your units walk through the gates. Enemies cannot get in until they knock a gate down, and when one gate falls, the whole wall falls over. Arrows, rocks, and hexes fly over the top, and a unit with a sword goes for a gate.
+- **Walls.** A wall goes around a whole zone you own, with a gate wherever a road comes in, and the builders clear the trees and rocks in its way. Each wall costs more than the last. Your units walk through the gates. Enemies cannot get in until they knock a gate down, and when one gate falls, the whole wall falls over. Arrows, rocks, and hexes fly over the top, and a unit with a sword goes for a gate.
 - **Supers.** Once its card is taken, a super is ready a little later. Back (R on the keyboard) sets it off at the cursor. Then it needs a long rest.
 - **Keeps.** Every player has one, and it shoots back. Siege is slow, but buildings do not like it one bit.
 - **Sleeping on a friend's couch.** If your keep falls but a friend's still stands, you are not out. You sleep on their couch. Your parties leave from their keep now, and your money comes a bit slower. Whatever you built at home falls with your keep. A side with no keep standing is out.
@@ -172,7 +173,7 @@ npm run balance -- styles      # one probe, at full size
 npm run balance -- factions --games 2   # a quick look, with fewer games
 ```
 
-`npm run smoke -- --only keys,pad` walks only some of it: `title`, `keys`, `pad`, `four`, `three`, `cards`, `super`, `couch`, and `demos`.
+`npm run smoke -- --only keys,pad` walks only some of it: `title`, `seats`, `keys`, `pad`, `four`, `three`, `cards`, `super`, `couch`, and `demos`.
 
 The balance tool plays the game thousands of times with no screen, and says what looks lopsided. Its probes:
 
@@ -213,7 +214,7 @@ The pages in `tools/` show one piece of the game at a time. Open them on `npm st
 | `mapview.html` | A map as a plain diagram: roads, zones, each seat's routes, and where each zone's wall and gates would go |
 | `worldview.html` | A battle, as the renderer draws it, with no buttons on top. It can wall every zone (`&wall=1`), knock a wall down (`&breach=1`), set off supers (`&super=all`), and hold the Wall card (`&armed=wall`). |
 | `hudview.html` | The buttons and panels on top, with a small game to try them in. `&armed=wall`, `&hover=super`, and `&ready=1` show the new bits. |
-| `lobbyview.html` | The title page, the pause card, and the ending. `&faction=orcs&super=1` shows the pause card's super line. |
+| `lobbyview.html` | The title page, the pause card, and the ending. `&faction=orcs&super=1` shows the pause card's super line, and `&super=next` the line for one not yet taken after round 3. |
 | `jukebox.html` | Every song and sound. `?check=1` checks the whole mix, and `?check=sfx` only the sound effects. |
 
 For a picture of any page, `node tools/shot.mjs "/index.html?demo=snow&t=60" out.png` takes a screenshot in headless Chrome. `tools/browser.mjs` drives a page with keys, clicks, and a fake gamepad, and `tools/match.mjs` plays one whole game in Node and says how it went.

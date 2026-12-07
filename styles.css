@@ -199,9 +199,17 @@ body { line-height: 1.3; -webkit-font-smoothing: antialiased; }
 .teams.is-tight .seat-specials canvas { width: 1.75rem; height: 1.75rem; }
 .teams.is-tight .seat-hint { display: none; }
 .teams.is-tight .seat-status { font-size: 0.9rem; }
-/* Compact and still too tall (three seats a team on a 720p screen): each of a seat's lines (always,
-   its button, and its super) keeps to one line, cut short. The whole line is in its title. */
-.teams.is-packed .seat-lines li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Compact and still too tall (three seats a team on a 16:9 screen, with the super's line): packed.
+   Leave goes beside Ready, the specials go under them as pictures (lobby.js), beside the who line
+   and the name, and the lines get a little smaller. Every word of them still shows: a gamepad has
+   no mouse to rest on a cut line. */
+.teams.is-packed .seat-side { display: grid; grid-template-columns: auto auto; align-items: center; justify-items: end; gap: 0.15rem 0.6rem; }
+.teams.is-packed .seat-side .seat-specials { grid-column: 1 / -1; flex-wrap: nowrap; overflow: visible; gap: 0.3rem; }
+.teams.is-packed .seat-side .seat-specials canvas { width: 1.5rem; height: 1.5rem; }
+.teams.is-packed .seat-lines { font-size: 0.84rem; line-height: 1.17; }
+/* Packed and still too tall: each of a seat's lines (always, its button, and its super) keeps to
+   one line, cut short. The whole line is in its title. */
+.teams.is-cut .seat-lines li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .who-foot { display: flex; align-items: stretch; gap: 1.2rem; }
 .difficulty { display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem 0.9rem; }

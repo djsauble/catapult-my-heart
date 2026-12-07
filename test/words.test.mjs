@@ -359,7 +359,8 @@ const SUPER_SAYS = {
     desc: [[s.count, 'count']],
     holds: [[!!f.units[s.unit] && s.desc.includes(f.units[s.unit].name), 'the units it names']],
   }),
-  overgrowth: (s) => ({ desc: [[s.duration, 'duration'], [s.keepDuration, 'keepDuration']], holds: [[s.radius > 0, 'a circle']] }),
+  // A wrapped mine still digs (game.js), so the words say so, or a child aims the vines at mines for nothing.
+  overgrowth: (s) => ({ desc: [[s.duration, 'duration'], [s.keepDuration, 'keepDuration']], holds: [[s.radius > 0, 'a circle'], [/\bmines dig on\b/i.test(s.desc), 'mines dig on']] }),
   shock: (s) => ({ desc: [[s.stun, 'stun']], holds: [[s.dmg > 0 && s.radius === 0, 'a jolt, everywhere on the map']] }),
 };
 
@@ -440,7 +441,10 @@ test('every building card says the numbers the rules use, from the first second 
     say('tower', []);
     say('keep', []);
     // A wall says what it does, and no numbers: its price and its gates' health change with the rules.
+    // It says that one gate down takes the whole wall with it (game.js), since the info box is all
+    // a player reads about it.
     say('wall', [], /\bgate/.test(b.wall.desc) ? [[RULES.wall.gateRadius > 0 && b.wall.hp > 0, 'gates to break']] : []);
+    if (!/\bthe whole wall falls\b/.test(b.wall.desc)) problems.push(`${f.name} ${b.wall.name} (wall) does not say that the whole wall falls with one gate`);
     const t = b.special.traits, s = b.special.shoots;
     const says = [], holds = [];
     if (t.healAura) says.push([t.healAura.rate, 'healAura.rate']);
@@ -464,8 +468,10 @@ test('every building card says the numbers the rules use, from the first second 
     if (t2.scare) holds2.push([t2.scare.range > 0 && t2.scare.seconds > 0 && RULES.status.weak < 1, 'enemies near it hit softer']);
     if (t2.decoy) holds2.push([t2.decoy > 0 && b.special2.hp > b.tower.hp, 'a sturdy thing enemies go for first']);
     if (t2.quicken) says2.push([t2.quicken, 'quicken']);
-    // These do not stack, and say so.
-    if (/one is plenty/i.test(d2)) holds2.push([!!(t2.volley || t2.quicken), 'one is enough']);
+    // These do not stack, and say so; the rest do, and do not. A parent who builds a second
+    // Snack Bar in the hope of more snacks pays for nothing.
+    const once = !!(t2.volley || t2.quicken || t2.snack);
+    if (once !== /one is plenty/i.test(d2)) problems.push(`${f.name} ${b.special2.name} (special2) ${once ? 'does not stack, so it must say' : 'stacks, so it may not say'} "One is plenty."`);
     say('special2', says2, holds2);
   }
   noProblems(problems);
@@ -581,7 +587,7 @@ test("a faction's words name only its own units, and the shared cards name nobod
 });
 
 // American words, and nothing grim. Nobody dies in this game: they go home for a snack.
-const BRITISH = /\b(colour|favour|armour|honour|defence|behaviour|centre|metre|mum|jumpers?|plasters?|sweets|trousers|biscuits?|lorry|rubbish|fortnight|oi|oven gloves|all round|off bang|gone to ground|tastes of)\b/i;
+const BRITISH = /\b(grey\w*|colour|favour|armour|honour|defence|behaviour|centre|metre|mum|jumpers?|plasters?|sweets|trousers|biscuits?|lorry|rubbish|fortnight|oi|oven gloves|all round|off bang|gone to ground|tastes of)\b/i;
 const GRIM = /\b(dead|death|die|dies|died|dying|kill|kills|killed|killing|blood|bloody|bleed|skulls?|corpses?|graves?|murder|bones|gore|slain|slay)\b/i;
 
 test('every word a player reads is American, and kind', () => {

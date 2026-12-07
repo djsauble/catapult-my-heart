@@ -2,7 +2,7 @@
 // the game itself. It presses real keys, clicks a real mouse, and pushes fake gamepads.
 //
 //   npm run smoke
-//   node tools/smoke.mjs [--out shots] [--only title,keys,pad,four,three,cards,super,couch,demos] [--speed 20] [--at-once 3]
+//   node tools/smoke.mjs [--out shots] [--only title,seats,keys,pad,four,three,cards,super,couch,demos] [--speed 20] [--at-once 3]
 //
 // Each check prints one line, ok or FAIL. A screenshot of each step goes in --out (shots/ by
 // default, which git ignores). The exit code is 1 if any check failed or any page had an error.
@@ -15,10 +15,13 @@
 // What it walks:
 //   title    the title page, with a game going on behind it; the keyboard goes from the maps to
 //            the seats, sits down, readies up, waits out the count of three, and plays. Sound on.
+//   seats    the seats on Mount Kaboom at 720p, three people on one team, every faction trio:
+//            every word of every seat shows, and no seat runs under the footer
 //   keys     ?play=meadow&humans=1&rich=1: the keyboard builds a mine and the second special
 //            building, walls home, recruits two into party B and a Veteran and a Mage into party Y,
 //            marches them, sends everyone somewhere, uses the action and the super (R), and pauses
-//            and carries on. All sixteen cards fit the window.
+//            and carries on. All sixteen cards fit the window. Pointed at the zone it just walled,
+//            the Wall card says to point at another, not "no".
 //   pad      ?play=meadow&humans=2: a gamepad does most of that as human 2, the super on Back (which
 //            does not pause), then wanders off
 //   four     ?play=volcano&humans=4: four windows, and each one follows its own player, with all
@@ -336,6 +339,46 @@ await section('title', async (open) => {
   return g;
 });
 
+// ---- the seats, three to a team ---------------------------------------------------------------------
+
+// Each seat's words: what it shows, how many of its lines are cut short, and whether any seat runs
+// under the footer.
+const SEATS = `
+  const t = document.querySelector('.teams');
+  const foot = document.querySelector('.who-foot').getBoundingClientRect().top;
+  const seats = [...[...document.querySelectorAll('.team')][0].querySelectorAll('.seat.is-taken')];
+  return {
+    names: seats.map((s) => s.querySelector('.seat-name span').textContent).join('/'),
+    squeeze: t.className.replace(/^teams teams-[0-9] ?/, ''),
+    cut: [...document.querySelectorAll('.seat-lines li')].filter((li) => li.scrollWidth > li.clientWidth + 1).length,
+    under: [...document.querySelectorAll('.seat')].filter((s) => s.getBoundingClientRect().bottom > foot + 0.5).length,
+  };`;
+
+await section('seats', async (open) => {
+  // A gamepad has no mouse to rest on a line cut short, so every word must show.
+  const g = await open('/tools/lobbyview.html?screen=who&map=volcano&humans=4&mute=1&seed=7', { width: 1280, height: 720 });
+  await g.until('return !!document.querySelector(".teams") && !!window.lv', 3000);
+  await g.page.wait(300);
+  const first = await g.ev(SEATS);
+  check(first.squeeze.includes('is-tight') && first.cut === 0 && first.under === 0, `three on a team: every word shows (${first.names}, ${first.squeeze}, ${first.cut} cut, ${first.under} under the footer)`);
+  await g.shot('03-seats-kaboom');
+  // Every trio: the keyboard turns the first seat, and gamepads 1 and 2 the others.
+  const bad = [];
+  for (let a = 0; a < 6; a++) {
+    for (let b = 0; b < 6; b++) {
+      for (let c = 0; c < 6; c++) {
+        const r = await g.ev(SEATS);
+        if (r.cut || r.under) bad.push(`${r.names} (${r.cut} cut, ${r.under} under)`);
+        await g.ev('lv.tap(1, "right")'); await g.page.wait(25);
+      }
+      await g.ev('lv.tap(0, "right")'); await g.page.wait(25);
+    }
+    await g.page.key('ArrowRight'); await g.page.wait(25);
+  }
+  check(bad.length === 0, `and for every trio of factions${bad.length ? `: ${bad.slice(0, 4).join('; ')}` : ''}`);
+  return g;
+});
+
 // ---- the keyboard and mouse ----------------------------------------------------------------------
 
 await section('keys', async (open) => {
@@ -371,6 +414,8 @@ await section('keys', async (open) => {
   let wall = await wallOf(g, home.zone);
   check(!!wall && wall.owner === 0 && wall.all === 1 && wall.ok && wall.gates === home.gates && home.gates > 0,
     `a click walls the home zone, with a gate on each road in (${wall ? `${wall.gates} gates of ${home.gates}` : 'no wall'})`);
+  // Still pointing at it, with the card still in hand: the wall worked, so the words say where next.
+  check(await g.ev('const m = app.views[0].rtWill; return !!m && m.kind === "nozone" && m.why === "ours"'), 'pointed at the zone it just walled, RT says to point at another, not "no"');
   check(await raiseWall(g, home.zone), 'the gates go up, and the wall stands');
   check(await g.ev('return (app.renderer.stats.pieces || 0) > 0'), `and the screen draws it (${await g.ev('return app.renderer.stats.pieces || 0')} pieces)`);
   await g.page.wait(300);

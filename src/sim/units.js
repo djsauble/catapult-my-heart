@@ -24,8 +24,9 @@
 // was mended just now, for the picture). The longer one wins (addStatus in combat.js).
 //
 // DECOYS (game.decoys, the Scarecrows standing): a unit that fights goes for a finished enemy decoy
-// near enough before anything else, wall rules and all, even one busy with another fight (see
-// lureFor, which acquire and think both ask).
+// near enough before anything else, wall rules and all, but only while it has no enemy unit in
+// reach to fight: one in reach it fights, and keeps fighting. If a Scarecrow pulled units off a
+// fight, an army fighting beside one would take no harm at all (see lureFor, which acquire asks).
 //
 // The hot loops here walk the spatial grid by hand and make no garbage. Keep it that way: 400
 // units fighting should cost well under 1.5 ms a step.
@@ -399,12 +400,8 @@ function think(game, u) {
   let t = u.tgt;
   // A wall stands between it and what it was fighting (it went up, or they walked in): let go.
   if (t && game.walls.length && wallInWay(game, u, t)) t = dropTarget(u);
-  // Busy with a unit it can reach: keep at it, unless a Scarecrow calls.
-  if (t && t.type !== undefined && inReach(u, t)) {
-    const lure = game.decoys.length ? lureFor(game, u, shutFor(game, u)) : null;
-    if (lure) setTarget(u, lure);
-    return;
-  }
+  // Busy with a unit it can reach: keep at it, Scarecrow or no Scarecrow.
+  if (t && t.type !== undefined && inReach(u, t)) return;
   const best = acquire(game, u);
   if (best && best !== t) setTarget(u, best);
   // At the end of a march, with nothing else to fight, go for the keep.
@@ -425,7 +422,8 @@ function besiege(game, u, b) {
 
 // The nearest enemy unit or building it can see, that is not past the leash. Siege that prefers
 // buildings picks a building whenever it can see one. A unit picks a unit over a building, unless
-// the building is a good deal nearer. An enemy decoy (a Scarecrow) within its pull beats them all.
+// the building is a good deal nearer. An enemy decoy (a Scarecrow) within its pull beats them all,
+// but an enemy unit already in reach.
 function acquire(game, u) {
   const tr = u.def.traits;
   const notice = u.notice;
@@ -440,11 +438,10 @@ function acquire(game, u) {
   const shut = shutFor(game, u);
   const reachOver = u.ranged ? u.range : -Infinity;
 
-  // A Scarecrow near enough comes first.
-  if (game.decoys.length) {
-    const lure = lureFor(game, u, shut);
-    if (lure) return lure;
-  }
+  // A Scarecrow near enough comes first, unless an enemy unit is in reach already (near).
+  const lure = game.decoys.length ? lureFor(game, u, shut) : null;
+  const reach = u.ranged ? u.range : u.reach;
+  let near = false;
 
   if (!tr.buildingsOnly) {
     const g = game.grid, units = game.units, start = g.start, items = g.items, cols = g.cols;
@@ -464,12 +461,14 @@ function acquire(game, u) {
           const ex = v.px - ax, ey = v.py - ay;
           if (ex * ex + ey * ey > lim2) continue;
           if (shut && gap > reachOver && behind(v.px, v.py, -1, shut)) continue;
+          if (gap <= reach) near = true;
           const score = gap + unitPenalty;
           if (score < bestScore) { bestScore = score; best = v; }
         }
       }
     }
   }
+  if (lure && !near) return lure;
 
   const buildingPenalty = tr.prefersBuildings || tr.buildingsOnly ? 0 : 60;
   const bs = game.buildings;
@@ -505,7 +504,7 @@ function shutFor(game, u) {
 
 // The enemy decoy (a Scarecrow) that pulls unit u, or null: the nearest finished, unwrapped one
 // within its pull that u may fight, past no wall in SHUT (the first `shut` of them, see shutFor).
-// It pulls a unit busy with another fight too (think).
+// acquire() lets it pull only a unit with no enemy unit in reach.
 function lureFor(game, u, shut) {
   const decoys = game.decoys;
   const pad = u.ranged ? 0 : u.radius;

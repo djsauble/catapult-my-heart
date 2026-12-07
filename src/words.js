@@ -280,7 +280,7 @@ export const TIPS = [
   'Peeking at someone else\'s window is allowed. Everyone does it.',
   'A wall goes around a zone you own. Enemies have to knock down a gate to get in, and then the whole wall falls over.',
   'Arrows and rocks fly over walls. Anyone with a sword has to knock on a gate.',
-  `After round ${RULES.superRound}, everyone gets a super. [Back] or [R] sets it off at the cursor. Then it needs a long rest.`,
+  `After round ${RULES.superRound}, the first card is a super, till you take it. [Back] or [R] sets it off at the cursor. Then it needs a long rest.`,
   'Mages throw hexes. Anyone they hit may burn, slow down, hit softer, or turn into a frog.',
   'A frog cannot walk, fight, or dodge. It gets better soon. It is mostly embarrassed.',
 ];
@@ -443,12 +443,14 @@ export const PAUSE = {
   settings: 'Settings',
   moveHint: { pad: 'Up and down to move. [A] to press.', kbm: 'Up and down to move. [Space] to press. Or click.' },
   // Whoever paused: their side, its always-on knack, its big trick, and its super, in case they
-  // forgot. The super says its button once its card is taken, and when its card comes before that.
+  // forgot. The super says its button once its card is taken, and when its card comes before that:
+  // after round 3, or once round 3 has come, on the next cards (it is card 1 till it is taken).
   yours: (color, faction) => `${color} plays the ${faction}`,
   always: 'Always:',
   action: { pad: 'A button:', kbm: 'Space:' },
   super: { pad: 'Back button:', kbm: 'R:' },
   superLater: `Super, after round ${RULES.superRound}:`,
+  superNext: 'Super, on the next cards:',
 };
 
 // ------------------------------------------------------------------------------------------------
@@ -563,6 +565,8 @@ const PLAYS_ON = {
   desert: 'On The Long Way Round.',
   snow: 'On Three Cold Corners.',
   volcano: 'On Mount Kaboom.',
+  castle: 'On Siege the Castle.',
+  piggy: 'On Piggy in the Middle.',
   shop: 'While everyone picks a card.',
   win: 'When you win.',
   lose: 'When you do not.',

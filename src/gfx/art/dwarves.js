@@ -472,7 +472,7 @@ const kegRunner = {
 };
 
 // ---------------------------------------------------------------------------------------------------
-// The Greybeard: the oldest dwarf in the hall. His beard is so long that he braids it and tucks it
+// The Graybeard: the oldest dwarf in the hall. His beard is so long that he braids it and tucks it
 // into his belt, so he does not trip on it. His hammer is older than the hill, his helmet has fit
 // him since he was a boy (he says), and one eyebrow is always up. He has seen it all before.
 // ---------------------------------------------------------------------------------------------------

@@ -1243,14 +1243,14 @@ test('Rude Totem: enemies near it hit softer', () => {
   assert.equal(foe.status.weak, 0);
 });
 
-test('Scarecrow: enemies near it go for it first, rams and all, but not over a wall, and not while wrapped', () => {
+test('Scarecrow: enemies near it go for it first, rams and all, but not over a wall, not while wrapped, and not off a fight', () => {
   const g = make({ factions: ['woodland', 'men'], kinds: ['human', 'human'] });
   const crow = buildNow(g, 0, 'special2', 1); // at 900, 1560
   crow.hp = crow.maxHp = 1e9;
   assert.deepEqual(g.decoys, [crow]);
-  // A tempting target of ours right in front of each of them.
+  // A tempting target of ours a few steps in front of each of them, not yet in reach.
   const bait = dummy(g, 0, 'conscript', 900, 1300);
-  const foe = guard(g, 1, 'conscript', 900, 1325);
+  const foe = guard(g, 1, 'conscript', 900, 1345);
   const farFoe = guard(g, 1, 'conscript', 900, 1230);
   const ram = guard(g, 1, 'ram', 700, 1380);
   for (const u of [foe, farFoe, ram]) u.maxHp = u.hp = 1e7;
@@ -1260,9 +1260,14 @@ test('Scarecrow: enemies near it go for it first, rams and all, but not over a w
   assert.equal(ram.tgt, crow, 'a ram goes for it rather than the keep');
   // Wrapped in vines, it is nothing special.
   crow.wrapT = 30;
-  run(g, 0.4);
+  run(g, 1);
   assert.equal(foe.tgt, bait);
+  // Toe to toe with the bait now, it fights on when the vines let go...
   crow.wrapT = 0;
+  run(g, 0.4);
+  assert.equal(foe.tgt, bait, 'a unit in a fight stays in it');
+  // ...and goes back to the Scarecrow once it has nobody in reach.
+  bait.x = bait.px = 300;
   run(g, 0.4);
   assert.equal(foe.tgt, crow);
   // It falls, and is off the list.
@@ -1272,7 +1277,8 @@ test('Scarecrow: enemies near it go for it first, rams and all, but not over a w
   assert.equal(g.buildingById(crow.id), null);
 });
 
-test('Scarecrow: one put up beside a fight pulls in the foes already busy in it', () => {
+test('Scarecrow: one put up beside a fight leaves the foes busy in it, and pulls in the rest', () => {
+  // It once pulled everyone off the fight, so an army fighting beside it took no harm at all.
   const g = make({ factions: ['woodland', 'men'], kinds: ['human', 'human'] });
   // Two of ours that stand and take it, by spot 1 (900, 1560), and foes already hitting them.
   const bait = [dummy(g, 0, 'conscript', 900, 1420), dummy(g, 0, 'conscript', 960, 1420)];
@@ -1281,12 +1287,17 @@ test('Scarecrow: one put up beside a fight pulls in the foes already busy in it'
   const before = run(g, 1);
   assert.ok(foes.every((u) => bait.includes(u.tgt)), 'busy with the bait');
   assert.ok(bait.some((b) => hitsOn(before, b).length > 0), 'and in reach of it');
-  // Up goes the Scarecrow, near enough to all of them.
+  // Up goes the Scarecrow, near enough to all of them. Then one more foe comes along, with the
+  // bait in sight but not in reach.
   const crow = buildNow(g, 0, 'special2', 1);
   crow.hp = crow.maxHp = 1e9;
-  for (const u of foes) assert.ok(Math.hypot(u.x - crow.x, u.y - crow.y) - crow.radius < crow.def.traits.decoy);
-  const after = run(g, 2);
-  assert.ok(foes.every((u) => u.tgt === crow), 'they drop what they were doing');
+  const late = guard(g, 1, 'conscript', 1080, 1400);
+  late.maxHp = late.hp = 1e7;
+  for (const u of [...foes, late]) assert.ok(Math.hypot(u.x - crow.x, u.y - crow.y) - crow.radius < crow.def.traits.decoy);
+  const after = run(g, 5);
+  assert.ok(foes.every((u) => bait.includes(u.tgt)), 'the busy ones fight on');
+  assert.ok(bait.some((b) => hitsOn(after, b).length > 0));
+  assert.equal(late.tgt, crow, 'the late one goes for the Scarecrow');
   assert.ok(hitsOn(after, crow).length > 0);
 });
 

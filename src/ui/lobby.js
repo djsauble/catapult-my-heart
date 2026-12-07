@@ -458,7 +458,7 @@ export function createLobby(root, options = {}) {
     ctl: 0,                   // which settings button is lit on the controls page
     fresh: true,              // the first update after show ignores buttons (they were for the last screen)
     awake: false,             // whether the band could be heard, the last time the page was drawn
-    squeeze: 0,               // 1: the seats are drawn snug, 2: compact, 3: packed (one line each), because they did not fit
+    squeeze: 0,               // 1: the seats are drawn snug, 2: compact, 3: packed (smaller, every word), 4: cut (one line each), because they did not fit
     dirty: true,
   };
   let now = null;             // the karaoke panel on the page, if any
@@ -804,12 +804,14 @@ export function createLobby(root, options = {}) {
     draw(0);
     // Long faction words on a small window can push a seat under the footer. Then the seats are
     // drawn snug (no blurb), and if that is not enough, compact, as they always are on Mount Kaboom.
-    // Compact and still too tall (three seats a team at 720p): each line of a seat keeps to one
-    // line, cut short with "...", and says the rest when the mouse rests on it.
+    // Compact and still too tall (three seats a team on a 16:9 screen): packed, a little smaller,
+    // with every word still there. Only then does each line of a seat keep to one line, cut short
+    // with "...", saying the rest when the mouse rests on it (a gamepad has no mouse).
     if (S.step === 'who' && S.map && seatsOverflow()) {
       draw(1);
       if (seatsOverflow()) draw(2);
       if (seatsOverflow()) draw(3);
+      if (seatsOverflow()) draw(4);
     }
   }
 
@@ -918,7 +920,7 @@ export function createLobby(root, options = {}) {
         el('p', { className: 'hint' }, keyed(LOBBY.whoHint, room), ' ',
           el('button', { type: 'button', className: 'link', 'data-act': 'where', text: LOBBY.backToMaps }), '. ',
           el('button', { type: 'button', className: 'link', 'data-act': 'controls', text: LOBBY.controlsLink }), ' ', keyed(LOBBY.controlsKeys, room), '.')),
-      el('div', { className: `teams teams-${Math.min(3, teams.length)}${tight ? ' is-tight' : S.squeeze ? ' is-snug' : ''}${S.squeeze >= 3 ? ' is-packed' : ''}` }, teams.map((t, ti) => el('section', { className: 'team' },
+      el('div', { className: `teams teams-${Math.min(3, teams.length)}${tight ? ' is-tight' : S.squeeze ? ' is-snug' : ''}${S.squeeze >= 3 ? ' is-packed' : ''}${S.squeeze >= 4 ? ' is-cut' : ''}` }, teams.map((t, ti) => el('section', { className: 'team' },
         el('h3', { className: 'team-name', text: loners ? LOBBY.alone : (LOBBY.teams[ti] || `Team ${ti + 1}`) }),
         m.slots.map((slot, i) => (slot.team === t ? seatCard(i, bots, i === next) : null))))),
       el('div', { className: 'who-foot' },
@@ -958,6 +960,11 @@ export function createLobby(root, options = {}) {
     const always = `${f.static.name}. ${f.static.desc}`;
     const action = `${f.action.name}. ${f.action.desc}`;
     const sup = f.super ? `${f.super.name}. ${f.super.desc}` : '';
+    // Packed, the specials are pictures under Ready and Leave, beside the who line and the name
+    // (their names are in their titles), so that the lines under them keep every word.
+    const packed = S.squeeze >= 3;
+    const specialsEl = el('div', { className: 'seat-specials' }, packed ? null : el('b', { text: LOBBY.specials }),
+      specials.map((k) => el('span', { title: f.units[k].name }, pictures.icon(f.id, k, i), packed ? null : f.units[k].name)));
     return el('div', { className: `seat is-taken${s.ready ? ' is-ready' : ''}`, style: `--pc: ${color.main}`, 'data-act': 'seat', 'data-arg': i },
       pictures.crest(f.id),
       el('div', { className: 'seat-body' },
@@ -965,15 +972,15 @@ export function createLobby(root, options = {}) {
           el('div', { className: 'seat-id' }, who, el('div', { className: 'seat-name' }, arrow(-1), el('span', { text: f.name }), arrow(1))),
           el('div', { className: 'seat-side' },
             el('div', { className: 'seat-status', text: s.ready ? LOBBY.ready : LOBBY.notReady }),
-            el('button', { type: 'button', className: 'link seat-leave', 'data-act': 'leave', 'data-arg': i, text: LOBBY.leave }))),
+            el('button', { type: 'button', className: 'link seat-leave', 'data-act': 'leave', 'data-arg': i, text: LOBBY.leave }),
+            packed ? specialsEl : null)),
         el('p', { className: 'seat-blurb', text: f.blurb, title: f.blurb }),
         el('ul', { className: 'seat-lines' },
           el('li', { className: 'is-money' }, el('b', { text: LOBBY.money }), f.currency.name),
           el('li', { title: always }, el('b', { text: LOBBY.always }), always),
           el('li', { title: action }, el('b', { text: kind === 'kbm' ? PAUSE.action.kbm : padWords(LOBBY.action, mine.style) }), action),
           sup ? el('li', { className: 'is-super', title: sup }, el('b', { text: LOBBY.super }), sup) : null),
-        el('div', { className: 'seat-specials' }, el('b', { text: LOBBY.specials }),
-          specials.map((k) => el('span', {}, pictures.icon(f.id, k, i), f.units[k].name))),
+        packed ? null : specialsEl,
         el('p', { className: 'seat-hint' }, keyed(s.ready ? LOBBY.readyHint[kind] : LOBBY.seatHint[kind], mine))));
   }
 

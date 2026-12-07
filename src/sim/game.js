@@ -40,7 +40,8 @@
 // the others fall with it (one bounty, for the first), and the rules emit 'breach'.
 //
 // SUPERS. Each faction has one (FACTIONS[id].super), unlocked by the card u_super, which is card 1
-// for everyone without it in the intermission after round RULES.superRound, and never before. Then
+// for everyone without it in every intermission from the one after round RULES.superRound on, till
+// it is taken, and never before. Then
 // { type: 'super', x, y } sets it off, and its cooldown starts. Each player has
 //   p.super = { id, unlocked, cooldown, max, radius (its circle, 0 for none), active (seconds left of
 //     one that goes on a while, for the pictures and the rules) }
@@ -732,11 +733,10 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
   }
 
   function makeOffers(p) {
-    // The super: card 1 for everyone without it after round superRound, and never before. After
-    // that it is one more unlock, till it is taken.
+    // The super: card 1 for everyone without it, from the cards after round superRound on, till it
+    // is taken, and never before. A child who passed it over for a shiny unit gets it back next time.
     const wantsSuper = !p.super.unlocked && (p.upgrades.u_super || 0) < 1 && game.round >= RULES.superRound;
     const unlocks = UPGRADE_ORDER.filter((id) => {
-      if (UPGRADES[id].kind === 'super') return wantsSuper && game.round > RULES.superRound;
       if (UPGRADES[id].kind !== 'unlock' || (p.upgrades[id] || 0) >= 1) return false;
       const key = unlockKey(p.faction, id);
       return key !== null && !p.unlocked[key];
@@ -745,8 +745,8 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     game.rng.shuffle(unlocks);
     game.rng.shuffle(boosts);
     const offers = [];
-    // Card 1: the super, the first time it comes up; else an unlock, if any are left.
-    if (wantsSuper && game.round === RULES.superRound) offers.push('u_super');
+    // Card 1: the super, till it is taken; else an unlock, if any are left.
+    if (wantsSuper) offers.push('u_super');
     else if (unlocks.length) offers.push(unlocks.pop()); else if (boosts.length) offers.push(boosts.pop());
     // Card 2: an unlock half the time, else a boost.
     if (unlocks.length && game.rng() < RULES.secondUnlockChance) offers.push(unlocks.pop());

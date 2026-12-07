@@ -22,7 +22,9 @@
 // ring holds the cursor is view.hoverZone, and RT walls it ({ type: 'wall', zone }).
 // The super goes off at the cursor the moment its button is pressed, like the action with A. While
 // its card is not taken, the button does nothing and says nothing. Its badge in the dock can be
-// picked up with RT too, like the action's.
+// picked up with RT too, like the action's; one that works wherever the cursor is goes off at once.
+// One that lands where you point (Overgrowth, Gerald) is never spent where it would catch nothing
+// (superCatches): the button says why instead, and the hint line says where to point it.
 //
 // Extra view fields, beyond SPEC 7.1:
 //   time        seconds this view has been running
@@ -93,6 +95,10 @@ export const UI_WORDS = {
   // The Wall card, pointed at no zone, or at one no road goes into.
   noZone: 'Point inside a zone you own first.',
   noRoad: 'No road goes into that zone. It is safe as it is.',
+  // The Wall card, pointed at the zone we just walled (it looks like a refusal otherwise).
+  ourWall: 'You walled that one already. Point inside another zone you own.',
+  // A super that lands where you point, pointed where it would catch nothing: it is not spent.
+  superMisses: (name) => `Nothing for ${name} here. Point at enemy buildings first.`,
   // The super's card was taken between rounds: what it is called, and how to set it off.
   superUnlocked: (name, btn) => `${name} is unlocked. Press ${btn} when it is ready.`,
   noRoads: 'Nobody left to march at.',
@@ -139,6 +145,7 @@ export const HINT_WORDS = {
   wallPoint: 'Point inside a zone you own',
   zoneNotYours: 'That zone is not yours',
   walled: 'That zone has a wall',
+  anotherZone: 'Point inside another zone you own',
   noRoad: 'No road goes in here',
   putAway: 'Put it away',
   otherCards: 'Other cards',
@@ -163,6 +170,8 @@ export const HINT_WORDS = {
   pickPartyN: (p) => `Pick party ${p}`,
   aim: (name) => `Aim ${name}`,
   fire: (name) => `${name} here`,
+  // A super that lands where you point, with nothing for it where the cursor is.
+  fireAt: (name) => `${name}, at enemy buildings`,
   soon: (name) => `${name} soon`,
   look: 'Look there',
   pointBarracks: (name) => `Pick a road for this ${name}`,
@@ -196,11 +205,22 @@ const isWallCard = (armed) => !!armed && armed.kind === 'building' && armed.key 
 const superOf = (p) => (p && FACTIONS[p.faction] ? FACTIONS[p.faction].super : null);
 const superOn = (p) => !!(p && p.super && p.super.unlocked);
 // A super lands where you point when it has a circle (Overgrowth), or when it brings up one big
-// friend there (Gerald). The rest work wherever the cursor is, so their words do not say "here".
-const superHere = (p) => {
+// friend there (Gerald). The rest work wherever the cursor is, so their words do not say "here",
+// and RT on their badge sets them off at once: there is nothing to aim.
+export const superHere = (p) => {
   const s = superOf(p);
   return finite(p && p.super && p.super.radius) > 0 || !!(s && s.unit && !s.count);
 };
+// Whether a super that lands where you point would catch anything at (x, y): an enemy building in
+// its circle, or near enough for its big friend to notice (a fighter's notice, past its edge). It
+// comes back so slowly that one spent on nothing (at home, say) is not spent: the controller asks first.
+export function superCatches(game, p, x, y) {
+  const s = superOf(p);
+  if (!s || !superHere(p)) return true;
+  const friend = s.unit && FACTIONS[p.faction].units[s.unit];
+  const reach = finite(p.super.radius) > 0 ? p.super.radius : RULES.noticeMelee + finite(friend && friend.radius);
+  return game.buildings.some((b) => b && !b.dead && b.team !== p.team && Math.hypot(b.x - x, b.y - y) - finite(b.radius) <= reach);
+}
 
 // The zone whose wall's ring holds a world point, or null. A wall's ring is RULES.wall.pad past the
 // zone's edge. Rings never meet on a real map; if two held the point, the nearer middle wins.
@@ -427,13 +447,15 @@ function minimapWorld(game, mm, rect, sx, sy) {
 //                                       (short of money too: the rules say so, as for a building)
 //   { kind: 'nozone', zone, why }       the Wall card is in hand, but not over a zone we may wall.
 //                                       why: 'none' (no zone here) | 'notYours' | 'walled' | 'noRoad'
+//                                       ('ours': we walled it ourselves, likely just now)
 //   { kind: 'unitcard' }                a unit card is in hand and the cursor is on the map: B, Y,
 //                                       or X adds it to a party, so RT says so
 //   { kind: 'confirm' }                 the barracks picker is open: send its troops down the road shown
 //   { kind: 'card', card }              the cursor is on a card: pick it up
 //   { kind: 'party', party }            the cursor is on a party badge: same as pressing its button
 //   { kind: 'aim' }                     the cursor is on the action button: pick the action up
-//   { kind: 'aimSuper' }                the cursor is on the super's badge: pick the super up
+//   { kind: 'aimSuper' }                the cursor is on the super's badge: pick the super up (or set
+//                                       it off at once, for one that works wherever the cursor is)
 //   { kind: 'look' }                    the cursor is on the minimap: jump there
 //   { kind: 'none' }                    the cursor is on the HUD, on nothing in particular
 //   { kind: 'action' }                  the action is in hand: use it at the cursor
@@ -486,7 +508,8 @@ function wallMeaning(view, game, p) {
   if (!z) return { kind: 'nozone', zone: null, why: 'none' };
   const can = game.canWall(p.id, z.index);
   if (can.ok || can.reason === 'gold') return { kind: 'wall', zone: z.index };
-  const why = can.reason === 'walled' ? 'walled' : z.owner !== p.id ? 'notYours' : can.reason === 'zone' ? 'noRoad' : 'notYours';
+  const w = can.reason === 'walled' ? (game.walls || []).find((x) => x && x.id === z.wall) : null;
+  const why = w && w.owner === p.id ? 'ours' : can.reason === 'walled' ? 'walled' : z.owner !== p.id ? 'notYours' : can.reason === 'zone' ? 'noRoad' : 'notYours';
   return { kind: 'nozone', zone: z.index, why };
 }
 
@@ -536,11 +559,12 @@ export function hintFor(view, game) {
   // the name fires it at home.
   const action = (rank) => add(['a'], ready ? (finite(p.action.radius) > 0 ? HINT_WORDS.fire(actName) : actName) : HINT_WORDS.soon(actName), ready ? rank : rank + 2);
   // The super, right after the action, but only once its card is taken and only while it is
-  // ready: it comes back so slowly that "soon" would sit on the line for minutes.
+  // ready: it comes back so slowly that "soon" would sit on the line for minutes. One that lands
+  // where you point says "here" only where it would catch something.
   const sup = superOf(p);
   const superHint = (rank) => {
     if (!sup || !superOn(p) || p.super.cooldown > 0) return;
-    add(['super'], superHere(p) ? HINT_WORDS.fire(sup.name) : sup.name, rank);
+    add(['super'], superWords(view, game, p), rank);
   };
 
   if (picker && picker.kind === 'party') {
@@ -616,6 +640,14 @@ export function hintFor(view, game) {
   return out;
 }
 
+// What the super's button (or RT, with it in hand) would do at the cursor, in words.
+function superWords(view, game, p) {
+  const sup = superOf(p);
+  if (!sup) return '';
+  if (!superHere(p)) return sup.name;
+  return superCatches(game, p, view.cursor.x, view.cursor.y) ? HINT_WORDS.fire(sup.name) : HINT_WORDS.fireAt(sup.name);
+}
+
 function rtText(m, view, game, actName) {
   const pid = view.player;
   const sup = superOf(game.players[pid]);
@@ -623,9 +655,9 @@ function rtText(m, view, game, actName) {
     case 'build': return HINT_WORDS.build(thingName(game, pid, 'building', m.key));
     case 'nospot': return m.why === 'taken' ? HINT_WORDS.taken : m.why === 'mine' ? HINT_WORDS.another : m.why === 'notYours' ? HINT_WORDS.notYours : HINT_WORDS.glowing;
     case 'wall': return HINT_WORDS.wallHere;
-    case 'nozone': return m.why === 'notYours' ? HINT_WORDS.zoneNotYours : m.why === 'walled' ? HINT_WORDS.walled : m.why === 'noRoad' ? HINT_WORDS.noRoad : HINT_WORDS.wallPoint;
-    case 'aimSuper': return sup ? HINT_WORDS.aim(sup.name) : '';
-    case 'super': return sup ? HINT_WORDS.fire(sup.name) : '';
+    case 'nozone': return m.why === 'notYours' ? HINT_WORDS.zoneNotYours : m.why === 'walled' ? HINT_WORDS.walled : m.why === 'ours' ? HINT_WORDS.anotherZone : m.why === 'noRoad' ? HINT_WORDS.noRoad : HINT_WORDS.wallPoint;
+    case 'aimSuper': return sup ? (superHere(game.players[pid]) ? HINT_WORDS.aim(sup.name) : sup.name) : '';
+    case 'super': return superWords(view, game, game.players[pid]);
     case 'unitcard': return '';
     case 'confirm': return HINT_WORDS.sendThere;
     case 'card': {
@@ -1029,10 +1061,13 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
   }
 
   // The super's button, or RT with the super in hand. While its card is not taken, nothing at all.
+  // One that lands where you point, pointed where it would catch nothing, is not spent: it would
+  // be minutes before it came back (a child presses Back to back out of a picker, at home).
   function fireSuper() {
     const p = me();
     if (!superOn(p)) return;
     const c = view.cursor;
+    if (p.super.cooldown <= 0 && !superCatches(game, p, c.x, c.y)) { refuse(UI_WORDS.superMisses(superOf(p).name)); return; }
     if (send({ type: 'super', x: c.x, y: c.y })) {
       if (view.aimingSuper) { view.aiming = false; view.aimingSuper = false; }
       const ready = toast('ready', { name: superOf(p).name });
@@ -1056,7 +1091,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
         if (send({ type: 'wall', zone: m.zone }, { key: 'wall' })) clearRefusals();
         return;
       case 'nozone':
-        refuse(m.why === 'notYours' ? refusal('zone', info()) : m.why === 'walled' ? refusal('walled', info()) : m.why === 'noRoad' ? UI_WORDS.noRoad : UI_WORDS.noZone);
+        refuse(m.why === 'notYours' ? refusal('zone', info()) : m.why === 'walled' ? refusal('walled', info()) : m.why === 'ours' ? UI_WORDS.ourWall : m.why === 'noRoad' ? UI_WORDS.noRoad : UI_WORDS.noZone);
         return;
       case 'unitcard': {
         const [b, y, x] = PARTY_BUTTONS.map(word);
@@ -1084,6 +1119,8 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
         return;
       case 'aimSuper':
         if (me().super.cooldown > 0) { refuse(refusal('cooldown', info())); return; }
+        // Nothing to aim: a click on its badge sets it off, like a button.
+        if (!superHere(me())) { fireSuper(); return; }
         putAway();
         view.aiming = true;
         view.aimingSuper = true;

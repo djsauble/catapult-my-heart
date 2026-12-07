@@ -28,7 +28,7 @@ import { Input, BUTTONS, deviceName } from './input.js';
 import { MAPS, MAP_ORDER } from './sim/maps.js';
 import { createGame } from './sim/game.js';
 import { createBots } from './sim/bots.js';
-import { FACTIONS, FACTION_ORDER, DIFFICULTY, PLAYER_COLORS } from './sim/config.js';
+import { FACTIONS, FACTION_ORDER, DIFFICULTY, PLAYER_COLORS, RULES } from './sim/config.js';
 import { makeRng } from './sim/rng.js';
 import { createRenderer, layoutViews } from './gfx/renderer.js';
 import { createController, createSpectator } from './ui/controller.js';
@@ -387,8 +387,10 @@ function pause(device, extra = {}) {
   overlays.showPause({ device, watching: !(S.match && S.match.humans.length), mine: sideOf(S.match && S.match.humans.find((h) => h.device === device)), ...extra });
 }
 function sideOf(h) {
-  const p = h && S.match ? S.match.game.players[h.player] : null;
-  return p ? { faction: p.faction, color: colorName(p.id), superOn: !!(p.super && p.super.unlocked) } : null;
+  const g = S.match ? S.match.game : null;
+  const p = h && g ? g.players[h.player] : null;
+  // From round superRound on, a super not yet taken is card 1 on the next cards.
+  return p ? { faction: p.faction, color: colorName(p.id), superOn: !!(p.super && p.super.unlocked), superNext: g.round >= RULES.superRound } : null;
 }
 
 // The pause card asks for the first seat whose gamepad went missing, by color. Any gamepad may

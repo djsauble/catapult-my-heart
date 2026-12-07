@@ -24,7 +24,7 @@ export const RULES = {
   botPickWait: 0.5,        // a bot that has not picked by itself after this long gets its first card
   offerCount: 3,           // cards on offer after each round
   secondUnlockChance: 0.5, // the odds that card 2 is an unlock, when one is left
-  superRound: 3,           // after this round, everyone without their super is offered it as card 1. Never before.
+  superRound: 3,           // after this round, and every round after till it is taken, everyone without their super is offered it as card 1. Never before.
   superFirstWait: 20,      // seconds before a super is ready, once its card is taken
 
   // Money
@@ -185,7 +185,8 @@ export const BUILD_KINDS = ['barracks', 'tower', 'mine', 'special', 'special2'];
 // Second special buildings (kind 'special2'): volley (shooters, towers, and the keep do this share
 // more harm), repairAura { range, rate } (mends its owner's other buildings, but never a keep),
 // snack (the odds a beaten party unit goes straight back to its reserve), scare { range, seconds }
-// (enemies near it are weak), decoy (enemies that fight, this near it, go for it first), and quicken
+// (enemies near it are weak), decoy (enemies that fight, this near it, go for it first, unless an
+// enemy unit is in reach already: see units.js), and quicken
 // (the action and the super come back this share sooner). Of volley, snack, and quicken, one is enough.
 // Special buildings stand about as long as a tower now (they had 380 to 500 health, and a tower 1000),
 // and each does a little more: a bot that took the card did worse than one that passed it over.
@@ -287,7 +288,7 @@ const SPECS = {
       barracks: { name: 'Bower', desc: 'Sends out a Glade Guard every 9 seconds, free.' },
       tower: { name: 'Lookout Bough', desc: 'Elves in a tree, shooting anyone who comes near.', projectile: 'arrow' },
       mine: { name: 'Petal Garden', desc: 'Grows 2 more Moonpetals a second. Water it with compliments.' },
-      wall: { name: 'Thorn Hedge', material: 'hedge', desc: 'A ring of thorns around a zone you own. Enemies must break a gate to get in.',
+      wall: { name: 'Thorn Hedge', material: 'hedge', desc: 'A ring of thorns around a zone you own. Enemies must break a gate to get in, and then the whole wall falls.',
         flavor: 'Break one gate and the whole hedge sulks and lies down.' },
       special: { name: 'Moonwell', desc: 'Friends near it get back 12 health a second.',
         flavor: 'The water tastes like moonlight, and a little like pennies.',
@@ -319,7 +320,7 @@ const SPECS = {
     skins: {
       conscript: { name: 'Axebeard', desc: 'An axe, a beard, and no plans to move.' },
       archer: { name: 'Crossbeard', desc: 'A crossbow, and a beard to rest it on.', projectile: 'bolt' },
-      veteran: { name: 'Greybeard', desc: 'An old dwarf with a big hammer. Hits hard, and takes a lot of hitting.',
+      veteran: { name: 'Graybeard', desc: 'An old dwarf with a big hammer. Hits hard, and takes a lot of hitting.',
         flavor: 'His beard has its own beard.' },
       mage: { name: 'Runebeard', desc: 'Throws glowing runes. Anyone hit may burn, slow down, hit softer, or turn into a frog.',
         flavor: 'Writes his spells in his beard, so he never forgets them.' },
@@ -352,7 +353,7 @@ const SPECS = {
       tower: { name: 'Ballista Post', desc: 'A giant crossbow on a post. Shoots anyone who comes near.', projectile: 'bolt' },
       // With Deep Veins, from the first second: 2, and 30% more.
       mine: { name: 'Deep Dig', desc: 'Digs 2.6 more Nuggets a second. Hard hats, please.' },
-      wall: { name: 'Stone Wall', material: 'stone', desc: 'A stone wall around a zone you own. Enemies must break a gate to get in.',
+      wall: { name: 'Stone Wall', material: 'stone', desc: 'A stone wall around a zone you own. Enemies must break a gate to get in, and then the whole wall falls.',
         flavor: 'Every stone has a name. Knock out one gate and they all go home in a huff.' },
       special: { name: 'Bombard', desc: 'A cannon. Big, wide hits, but it cannot hit what is close.',
         flavor: 'Loud enough to wake the neighbors. The neighbors have complained.',
@@ -413,12 +414,12 @@ const SPECS = {
       barracks: { name: 'Barracks', desc: 'Sends out a free Militia every 7 seconds. The Sergeant sees to it.' },
       tower: { name: 'Watch Tower', desc: 'Watches. Also shoots anyone who comes near.', projectile: 'arrow' },
       mine: { name: 'Gold Mine', desc: 'Digs 2 more Crowns a second. They come out a little bent.' },
-      wall: { name: 'Castle Wall', material: 'stone', desc: 'A wall around a zone you own, with a gate on every road. Enemies must break one to get in.',
+      wall: { name: 'Castle Wall', material: 'stone', desc: 'A wall around a zone you own, with a gate on every road. Enemies must break one to get in, and then the whole wall falls.',
         flavor: 'Knock down one gate and the rest give up. They were only being polite.' },
       special: { name: 'Market', desc: 'Earns 3 Crowns a second, and makes everything 10% cheaper.',
         flavor: 'Everything must go. Some things twice.',
         cost: 170, hp: 800, traits: { income: 3, discount: 0.1 } },   // income was 4: Men out-earned everyone
-      special2: { name: 'Snack Bar', desc: 'One time in four, a war party unit sent home grabs a snack here and pops back into its reserve.',
+      special2: { name: 'Snack Bar', desc: 'One time in four, a war party unit sent home grabs a snack here and pops back into its reserve. One is plenty.',
         flavor: 'Soup, pie, and a nice sit-down. Then back to work.',
         cost: 160, hp: 800, traits: { snack: 0.25 } },
     },
@@ -478,7 +479,7 @@ const SPECS = {
       barracks: { name: 'Mud Pit', desc: 'Sends out a Grunt every 9 seconds, free.' },
       tower: { name: 'Lobber Perch', desc: 'Orcs on a perch, throwing rocks at passers-by.', projectile: 'rock' },
       mine: { name: 'Tooth Quarry', desc: 'Pulls 2 more Teeth a second. Do not ask from where.' },
-      wall: { name: 'Spiky Fence', material: 'wood', desc: 'Sharp sticks around a zone you own. Enemies must break a gate to get in.',
+      wall: { name: 'Spiky Fence', material: 'wood', desc: 'Sharp sticks around a zone you own. Enemies must break a gate to get in, and then the whole wall falls.',
         flavor: 'The spikes point out. We checked. Break one gate and the lot falls over.' },
       special: { name: 'War Drums', desc: 'Your units near it walk and attack 30% faster.',
         flavor: 'Boom. Boom. Boom-boom. Everyone walks in time.',
@@ -544,17 +545,17 @@ const SPECS = {
       barracks: { name: 'Burrow', desc: 'Sends out a Hedgehog every 9 seconds, free.' },
       tower: { name: 'Owl Roost', desc: 'Owls drop acorns on anyone who comes near.', projectile: 'acorn' },
       mine: { name: 'Acorn Hoard', desc: 'Gathers 2 more Acorns a second. Forgets where it put the rest.' },
-      wall: { name: 'Bramble Ring', material: 'hedge', desc: 'Brambles around a zone you own. Enemies must break a gate to get in.',
+      wall: { name: 'Bramble Ring', material: 'hedge', desc: 'Brambles around a zone you own. Enemies must break a gate to get in, and then the whole wall falls.',
         flavor: 'Free blackberries for friends. Break one gate and the brambles wander off.' },
       special: { name: 'Beehive', desc: 'Bees sting and slow every enemy near it.',
         flavor: 'The bees are on your side. Mostly.',
         cost: 160, hp: 750, traits: { bees: { range: 190, dps: 10, slow: 1, tick: 0.5 } } },
-      special2: { name: 'Scarecrow', desc: 'Very sturdy. Enemies near it cannot help going for it first.',
+      special2: { name: 'Scarecrow', desc: 'Very sturdy. Enemies near it go for it first, unless they are busy fighting.',
         flavor: 'Stuffed with straw and very strong opinions.',
         cost: 130, hp: 1500, traits: { decoy: 250 } },
     },
     super: {
-      id: 'overgrowth', name: 'Overgrowth', desc: 'Vines wrap enemy buildings in a circle. They do nothing for 12 seconds, and a keep for 6.',
+      id: 'overgrowth', name: 'Overgrowth', desc: 'Vines wrap enemy buildings in a circle. They do nothing for 12 seconds, and a keep for 6. Mines dig on.',
       flavor: 'The weeds won. They usually do.', cooldown: 150, radius: 240,
       duration: 12, keepDuration: 6,
     },
@@ -606,7 +607,7 @@ const SPECS = {
       barracks: { name: 'Summoning Ring', desc: 'Sends out a Pebble every 9 seconds, free.' },
       tower: { name: 'Flame Pillar', desc: 'A pillar of fire. Shoots fire. Consistent.', projectile: 'fire' },
       mine: { name: 'Spark Well', desc: 'Draws 2 more Sparks a second. Do not lick it.' },
-      wall: { name: 'Ring of Rocks', material: 'rock', desc: 'Floating rocks around a zone you own. Enemies must break a gate to get in.',
+      wall: { name: 'Ring of Rocks', material: 'rock', desc: 'Floating rocks around a zone you own. Enemies must break a gate to get in, and then the whole wall falls.',
         flavor: 'The rocks hum. Break one gate and they all forget the tune and drop.' },
       special: { name: 'Storm Spire', desc: 'Zaps enemies. The spark jumps to three more.',
         flavor: 'A lightning rod that fights back.',
@@ -729,8 +730,8 @@ export const FACTIONS = Object.fromEntries(FACTION_ORDER.map((id) => [id, makeFa
 // so its words come from that unit or building. s_static and s_action take their words from the
 // faction's static and action. Boosts carry their own words, and the numbers they change.
 // The super card (kind 'super') unlocks the faction's super, and takes its words from it. It is
-// card 1 for everyone without it after round RULES.superRound, never offered before, and offered
-// like any unlock after.
+// card 1 for everyone without it after round RULES.superRound, and after every round from then
+// till it is taken. It is never offered before.
 // ------------------------------------------------------------------------------------------------
 
 export const UPGRADES = {

@@ -15,14 +15,16 @@
 // A short window (isCompact) gets a compact layout: one row at the top, one strip at the bottom,
 // with the building cards on a row over the unit cards where they will not all fit in one.
 // A narrow one (isNarrow: two players side by side on a 720p screen) gets the compact layout too,
-// with the party badges on a row of their own over the cards, so it can all be drawn bigger.
+// with the party badges on a row of their own over the cards, so it can all be drawn bigger. So
+// does a compact window too small across for the cards beside the badges (a quarter of a small screen).
 // A full layout puts the buildings over the units, and wraps the units on to a third row where
 // the panel would meet the dock. Cards never get smaller to fit: they take another row.
 // The dock: three party badges, the action, and the super's badge, once its card is taken. The
 // cards keep clear of the super's place from the start, so they never move when it comes.
 //
 // Beyond SPEC2 C.3, layout() also gives: super (the super's badge, or null while its card is not
-// taken); compact (true or false); narrow (true or false); clear,
+// taken); compact (true or false); narrow (true or false); stacked (true when the dock sits on a
+// row of its own over the cards: a narrow window, or a compact one too small for them side by side); clear,
 // the band of world between the HUD's top and bottom, { x, y, w, h } (the controller frames home
 // and roads in it); news, where the news toasts hang right now ({ x, y, w, h, n }, or null when
 // none show); banner, where a picker's banner hangs; and dock, top, money, hint, info, and blocks
@@ -226,7 +228,7 @@ function layoutFor(view, game) {
   const hintH = (compact ? 30 : 32) * s;
   const hint = { x: m, y: H - m - hintH, w: W - 2 * m, h: hintH };
   const out = {
-    scale: s, compact, narrow, cards: [], parties: [], action: null, super: null, minimap, upgrades: [], panel: null, dock: null,
+    scale: s, compact, narrow, stacked: false, cards: [], parties: [], action: null, super: null, minimap, upgrades: [], panel: null, dock: null,
     top, money, hint, info: null, blocks: [minimap, top], clear: null, banner: null, news: null,
   };
   if (spectator) {
@@ -246,11 +248,17 @@ function layoutFor(view, game) {
     const cw = 42 * s, ch = 56 * s, gap = 3 * s, pad = 5 * s, group = 4 * s, rowGap = 4 * s;
     const bw = 84 * s, sw = 100 * s, dg = 4 * s;
     // The cards keep clear of the super's badge from the first second, so they stay put when it comes.
-    const room = narrow ? W - 2 * m : W - 2 * m - (bw * 4 + sw + dg * 4) - 6 * s;
-    const rows = cardRows(list, { room, cw, gap, pad, group, oneRow: true });
+    // Where they would take more than two rows beside the dock (a quarter of a screen under about
+    // 940 px across), the dock goes on a row of its own above them, as in a narrow window: a tower
+    // of cards would cover the money and the top bar.
+    let stacked = narrow;
+    const opts = { cw, gap, pad, group, oneRow: true };
+    let rows = cardRows(list, { ...opts, room: narrow ? W - 2 * m : W - 2 * m - (bw * 4 + sw + dg * 4) - 6 * s });
+    if (!narrow && rows.length > 2) { stacked = true; rows = cardRows(list, { ...opts, room: W - 2 * m }); }
+    out.stacked = stacked;
     panel = placeCards(out.cards, rows, { x: m, bottom: hint.y - 5 * s, cw, ch, gap, pad, group, rowGap });
     const dw = bw * 4 + dg * 3 + (hasSuper ? dg + sw : 0);
-    const dy = narrow ? panel.y - 4 * s - sh : hint.y - 5 * s - sh;
+    const dy = stacked ? panel.y - 4 * s - sh : hint.y - 5 * s - sh;
     dock = { x: W - m - dw, y: dy, w: dw, h: sh };
     out.parties = [0, 1, 2].map((party) => ({ party, x: dock.x + party * (bw + dg), y: dy, w: bw, h: sh }));
     out.action = { x: dock.x + 3 * (bw + dg), y: dy, w: bw, h: sh };
@@ -284,8 +292,9 @@ function layoutFor(view, game) {
   // Where a picker's banner hangs (its width depends on its words).
   out.banner = { x: 0, y: top.y + top.h + 8 * s, w: W, h: 60 * s };
 
-  // The upgrade cards, between rounds: three in a row in the middle.
-  const uw = Math.min(250 * s, (W - 4 * m) / 3 - 16 * s), uh = Math.min(286 * s, H - top.y - top.h - hintH - 110 * s);
+  // The upgrade cards, between rounds: three in a row in the middle. A narrow window's are narrow,
+  // so their words take more lines; it has height to spare, so they are taller.
+  const uw = Math.min(250 * s, (W - 4 * m) / 3 - 16 * s), uh = Math.min((narrow ? 340 : 286) * s, H - top.y - top.h - hintH - 110 * s);
   const ug = 20 * s;
   const ux = (W - (uw * 3 + ug * 2)) / 2;
   const areaTop = top.y + top.h + 8 * s, areaBottom = hint.y - 8 * s;
@@ -1055,7 +1064,8 @@ function drawActionInfo(ctx, view, game, L, s, p) {
   const w = L.dock.w;
   const lf = font(15, s);
   const nf = font(L.compact ? 17 : 18, s, { bold: true });
-  const desc = L.compact ? [fit(ctx, f.action.desc || '', w - pad * 2, lf)] : wrap(ctx, f.action.desc || '', w - pad * 2, lf, 2);
+  // The box grows to fit its words: up to three lines, never cut short in any window the game makes.
+  const desc = wrap(ctx, f.action.desc || '', w - pad * 2, lf, 3);
   const back = L.compact ? '' : HUD_WORDS.comesBack(Math.round(finite(p.action.max, f.action.cooldown)));
   const always = `${HUD_WORDS.always} ${f.static.name}. ${f.static.desc || ''}`.trim();
   const alwaysLines = wrap(ctx, always, w - pad * 2, lf, 2);
@@ -1073,7 +1083,7 @@ function drawActionInfo(ctx, view, game, L, s, p) {
 
 // The super: its name, what it does, and how long it takes to come back, in a box over the dock.
 // Shown while the cursor rests on its badge, or while it is in hand. Its words are long, and it
-// comes seldom, so even a compact box gives them two lines.
+// comes seldom, so the box grows to fit them, up to three lines.
 function drawSuperInfo(ctx, view, game, L, s, p) {
   const f = FACTIONS[p.faction];
   if (!f || !f.super || !L.dock) return;
@@ -1081,7 +1091,7 @@ function drawSuperInfo(ctx, view, game, L, s, p) {
   const w = L.dock.w;
   const lf = font(15, s);
   const nf = font(L.compact ? 17 : 18, s, { bold: true });
-  const desc = wrap(ctx, f.super.desc || '', w - pad * 2, lf, L.compact ? 2 : 3);
+  const desc = wrap(ctx, f.super.desc || '', w - pad * 2, lf, 3);
   const back = HUD_WORDS.comesBack(Math.round(finite(p.super && p.super.max, f.super.cooldown)));
   const lineH = 18 * s;
   const h = pad + 22 * s + (desc.length + 1) * lineH + pad * 0.4;
@@ -1095,7 +1105,7 @@ function drawSuperInfo(ctx, view, game, L, s, p) {
   text(ctx, fit(ctx, back, box.w - pad * 2, bf), box.x + pad, y, bf, MUTED);
 }
 
-// The name, one-line description, and cost of the card in hand (else the card under the cursor).
+// The name, description, and cost of the card in hand (else the card under the cursor).
 // With the cursor on the action button, or the action in hand, the action's own box instead, and
 // the same for the super.
 function drawInfo(ctx, view, game, L, s, p) {
@@ -1110,8 +1120,9 @@ function drawInfo(ctx, view, game, L, s, p) {
   if (!def) return;
   const r = L.info;
   const pad = 10 * s;
-  // A compact box has one line of description; the rest is cut short with "...".
-  const lines = L.compact ? [fit(ctx, def.desc || '', r.w - pad * 2, font(15, s))] : wrap(ctx, def.desc || '', r.w - pad * 2, font(15, s), 2);
+  // The box grows to fit the description, up to three lines: every card's fits in two in every
+  // window the game makes, and the new ones say what is new about them at the end (a frog, a gate).
+  const lines = wrap(ctx, def.desc || '', r.w - pad * 2, font(15, s), 3);
   let note = '';
   if (card.kind === 'building') { const n = ownedCount(game, p, card.key); note = n ? HUD_WORDS.youHave(n) : ''; } else note = unitNote(def);
   const hasPips = card.kind === 'unit';
@@ -1121,11 +1132,11 @@ function drawInfo(ctx, view, game, L, s, p) {
   const meterW = hasPips ? ['hp', 'dmg', 'speed'].reduce((w, k) => w + widthOf(ctx, HUD_WORDS.stat[k], lf) + 5 * s + 60 * s, 0) : 0;
   let noteW = note ? widthOf(ctx, note, nf2) : 0;
   let besides = !hasPips || meterW + noteW <= r.w - pad * 2;
-  // A compact box keeps to three lines: a note that will not fit beside the meters is left out.
+  // A compact box keeps short: a note that will not fit beside the meters is left out.
   if (L.compact && !besides) { note = ''; noteW = 0; besides = true; }
   const extra = (hasPips || note ? 22 * s : 0) + (besides ? 0 : 20 * s);
   const h = pad + 22 * s + lines.length * lineH + extra + pad * 0.6;
-  const shelf = L.narrow && L.dock ? Math.min(L.panel.y, L.dock.y) : L.panel.y;
+  const shelf = L.stacked && L.dock ? Math.min(L.panel.y, L.dock.y) : L.panel.y;
   const box = { x: r.x, y: shelf - (L.compact ? 4 : 6) * s - h, w: r.w, h };
   L.info = box;
   panel(ctx, box, s);
@@ -1243,7 +1254,8 @@ function drawDock(ctx, view, game, L, s, p, kind) {
   const act = p.action;
   const ready = act.cooldown <= 0;
   const over = hov && hov.type === 'action';
-  const aiming = !!view.aiming;
+  // In hand: the action, not the super (which is in hand with aiming set too, and lights its own badge).
+  const aiming = !!view.aiming && !view.aimingSuper;
   panel(ctx, a, s, { border: aiming ? LIME : ready ? PAPER : 'rgba(250,249,246,0.6)', lw: aiming ? 4 : 2.5, fill: ready ? 'rgba(74,70,68,0.95)' : PANEL });
   const pad = (tight ? 6 : 8) * s;
   const g = (tight && kind !== 'kbm' ? 22 : 26) * s;
@@ -1592,13 +1604,17 @@ function drawUpgrade(ctx, r, info, p, col, lit, picked, s, cost = NaN) {
   const nameLines = wrap(ctx, info.name, r.w - pad * 2, nf, 2);
   for (const line of nameLines) { text(ctx, line, cx, y, nf, PAPER, 'center'); y += 23 * s; }
   y += 2 * s;
+  // The description is the rules of the choice, so it gets every line it needs, and the joke under
+  // it gets what is left (up to three lines, or none).
   const df = font(15, s);
-  for (const line of wrap(ctx, info.desc, r.w - pad * 2, df, 3)) { text(ctx, line, cx, y, df, PAPER, 'center'); y += 18 * s; }
-  y += 4 * s;
   const ff = font(15, s, { italic: true });
   const foot = (info.kind === 'boost' && info.max > 1) || Number.isFinite(cost);
-  const room = Math.max(1, Math.floor((r.y + r.h - pad - (foot ? 22 * s : 0) - y + 9 * s) / (18 * s)));
-  for (const line of wrap(ctx, info.flavor, r.w - pad * 2, ff, Math.min(3, room))) { text(ctx, line, cx, y, ff, MUTED, 'center'); y += 18 * s; }
+  const bottom = r.y + r.h - pad - (foot ? 22 * s : 0) + 9 * s;
+  const room = () => Math.floor((bottom - y) / (18 * s));
+  for (const line of wrap(ctx, info.desc, r.w - pad * 2, df, Math.max(1, room()))) { text(ctx, line, cx, y, df, PAPER, 'center'); y += 18 * s; }
+  y += 4 * s;
+  const left = Math.min(3, room());
+  if (left > 0) for (const line of wrap(ctx, info.flavor, r.w - pad * 2, ff, left)) { text(ctx, line, cx, y, ff, MUTED, 'center'); y += 18 * s; }
   if (Number.isFinite(cost)) {
     const cf = font(15, s, { bold: true });
     const label = String(Math.round(cost));

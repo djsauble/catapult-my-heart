@@ -314,7 +314,7 @@ test('config has six complete factions', () => {
     ['family', 'The Whole Family', 160, 0], ['overgrowth', 'Overgrowth', 150, 240], ['shock', 'Static Shock', 170, 0],
   ]);
   assert.deepEqual(FACTION_ORDER.map((id) => [FACTIONS[id].units.veteran.name, FACTIONS[id].units.mage.name]), [
-    ['Oakshield', 'Moonweaver'], ['Greybeard', 'Runebeard'], ['Veteran', 'Wizard'], ['Bruiser', 'Shaman'], ['Badger', 'Wise Toad'], ['Crag', 'Wisp'],
+    ['Oakshield', 'Moonweaver'], ['Graybeard', 'Runebeard'], ['Veteran', 'Wizard'], ['Bruiser', 'Shaman'], ['Badger', 'Wise Toad'], ['Crag', 'Wisp'],
   ]);
   const gerald = FACTIONS.dwarves.units.gerald;
   assert.deepEqual([gerald.hp, gerald.dmg, gerald.cd, gerald.speed, gerald.radius, gerald.pop, gerald.tags, gerald.vsBuildings, gerald.buyable, gerald.traits],
@@ -1949,7 +1949,7 @@ test('the cards: an unlock first while any are left, never a maxed boost', () =>
   assert.ok(g.players[0].super.unlocked);
 });
 
-test('the super card: card 1 after round 3 for people and bots alike, never before, then on offer till taken', () => {
+test('the super card: card 1 after round 3 for people and bots alike, never before, then card 1 every time till taken', () => {
   let again = 0, botsTook = 0, keenTook = 0;
   for (const seed of [1, 2, 3, 4, 5, 6]) {
     // A bot that picks on purpose takes it, since bots set off supers. One told it likes the card
@@ -1964,12 +1964,13 @@ test('the super card: card 1 after round 3 for people and bots alike, never befo
       assert.equal(g.round, round);
       for (const p of g.players) {
         if (round < RULES.superRound) assert.ok(!p.offers.includes('u_super'), `seed ${seed}: offered before round ${RULES.superRound}`);
-        if (round === RULES.superRound) assert.equal(p.offers[0], 'u_super', `seed ${seed}: card 1 after round ${RULES.superRound}`);
+        // From round 3 on, card 1 for anyone without it: the README and the tips promise so.
+        if (round >= RULES.superRound && !had[p.id]) assert.equal(p.offers[0], 'u_super', `seed ${seed}: card 1 after round ${round}`);
         if (had[p.id]) assert.ok(!p.offers.includes('u_super'), 'never again once taken');
       }
-      // The person always passes it over. After round 3 it is one more unlock on offer.
+      // The person always passes it over, and it comes back, every time.
       const me = g.players[0];
-      if (round > RULES.superRound && me.offers.includes('u_super')) again++;
+      if (round > RULES.superRound && me.offers[0] === 'u_super') again++;
       assert.ok(g.command(0, { type: 'pick', index: me.offers.findIndex((id) => id !== 'u_super') }).ok);
       while (g.phase === 'intermission') both();
     }
@@ -1977,7 +1978,7 @@ test('the super card: card 1 after round 3 for people and bots alike, never befo
     if (g.players[1].super.unlocked) { if (keen) keenTook++; else botsTook++; }
     assert.equal(g.lastError, null);
   }
-  assert.ok(again > 0, 'passed over, it came up again');
+  assert.equal(again, 6 * (10 - RULES.superRound), 'passed over, it came up again after every round');
   assert.equal(botsTook, 3, 'a bot that picks on purpose takes it');
   assert.equal(keenTook, 3, 'a bot that likes it takes it');
   // After round 3 it is card 1, and only card 1: never twice in one hand.

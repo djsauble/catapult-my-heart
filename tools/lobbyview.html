@@ -188,7 +188,7 @@ async function begin() {
   if (screen === 'pause') {
     shown = mapId; paintBackground();
     audio.setMusic(mapId);
-    const mine = q.get('faction') ? { faction: q.get('faction'), color: 'Blue', superOn: q.get('super') === '1' } : null;
+    const mine = q.get('faction') ? { faction: q.get('faction'), color: 'Blue', superOn: q.get('super') === '1', superNext: q.get('super') === 'next' } : null;
     overlays.showPause({ device: q.get('device') || 'kbm', watching: q.get('watching') === '1', mine });
   } else if (screen === 'ending') {
     shown = mapId; paintBackground();

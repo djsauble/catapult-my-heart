@@ -11,7 +11,7 @@ import {
   createController, createSpectator, rtMeaning, hintFor, cardList, glyphKind, colorName, partyLabel, barracksRoad, LIFE, ZOOMS, UI_WORDS, HINT_WORDS,
 } from '../src/ui/controller.js';
 import { refusal, toast } from '../src/words.js';
-import { FACTIONS, FACTION_ORDER } from '../src/sim/config.js';
+import { FACTIONS, FACTION_ORDER, UPGRADE_ORDER } from '../src/sim/config.js';
 import { padStyle, buttonWord } from '../src/ui/glyphs.js';
 
 const FACTIONS_MEN = FACTIONS.men;
@@ -1243,12 +1243,21 @@ test('the Wall card: step to it, point inside a zone we own, and RT walls it', (
   assert.equal(p.gold, gold - cost);
   assert.ok(game.takeEvents().some((e) => e.type === 'build' && e.kind === 'wall' && e.owner === 0), 'the command went out');
   assert.deepEqual(v.armed, { kind: 'building', key: 'wall' }, 'the card stays in hand');
-  // Again: it has a wall already.
+  // Again: we walled it just now. That worked, so the words do not say no; they point on, as a
+  // building card does on the spot it just filled.
+  assert.deepEqual(rtMeaning(v, game), { kind: 'nozone', zone: 0, why: 'ours' });
+  assert.equal(hintFor(v, game)[0].text, HINT_WORDS.anotherZone);
+  c.update(press('rt'), 1 / 60);
+  assert.equal(lastToast(v), UI_WORDS.ourWall);
+  assert.equal(game.walls.length, 1);
+  // Somebody else's wall is a plain no.
+  game.walls[0].owner = 1;
+  c.update(idle(), 1 / 60);
   assert.deepEqual(rtMeaning(v, game), { kind: 'nozone', zone: 0, why: 'walled' });
   assert.equal(hintFor(v, game)[0].text, HINT_WORDS.walled);
   c.update(press('rt'), 1 / 60);
   assert.equal(lastToast(v), refusal('walled'));
-  assert.equal(game.walls.length, 1);
+  game.walls[0].owner = 0;
   // A zone that is not ours, and no zone at all.
   aimAt(c, 700, 900);
   assert.equal(v.hoverZone, 2);
@@ -1318,11 +1327,26 @@ test('the super\'s button: silent while locked; at the cursor when ready; "not y
   c.update(press('super'), 1 / 60);
   assert.equal(lastToast(v), refusal('cooldown'));
   assert.equal(v.toasts[v.toasts.length - 1].kind, 'no');
-  // A super that lands at the cursor says "here".
+  // A super that lands at the cursor says "here", but only where it would catch something: at home
+  // it says where to point it, and the button is refused, not spent (it would be minutes coming back).
   for (const [faction, words] of [['dwarves', 'Gerald here'], ['woodland', 'Overgrowth here'], ['elementals', 'Static Shock']]) {
     const t = setup({ factions: [faction, 'men'] });
     t.game.unlock(0, 'super');
+    const keep = t.game.buildingById(t.game.players[1].keep);
+    aimAt(t.c, keep.x, keep.y + 120);
     assert.ok(hintFor(t.v, t.game).some((h) => h.buttons[0] === 'super' && h.text === words), `${faction}: ${lineOf(t.v, t.game)}`);
+    const home = t.game.buildingById(t.game.players[0].keep);
+    aimAt(t.c, home.x, home.y - 60);
+    t.game.takeEvents();
+    t.c.update(press('super'), 1 / 60);
+    const went = t.game.takeEvents().some((e) => e.type === 'super');
+    if (faction === 'elementals') { assert.ok(went, 'Static Shock works from anywhere'); continue; }
+    assert.ok(hintFor(t.v, t.game).some((h) => h.buttons[0] === 'super' && h.text === HINT_WORDS.fireAt(words.replace(' here', ''))), `${faction} at home: ${lineOf(t.v, t.game)}`);
+    assert.ok(!went, `${faction} at home: not spent`);
+    assert.equal(t.p.super.cooldown, 0);
+    assert.equal(t.p.stats.supers, 0);
+    assert.equal(lastToast(t.v), UI_WORDS.superMisses(words.replace(' here', '')));
+    assert.ok(t.sounds.includes('denied'));
   }
 });
 
@@ -1359,6 +1383,40 @@ test('RT on the super\'s badge picks it up; RT on the map sets it off; LT puts i
   c.update(press('rt'), 1 / 60);
   assert.equal(v.aiming, false, 'coming back: it stays put');
   assert.equal(lastToast(v), refusal('cooldown'));
+});
+
+test('a super that works anywhere goes off from its badge at once: no "Aim", no "here", no target', () => {
+  const { c, v, game } = setup({ factions: ['orcs', 'men'] });
+  game.unlock(0, 'super');
+  cursorAt(c, 900, 380);
+  assert.deepEqual(v.hoverHud, { type: 'super' });
+  assert.deepEqual(rtMeaning(v, game), { kind: 'aimSuper' });
+  assert.match(lineOf(v, game), /\[rt\] The Whole Family(   |$)/);
+  game.takeEvents();
+  c.update(press('rt'), 1 / 60);
+  assert.ok(game.takeEvents().some((e) => e.type === 'super' && e.id === 'family'), 'it went');
+  assert.equal(v.aiming, false);
+  assert.equal(v.aimingSuper, false);
+});
+
+test('with the super in hand, only its badge wears the lime "in hand" border, not the action\'s', () => {
+  const game = createGame({ map: TINY, seed: 3, players: [{ faction: 'woodland', kind: 'human' }, { faction: 'men', kind: 'bot' }] });
+  game.unlock(0, 'super');
+  const p = game.players[0];
+  p.action.cooldown = 12;
+  const hud = createHud();
+  const c = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: 1280, h: 720 }, hud, coach: false });
+  const L = hud.layout(c.view, game);
+  // A box's border is drawn half its width inside the box.
+  const lime = (strokes, r) => strokes.some((k) => k.style === '#32cd32' && k.y >= r.y && k.y <= r.y + 6 && k.x >= r.x && k.x <= r.x + r.w);
+  for (const [what, set] of [['the action', () => { c.view.aiming = true; c.view.aimingSuper = false; }], ['the super', () => { c.view.aiming = true; c.view.aimingSuper = true; }]]) {
+    set();
+    c.pointAt(700, 300);
+    const { ctx, strokes } = fakeCtx();
+    hud.draw(ctx, c.view, game, 1, { views: [c.view] });
+    assert.equal(lime(strokes, L.action), what === 'the action', `${what} in hand: the action's badge`);
+    assert.equal(lime(strokes, L.super), what === 'the super', `${what} in hand: the super's badge`);
+  }
 });
 
 test('the HUD draws the super\'s badge and its words, at every size, in big enough letters', () => {
@@ -1519,28 +1577,87 @@ import { drawGlyph, glyphWidth } from '../src/ui/glyphs.js';
 function fakeCtx() {
   const fonts = [];
   const texts = [];
+  // Every stroke, with its style and where its path began (a rounded box begins on its top edge).
+  const strokes = [];
   let font = '10px serif';
+  let start = null;
   const target = {
     get font() { return font; },
     set font(f) { font = f; fonts.push(f); },
     measureText: (str) => ({ width: String(str).length * parseFloat(font.match(/(\d+(\.\d+)?)px/)[1]) * 0.55 }),
     getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
     fillText: (str, x, y) => { texts.push({ str: String(str), x, y, font }); if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`text at ${x}, ${y}`); },
+    beginPath: () => { start = null; },
+    moveTo: (x, y) => { if (!start) start = { x, y }; },
+    stroke: () => { strokes.push({ style: target.strokeStyle, lw: target.lineWidth, ...(start || {}) }); },
   };
   const ctx = new Proxy(target, {
     get(t, k) { if (k in t) return t[k]; return typeof k === 'string' && /^[a-z]/.test(k) ? () => {} : undefined; },
     set(t, k, v) { if (k === 'font') t.font = v; else t[k] = v; return true; },
   });
-  return { ctx, fonts, texts };
+  return { ctx, fonts, texts, strokes };
 }
 const pxOf = (f) => parseFloat(f.match(/(\d+(\.\d+)?)px/)[1]);
 const overlap = (a, b) => a && b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 const inside = (r, W, H) => r.x >= -0.01 && r.y >= -0.01 && r.x + r.w <= W + 0.01 && r.y + r.h <= H + 0.01;
 const SIZES = [[640, 360], [800, 900], [960, 540], [1280, 720], [1920, 1080]];
 // Every window the game makes: one player on a 720p, 768p, 900p, or 1080p screen; two side by side
-// (638 x 718, 958 x 1078, and 800 x 900 for a tall pair); and a quarter each for three or four.
-const EVERY_SIZE = [[640, 360], [638, 358], [958, 538], [960, 540], [638, 718], [800, 900], [958, 1078], [1280, 720], [1366, 768], [1600, 900], [1920, 1080]];
+// (638 x 718, 958 x 1078, and 800 x 900 for a tall pair); and a quarter each for three or four, of
+// a 1080p or 720p screen, or of a small 960 x 540 one (478 x 268: there the dock goes over the cards).
+const EVERY_SIZE = [[478, 268], [640, 360], [638, 358], [958, 538], [960, 540], [638, 718], [800, 900], [958, 1078], [1280, 720], [1366, 768], [1600, 900], [1920, 1080]];
 const holds = (outer, r) => r.x >= outer.x - 0.01 && r.y >= outer.y - 0.01 && r.x + r.w <= outer.x + outer.w + 0.01 && r.y + r.h <= outer.y + outer.h + 0.01;
+
+test('the info boxes never cut their words short: every card, the action, and the super, in every window', () => {
+  // A compact box once had one line for a card, so every new card lost what was new about it
+  // ("...or turn into a frog", "Enemies must break a gate to get in"). This fake measures a little
+  // wide, so the boxes' room to spare is tested too.
+  const map = MAPS.meadow;
+  const hud = createHud();
+  for (const faction of FACTION_ORDER) {
+    const game = createGame({ map, seed: 1, players: map.slots.map((s, i) => ({ slot: i, faction: i ? 'men' : faction, kind: i ? 'bot' : 'human' })) });
+    game.unlock(0, 'all');
+    const f = FACTIONS[faction];
+    for (const [W, H] of EVERY_SIZE) {
+      const c = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: W, h: H }, hud, coach: false });
+      const said = () => { const { ctx, texts } = fakeCtx(); hud.draw(ctx, c.view, game, 1, { views: [c.view] }); return texts.map((t) => t.str).join(' '); };
+      for (const card of cardList(game, 0)) {
+        const def = card.kind === 'building' ? f.buildings[card.key] : f.units[card.key];
+        c.arm(card.kind, card.key);
+        assert.ok(said().includes(def.desc), `${f.name} ${def.name} at ${W}x${H}`);
+      }
+      c.view.armed = null;
+      for (const [type, desc] of [['action', f.action.desc], ['super', f.super.desc]]) {
+        c.view.hoverHud = { type };
+        assert.ok(said().includes(desc), `${f.name} ${type} at ${W}x${H}`);
+      }
+    }
+  }
+});
+
+test('a card between rounds never cuts its rules short, the super\'s least of all, in every window', () => {
+  // Two people at 720p read the super's card cut off mid-word, with its joke shown whole under it.
+  const map = MAPS.meadow;
+  const hud = createHud();
+  for (const faction of FACTION_ORDER) {
+    const game = createGame({ map, seed: 1, players: map.slots.map((s, i) => ({ slot: i, faction: i ? 'men' : faction, kind: i ? 'bot' : 'human' })) });
+    game.skipTo('intermission');
+    const p = game.players[0];
+    const ids = UPGRADE_ORDER.filter((id) => { const info = game.upgradeInfo(0, id); return info && info.desc; });
+    assert.ok(ids.includes('u_super'));
+    // Down to a quarter of a 720p screen. Smaller than that, three cards across leave too little room.
+    for (const [W, H] of EVERY_SIZE.filter(([w]) => w >= 638)) {
+      const c = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: W, h: H }, hud, coach: false });
+      for (let i = 0; i < ids.length; i += 3) {
+        p.offers = ids.slice(i, i + 3);
+        p.picked = false;
+        const { ctx, texts } = fakeCtx();
+        hud.draw(ctx, c.view, game, 1, { views: [c.view] });
+        const all = texts.map((t) => t.str).join(' ');
+        for (const id of p.offers) assert.ok(all.includes(game.upgradeInfo(0, id).desc), `${faction} ${id} at ${W}x${H}`);
+      }
+    }
+  }
+});
 
 test('the HUD layout fits every window size, with nothing on top of anything else', () => {
   // Two, three, four, and six keeps on the top bar; one to four people at the screen; and every

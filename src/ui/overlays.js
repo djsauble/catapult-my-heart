@@ -4,9 +4,9 @@
 //   const overlays = createOverlays(document.getElementById('ui'), { audio, settings, onSettings, onResume, onQuit, onAgain });
 //   overlays.showPause({ device, lost, watching, hidden, color, waiting, mine })
 //                                           // who paused. Shows the controls for that kind of device, and the song.
-//                                           // mine: optional { faction, color, superOn } of whoever paused: their
-//                                           //   side's always-on knack, big trick, and super (superOn: its card
-//                                           //   is taken), in case they forgot.
+//                                           // mine: optional { faction, color, superOn, superNext } of whoever paused:
+//                                           //   their side's always-on knack, big trick, and super (superOn: its card
+//                                           //   is taken; superNext: not yet, but it is on the next cards), in case they forgot.
 //                                           // lost: true says the device wandered off, instead of "pressed pause",
 //                                           //   and color ('Blue') and waiting (['Blue', 'Red']) say whose seats wait for a gamepad.
 //                                           // watching: true when nobody is playing (bots only): "Stop watching" replaces "Give up".
@@ -250,7 +250,7 @@ export function createOverlays(root, options = {}) {
     // names its button once its card is taken, and says when its card comes before that.
     if (S.mine && !S.watching && !S.confirm) {
       const f = FACTIONS[S.mine.faction];
-      const superLabel = S.mine.superOn ? padWords(PAUSE.super[kind] || PAUSE.super.pad, how.style) : PAUSE.superLater;
+      const superLabel = S.mine.superOn ? padWords(PAUSE.super[kind] || PAUSE.super.pad, how.style) : S.mine.superNext ? PAUSE.superNext : PAUSE.superLater;
       side.push(el('section', { className: 'yours' },
         el('h3', { text: PAUSE.yours(S.mine.color, f.name) }),
         el('p', {}, el('b', { text: `${PAUSE.always} ` }), `${f.static.name}. ${f.static.desc || ''}`),
@@ -399,7 +399,7 @@ export function createOverlays(root, options = {}) {
   function showPause({ device = 'kbm', lost = false, watching = false, hidden = false, color = null, waiting = [], mine = null } = {}) {
     S.active = 'pause';
     S.device = device || 'kbm';
-    S.mine = mine && FACTIONS[mine.faction] ? { faction: mine.faction, color: String(mine.color || ''), superOn: !!mine.superOn } : null;
+    S.mine = mine && FACTIONS[mine.faction] ? { faction: mine.faction, color: String(mine.color || ''), superOn: !!mine.superOn, superNext: !!mine.superNext } : null;
     S.lost = !!lost;
     S.watching = !!watching;
     S.hidden = !!hidden;

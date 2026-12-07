@@ -486,6 +486,9 @@ test('a sharp bot visits an enemy digging mines with nobody to guard them, befor
     const log = watch(game);
     const bots = createBots(game);
     game.grant(0, 2000 + 25 * waiting);
+    // The bot gets money for a party up front: this is about where it goes, not how it pays. (It
+    // used to earn more against a person who dug a lot, and paid for its early visit that way.)
+    game.grant(1, 600);
     const spots = game.spots.filter((sp) => game.zones[sp.zone].home === 0).slice(0, mines);
     for (const sp of spots) assert.ok(game.command(0, { type: 'build', kind: 'mine', spot: sp.index }).ok);
     for (let i = 0; i < waiting; i++) assert.ok(game.command(0, { type: 'recruit', unit: 'conscript', party: 1 + (i % 2) }).ok);
@@ -653,7 +656,7 @@ test('with people in the game a level puts up its towers, and earns its share ag
   assert.ok(Math.abs(friend.players[1].income - RULES.idleIncome * N.bots.income) < 1e-9);
   assert.ok(Math.abs(friend.players[2].income - RULES.idleIncome * N.income) < 1e-9);
   // Once the only person is out, the two bots left on the snow play on with no people against
-  // them, and earn what they earn against bots, as keep-up already reckons.
+  // them, and earn what they earn against bots.
   const three = make('snow', { kinds: ['human', 'bot', 'bot'], factions: ['men'], seed: 2 });
   three.step(1 / 30);
   assert.ok(Math.abs(three.players[1].income - RULES.idleIncome * N.income) < 1e-9);

@@ -47,7 +47,7 @@
 //                 sent all at once when the cap is reached.
 //   camp          A cheap trick: two mines, a crowd kept at home until 2:00, then everyone stands just
 //                 outside the nearest enemy keep's reach, in front of its gate, and new recruits follow.
-//   bot:<level>   A bot's brain in a person's seat, so with no bot income bonus. A yardstick.
+//   bot:<level>   A bot's brain in a person's seat, so it earns what a person earns. A yardstick.
 //
 // Exports: STRATEGIES (name -> driver factory), STRATEGY_ORDER, BLURBS, strategy(name) (which also
 // understands 'mass:<key>' and 'bot:<level>'), massKeys(factionId), and roleOf(unitDef).
@@ -1012,7 +1012,7 @@ function camp(game, id) {
   });
 }
 
-// A bot's brain in a person's seat. The seat stays a person's, so there is no bot income bonus.
+// A bot's brain in a person's seat. The seat stays a person's, so it earns what a person earns.
 function botSeat(level) {
   return (game, id) => {
     const bots = createBots(game, { difficulty: level });

@@ -127,7 +127,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       color: i,
       alive: true, exiled: false, keep: null, home: null,
       gold: RULES.startGold, income: 0,
-      pop: 0, popCap: RULES.popCap, army: 0, hoard: 0,
+      pop: 0, popCap: RULES.popCap,
       unlocked: { conscript: true, archer: true, barracks: true, tower: true, mine: true },
       upgrades: {},
       parties: [0, 1, 2].map(() => ({
@@ -364,19 +364,12 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
   // Players: money, cooldowns, and the muster
   // --------------------------------------------------------------------------------------------
 
-  // What a player earns a second before any bot's share, and (with troops) what its barracks turn
-  // out, counted at what the troops would cost.
-  function rawIncome(p, troops = false) {
+  // What a player earns a second, before any bot's share.
+  function rawIncome(p) {
     const m = p.mods;
-    let rate = RULES.idleIncome * m.idle * (p.exiled ? RULES.exileIncome : 1)
+    return RULES.idleIncome * m.idle * (p.exiled ? RULES.exileIncome : 1)
       + p.done.mine * RULES.mineIncome * m.mine
       + m.income;
-    if (troops && p.done.barracks > 0) {
-      const train = FACTIONS[p.faction].buildings.barracks.train || RULES.barracks;
-      const cost = FACTIONS[p.faction].units[train.unit].cost;
-      rate += p.done.barracks * cost * m.trainSpeed / train.every;
-    }
-    return rate;
   }
 
   // The couch: a team game with two or more people on one side, for a seat with a friend on its
@@ -406,30 +399,12 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       if (!p.alive) { p.income = 0; continue; }
       let rate = rawIncome(p);
       if (p.kind === 'bot') {
+        // A bot earns a set share of what it digs, however rich anyone else gets.
         const level = DIFFICULTY[p.difficulty];
-        const own = rate;
         let share = level.income;
         if (level.bots && level.bots.income !== undefined && !game.facesPeople(p.id)) share = level.bots.income;
         if (level.couch && level.couch.income !== undefined && game.onCouch(p.id)) share = level.couch.income;
         rate *= share;
-        // A level with keepUp earns its share as a rule, but never falls more than keepUp a second
-        // behind what the people against it dig on average (barracks counted), up to all it digs
-        // itself (or keepUpMax times that). A person who gets rich finds the bot keeps up; one who
-        // does not finds it no richer.
-        // Bots against bots just earn their share.
-        if (level.keepUp !== undefined && level.keepUp !== null) {
-          let sum = 0, n = 0;
-          for (const q of game.players) if (q.alive && q.team !== p.team && q.kind === 'human') { sum += rawIncome(q, true); n++; }
-          if (n) rate = Math.max(rate, Math.min(own * (level.keepUpMax || 1), sum / n - level.keepUp));
-        }
-        // keepUpHoard: the people against it keep an army waiting at home (off the map, or standing
-        // on an order within RULES.hoardNear of their keep: see the census) worth this many times all
-        // of its own, and it digs at full speed until the odds even up.
-        if (level.keepUpHoard > 0) {
-          let sum = 0, n = 0;
-          for (const q of game.players) if (q.alive && q.team !== p.team && q.kind === 'human') { sum += q.hoard || 0; n++; }
-          if (n && sum / n > 400 && sum / n > level.keepUpHoard * (p.army || 0)) rate = Math.max(rate, own * (level.keepUpMax || 1));
-        }
       }
       p.income = rate;
       p.gold += rate * dt;
@@ -829,14 +804,12 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     const players = game.players;
     for (const p of players) {
       const units = FACTIONS[p.faction].units;
-      let pop = 0, army = 0;
+      let pop = 0;
       for (const party of p.parties) {
         party.count = 0;
-        for (const key of party.reserve) { pop += units[key].pop; army += units[key].cost; }
+        for (const key of party.reserve) pop += units[key].pop;
       }
       p.pop = pop;
-      p.army = army;   // what its army cost: on the map and waiting at home (for bots that keep up)
-      p.hoard = army;  // ...and the part of it waiting at home: off the map, or standing near home on an order
     }
     for (const b of game.buildings) {
       if (b.kind === 'barracks') b.troops = 0;
@@ -852,13 +825,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
         const party = p.parties[u.party];
         party.count++;
         p.pop += u.def.pop;
-        // A party standing on an order near home waits there as surely as one off the map.
-        if (party.state === 'holding' && p.home !== null) {
-          const h = game.byId.get(p.home);
-          if (h && Math.hypot(u.x - h.x, u.y - h.y) < RULES.hoardNear) p.hoard += u.def.cost;
-        }
       }
-      players[u.owner].army += u.def.cost;
       if (u.source !== null) {
         const b = game.byId.get(u.source);
         if (b && b.kind === 'barracks') b.troops++;

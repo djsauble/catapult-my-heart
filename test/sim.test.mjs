@@ -333,8 +333,8 @@ test('money comes in over time, and faster with mines', () => {
   assert.ok(near(g.players[0].gold - before, 60, 1e-6));
   assert.ok(near(g.players[0].stats.earned, g.players[0].gold - 200 + 120, 1e-6));
   assert.equal(g.players[0].stats.spent, 120);
-  // Bots earn by their level. Hard keeps up with a person who earns 4, to within half a coin.
-  for (const [level, rate] of [['easy', 2.6], ['normal', 2.2], ['hard', 3.5]]) {
+  // Bots earn by their level: a share of the 4 a person earns.
+  for (const [level, rate] of [['easy', 2.6], ['normal', 2.2], ['hard', 3.2]]) {
     const b = make({ factions: ['elves', 'woodland'], difficulty: level });
     run(b, 1);
     assert.ok(near(b.players[1].income, rate, 1e-9), level);
@@ -1897,67 +1897,57 @@ test('every real map starts, and plays a while without trouble', async (t) => {
 });
 
 // ------------------------------------------------------------------------------------------------
-// Bot levels: pay, keeping up, keeps, and the couch
+// Bot levels: pay, keeps, and the couch
 // ------------------------------------------------------------------------------------------------
 
-test('a bot earns its share, keeps up with a person who gets rich, and ignores other bots', () => {
+test('a bot earns a set share of what it digs, however rich the person against it gets', () => {
+  // Normal and hard used to earn more against a person who got rich. Players did not like it.
+  for (const level of ['normal', 'hard']) {
+    const L = DIFFICULTY[level];
+    const g = make({ factions: ['men', 'men'], difficulty: level });   // seat 0 a person, seat 1 the bot
+    run(g, 0.1);
+    assert.ok(near(g.players[1].income, 4 * L.income), `${level}: against a person earning 4, its share`);
+    // The person digs three mines and puts up a barracks: the bot earns no more for it.
+    g.grant(0, 5000);
+    for (const s of [0, 1, 2]) assert.ok(g.command(0, { type: 'build', kind: 'mine', spot: s }).ok);
+    assert.ok(g.command(0, { type: 'build', kind: 'barracks', spot: 3 }).ok);
+    run(g, 6);
+    assert.equal(g.players[0].done.mine, 3);
+    assert.equal(g.players[0].done.barracks, 1);
+    assert.ok(near(g.players[0].income, 10));
+    assert.ok(near(g.players[1].income, 4 * L.income), `${level}: ${g.players[1].income}`);
+    // Its own mine pays it the same share.
+    g.grant(1, 500);
+    assert.ok(g.command(1, { type: 'build', kind: 'mine', spot: g.zones[1].spots[0] }).ok);
+    run(g, 6);
+    assert.equal(g.players[1].done.mine, 1);
+    assert.ok(near(g.players[1].income, 6 * L.income), `${level}: its own mine`);
+  }
+  // Bots against bots: what the level earns against bots, however rich the other bot is.
   const N = DIFFICULTY.normal;
-  const g = make({ factions: ['men', 'men'] });   // seat 0 a person, seat 1 a normal bot
-  run(g, 0.1);
-  assert.ok(near(g.players[1].income, 4 * N.income), 'against a person earning 4, its share');
-  // The person digs four mines: the bot keeps up to what the person digs less keepUp, but never past
-  // keepUpMax times its own dig.
-  g.grant(0, 5000);
-  for (const s of [0, 1, 2, 3]) assert.ok(g.command(0, { type: 'build', kind: 'mine', spot: s }).ok);
-  run(g, 4.2);
-  assert.ok(near(g.players[0].income, 12));
-  assert.ok(near(g.players[1].income, Math.min(4 * N.keepUpMax, 12 - N.keepUp)), String(g.players[1].income));
-  // A barracks counts as what its troops would cost.
-  const b = make({ factions: ['men', 'men'], difficulty: 'hard' });
-  b.grant(0, 5000);
-  assert.ok(b.command(0, { type: 'build', kind: 'barracks', spot: 0 }).ok);
-  run(b, 4.2);
-  const H = DIFFICULTY.hard;
-  const troops = FACTIONS.men.units.conscript.cost * b.players[0].mods.trainSpeed / RULES.barracks.every;
-  assert.ok(near(b.players[1].income, Math.max(4 * H.income, Math.min(4 * H.keepUpMax, 4 + troops - H.keepUp))));
-  // Bots against bots: just their share.
   const bb = make({ factions: ['men', 'men'], kinds: ['bot', 'bot'] });
   bb.grant(0, 5000);
   for (const s of [0, 1, 2, 3]) bb.command(0, { type: 'build', kind: 'mine', spot: s });
-  run(bb, 4.2);
-  assert.ok(near(bb.players[1].income, 4 * (N.bots && N.bots.income !== undefined ? N.bots.income : N.income)),
-    'a rich bot does not make another bot keep up: it earns what its level earns against bots');
+  run(bb, 6);
+  assert.equal(bb.players[0].done.mine, 4);
+  assert.ok(near(bb.players[1].income, 4 * N.bots.income), 'a rich bot does not make another bot richer');
 });
 
-test('a person who keeps a big army waiting at home finds the bot digging at full speed', () => {
-  const N = DIFFICULTY.normal;
-  const g = make({ factions: ['men', 'men'] });
-  g.grant(0, 2000);
-  for (let i = 0; i < 12; i++) g.command(0, { type: 'recruit', unit: 'conscript', party: 1 });
-  run(g, 0.1);
-  assert.ok(near(g.players[1].income, 4 * N.income), '300 waiting is not a hoard');
-  for (let i = 0; i < 12; i++) g.command(0, { type: 'recruit', unit: 'conscript', party: 2 });
-  run(g, 0.1);
-  assert.ok(g.players[0].hoard > 400 && g.players[1].army === 0);
-  assert.ok(near(g.players[1].income, 4 * N.keepUpMax), '600 waiting is');
-});
-
-test('a crowd standing on an order near its own keep counts as waiting at home; one on the march does not', () => {
-  const N = DIFFICULTY.normal;
-  const g = make({ factions: ['men', 'men'] });
-  g.grant(0, 2000);
-  for (let i = 0; i < 24; i++) g.command(0, { type: 'recruit', unit: 'conscript', party: i < 12 ? 1 : 2 });
-  const home = keepOf(g, 0);
-  for (const party of [1, 2]) assert.ok(g.command(0, { type: 'order', party, x: home.x, y: home.y - 300 }).ok);
-  run(g, 12);
-  assert.equal(g.players[0].parties[1].reserve.length, 0, 'they are all out of the gate');
-  assert.ok(g.players[0].hoard > 400, `parked by the gate: ${g.players[0].hoard}`);
-  assert.ok(near(g.players[1].income, 4 * N.keepUpMax), 'the bot digs at full speed');
-  const route = g.routesFor(0)[0];
-  for (const party of [1, 2]) assert.ok(g.command(0, { type: 'march', party, route: route.id }).ok);
-  run(g, 0.5);
-  assert.equal(g.players[0].hoard, 0, 'on the march, nobody is waiting');
-  assert.ok(near(g.players[1].income, 4 * N.income));
+test('a big crowd waiting at home, or parked by the gate, does not change what a bot earns', () => {
+  for (const level of ['normal', 'hard']) {
+    const L = DIFFICULTY[level];
+    const g = make({ factions: ['men', 'men'], difficulty: level });
+    g.grant(0, 2000);
+    for (let i = 0; i < 24; i++) assert.ok(g.command(0, { type: 'recruit', unit: 'conscript', party: i < 12 ? 1 : 2 }).ok);
+    run(g, 0.1);
+    assert.equal(g.players[0].pop, 24, `${level}: 24 waiting off the map`);
+    assert.ok(near(g.players[1].income, 4 * L.income), `${level}: a crowd at home`);
+    const home = keepOf(g, 0);
+    for (const party of [1, 2]) assert.ok(g.command(0, { type: 'order', party, x: home.x, y: home.y - 300 }).ok);
+    run(g, 12);
+    assert.equal(g.players[0].parties[1].reserve.length, 0, 'they are all out of the gate');
+    assert.ok(near(g.players[1].income, 4 * L.income), `${level}: a crowd parked by the gate`);
+  }
 });
 
 test('an easy bot has a smaller keep that shoots softer, and a keep takes half from siege', () => {
@@ -2005,7 +1995,7 @@ test('the couch: on a team map with two people on a side, levels earn and play t
   // A level that earns differently on the couch (none does now, but the rules allow it).
   const level = DIFFICULTY.normal;
   const had = level.couch;
-  level.couch = { income: 0.45 };   // above what keeping up gives (4 less 2.5), below its usual share
+  level.couch = { income: 0.45 };   // below its usual share, so the test can tell
   try {
     run(g, 0.1);
     assert.ok(near(g.players[1].income, 4 * 0.45));

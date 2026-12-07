@@ -140,10 +140,8 @@ test('Deep Veins: dwarf mines dig more, and stack with Shinier Mines', () => {
   assert.ok(near(g.players[0].income, 4 + 2 * (1 + st.strongMine + 0.3)));
   // Only the dwarves have veins.
   assert.equal(g.players[1].mods.mine, 1, 'elves have no veins');
-  // The elves are a normal bot, facing a person who digs a lot: it keeps up, as far as it can.
-  const N = DIFFICULTY.normal;
-  assert.ok(near(g.players[1].income, Math.max(4 * N.income, Math.min(4 * N.keepUpMax, g.players[0].income - N.keepUp))),
-    'a normal bot keeps up with a richer person');
+  // The elves are a normal bot, facing a person who digs a lot: it still earns just its share.
+  assert.ok(near(g.players[1].income, 4 * DIFFICULTY.normal.income), 'a normal bot earns no more against a richer person');
 });
 
 test('Drill Sergeant: Militia cost less, and barracks train faster', () => {

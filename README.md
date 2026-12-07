@@ -113,9 +113,7 @@ There are three levels. The first visit starts on easy. After that, the game rem
 | Normal | A first-time grown-up to win about half the time. It gives a new player three minutes before its first war party, puts two towers where the roads come in, and gathers bigger waves as the game goes on. |
 | Hard | Somebody who knows the game. It thinks fast, plays well, and misses very little. |
 
-Bots give the same orders a person's buttons give, and their units are no better than yours. But they do not earn what a person earns: every bot earns a share of what a person would. A bot never forgets anything, so it needs the handicap.
-
-A share alone would make a bot easy to rob, so normal and hard bots also keep up. If a player gets rich, with a mine on every spot, a barracks on every spot, or a big crowd saved up at home, those bots get richer too, up to a point. Easy bots never do.
+Bots give the same orders a person's buttons give, and their units are no better than yours. But they do not earn what a person earns: every bot earns a set share of what a person would, and it stays the same however rich you get. A bot never forgets anything, so it needs the handicap.
 
 On the couch, which means two or more people on one side, easy bots play a little sharper. A parent and a child together are more than one easy bot can stand otherwise. In a game of bots alone, normal and hard bots skip the towers at home and do not run to help a friend, which keeps the factions fair against each other. And easy bots are too polite to finish each other off, so a game with nobody playing is played at normal.
 

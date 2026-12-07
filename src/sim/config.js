@@ -35,8 +35,6 @@ export const RULES = {
   popCap: 50,              // units in all reserves and all parties on the map. Was 30: bots sat at the cap 40% of
                            // the time, so money went on towers and rebuilds, and armies traded evenly for 15 minutes.
   reserveMax: 12,          // units waiting in one party's reserve
-  hoardNear: 1200,         // a party standing on an order this near its own keep counts as waiting at home, for bots
-                           // that keep up (DIFFICULTY's keepUpHoard): a crowd parked by the gate dodged it
   musterGap: 0.35,         // seconds between units stepping out of the gate
 
   // Keeps
@@ -644,17 +642,10 @@ export const UPGRADE_ORDER = [
 ];
 
 // ------------------------------------------------------------------------------------------------
-// Bot levels. The rules read income, keepUp, keepUpHoard, keepUpMax, keepHp, keepDmg, couch.income,
-// and bots.income; the bots read the rest.
-//   income      the share of what a person earns that a bot earns as a rule
-//   keepUp      ...but it never falls more than this many a second behind what the people against it
-//               dig on average (their barracks counted as what the troops would cost), up to all it
-//               digs itself, times keepUpMax. A player who gets rich finds the bot keeps up; one who
-//               does not finds it no richer. Left out, it never keeps up. Bots against bots ignore it.
-//   keepUpHoard ...and when those people keep an army waiting at home (off the map, or standing on
-//               an order within RULES.hoardNear of their keep) worth more than 400 and this many times
-//               all of the bot's own army, it digs at full speed (times keepUpMax) until the odds even up.
-//   keepUpMax   the most it may earn when keeping up, as a share of all it digs
+// Bot levels. The rules read income, keepHp, keepDmg, couch.income, and bots.income; the bots read
+// the rest.
+//   income      the share of what a person would earn that a bot earns, with the same mines. It stays
+//               the same however rich the people against it get.
 //   keepHp, keepDmg  its keep's health and harm, as a share of the usual (left out: all of it)
 //   couch       how it earns (income) and plays (plays) on the couch: a team map with two or more
 //               people on one side, friend or foe, and a friend at its side (game.onCouch)
@@ -673,11 +664,11 @@ export const UPGRADE_ORDER = [
 // Measured against scripted people (tools/strategies.mjs, the styles and couch probes): a small
 // child should usually beat easy, a first-time parent should win about half the time against
 // normal, and hard should take a good player. Bots that earned as much as people beat them all:
-// a bot never forgets, so the levels pay it less. But a bot that earns a set share is a sitting duck
-// for a player who digs a mine on every spot, or floods it with barracks, or saves everything for
-// one big crowd: so normal and hard keep up. And a bot that only digs at first has nothing at home
-// when a crowd comes early: so normal and hard put up towers where the roads come in, and come to a
-// friend's keep with a crowd at it.
+// a bot never forgets, so the levels pay it less. Normal and hard used to keep up with a player who
+// got rich, with more mines, more barracks, or a big crowd at home, but players did not like it, so
+// it was taken out: now every bot earns a set share. And a bot that only digs at first has nothing
+// at home when a crowd comes early: so normal and hard put up towers where the roads come in, and
+// come to a friend's keep with a crowd at it.
 // ------------------------------------------------------------------------------------------------
 
 export const DIFFICULTY = {
@@ -703,25 +694,22 @@ export const DIFFICULTY = {
   // anyone digging a second mine with nobody to guard it, gathers big waves from round 2, and from
   // round 4 it sends everyone.
   // Against people it earns a little over half of what a person earns (it was two thirds, before the
-  // towers), and keeps up (to a tenth more than it digs) with a person who gets rich. Without its
-  // towers, a crowd sent to stand at its door in round 2 won nineteen games in twenty: it had spent
-  // its money on mines, and had nothing at home. With nobody but bots against it (a person's bot
-  // friend, say) it earns two thirds; in a game of bots alone it also plays as it did before: no
-  // towers to start with, and no running to a friend's keep.
+  // towers). Without its towers, a crowd sent to stand at its door in round 2 won nineteen games in
+  // twenty: it had spent its money on mines, and had nothing at home. With nobody but bots against it
+  // (a person's bot friend, say) it earns two thirds; in a game of bots alone it also plays as it did
+  // before: no towers to start with, and no running to a friend's keep.
   normal: { id: 'normal', name: 'Normal', desc: 'For a grown-up\'s first game. It builds towers at home and helps its friends.',
-    income: 0.55, keepUp: 2.5, keepUpHoard: 1, keepUpMax: 1.1, think: 1.5, partySize: 7, buildRate: 0.7, actionUse: 0.7, defend: 0.7,
+    income: 0.55, think: 1.5, partySize: 7, buildRate: 0.7, actionUse: 0.7, defend: 0.7,
     plays: { firstWave: 180, barracksAt: 120, punish: 2, pushRound: 2, lateRound: 4, towers: 2 },
     bots: { income: 0.65, plays: { towers: 0, help: 0 } } },
   // Hard thinks fast, puts a tower where the road comes in, and gathers big waves from round 2. It
-  // earns four fifths of what a person earns, and never falls more than half a coin a second behind
-  // what they dig (it was half a coin ahead: a normal bot's brain in a person's seat then won one
-  // game in seven): against a player who digs a lot, it earns up to a fifth more than it digs itself.
-  // In a game of bots alone it puts up no tower to start with, and does not run to a friend's keep;
-  // the rest of its plays still hold there. Its knobs make a skill of 0.9 exactly, where all-in
-  // (party B joining a big push when money is no object) would only just switch on: it was measured
-  // without it, so its plays say so (turning it on needs the people probes run again).
+  // earns four fifths of what a person earns. In a game of bots alone it puts up no tower to start
+  // with, and does not run to a friend's keep; the rest of its plays still hold there. Its knobs make
+  // a skill of 0.9 exactly, where all-in (party B joining a big push when money is no object) would
+  // only just switch on: it was measured without it, so its plays say so (turning it on needs the
+  // people probes run again).
   hard: { id: 'hard', name: 'Hard', desc: 'For someone who has played before. It thinks fast and misses very little.',
-    income: 0.8, keepUp: 0.5, keepUpHoard: 1, keepUpMax: 1.2, think: 0.6, partySize: 9, buildRate: 0.9, actionUse: 0.9, defend: 0.9,
+    income: 0.8, think: 0.6, partySize: 9, buildRate: 0.9, actionUse: 0.9, defend: 0.9,
     plays: { punish: 2, pushRound: 2, lateRound: 4, towers: 1, allIn: false },
     bots: { plays: { towers: 0, help: 0 } } },
 };

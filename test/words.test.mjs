@@ -431,7 +431,7 @@ test('every boost card says the numbers the rules use', () => {
 const LEVEL_PROMISES = [
   [/thinks slowly/, (d) => d.think > DIFFICULTY.normal.think, 'slower thinking than normal'],
   [/thinks fast/, (d) => d.think < DIFFICULTY.normal.think, 'faster thinking than normal'],
-  [/earns less/, (d) => d.income < 1 && !d.keepUp && !(d.couch && d.couch.income >= 1), 'less money than a person, and no keeping up'],
+  [/earns less/, (d) => d.income < 1 && !(d.couch && d.couch.income >= 1), 'less money than a person, even on the couch'],
   [/small parties/, (d) => d.partySize < DIFFICULTY.normal.partySize && d.plays.push === false, 'smaller parties than normal, and no big waves'],
   [/slow to attack/, (d) => [d.plays, d.couch && d.couch.plays].every((p) => !p || !(p.firstWave < DIFFICULTY.normal.plays.firstWave)), 'a first wave no sooner than normal\'s, even on the couch'],
   [/builds towers/, (d) => d.plays.towers > 0, 'towers at home'],

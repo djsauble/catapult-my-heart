@@ -4,14 +4,15 @@
 export const EVENT_TYPES = [
   'spawn', 'attack', 'hit', 'dodge', 'death', 'build', 'built', 'razed', 'bounty', 'captured',
   'recruit', 'march', 'order', 'action', 'boom', 'zap', 'heal', 'alert', 'round_end', 'round_start',
-  'pick', 'exiled', 'eliminated', 'over', 'denied', 'breach', 'super',
+  'pick', 'exiled', 'eliminated', 'over', 'denied', 'breach', 'super', 'dungeon', 'hazard',
 ];
 
-export const PROJECTILES = ['arrow', 'bolt', 'rock', 'cannonball', 'note', 'acorn', 'log', 'stink', 'fire', 'ice', 'spark', 'pod', 'goblin', 'hex'];
-export const BOOM_KINDS = ['keg', 'meteor', 'quake', 'burst', 'cannon', 'rock', 'hex'];
-export const ACTION_IDS = ['storm', 'quake', 'call', 'frenzy', 'tangle', 'meteor'];
-export const SUPER_IDS = ['moonrise', 'gerald', 'lunch', 'family', 'overgrowth', 'shock'];
-export const FACTION_IDS = ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals'];
+export const PROJECTILES = ['arrow', 'bolt', 'rock', 'cannonball', 'note', 'acorn', 'log', 'stink', 'fire', 'ice', 'spark', 'pod', 'goblin', 'hex',
+  'mud', 'turnip', 'net', 'stick', 'puff', 'glitter'];
+export const BOOM_KINDS = ['keg', 'meteor', 'quake', 'burst', 'cannon', 'rock', 'hex', 'puff', 'fireball', 'snowball'];
+export const ACTION_IDS = ['storm', 'quake', 'call', 'frenzy', 'tangle', 'meteor', 'swarm', 'howl', 'rainbow'];
+export const SUPER_IDS = ['moonrise', 'gerald', 'lunch', 'family', 'overgrowth', 'shock', 'chew', 'moon', 'mom'];
+export const FACTION_IDS = ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals', 'nutria', 'werewolves', 'mythical'];
 export const BUILDING_KINDS = ['keep', 'barracks', 'tower', 'mine', 'wall', 'special', 'special2'];
 
 // The sound of letting go of each kind of projectile.
@@ -19,6 +20,8 @@ export const LAUNCH_SOUND = {
   arrow: 'twang', bolt: 'crossbow', rock: 'toss', cannonball: 'cannon', note: 'bardnote', acorn: 'toss',
   log: 'launch', stink: 'stink', fire: 'fwoosh', ice: 'ice', spark: 'zap', pod: 'launch', goblin: 'wheee',
   hex: 'fwip',
+  mud: 'sling', turnip: 'launch', net: 'swish', stick: 'whirl', glitter: 'flick',
+  puff: 'huff',   // the Big Bad's. A Howlitzer is a catapult, so it launches like one
 };
 
 // The sound of each kind landing. null means it lands quietly, and why.
@@ -30,36 +33,86 @@ export const LANDING_SOUND = {
   spark: null,        // the zap events cover it
   stink: null,        // the cloud is the point, not the landing
   note: null,         // the note was the attack. Bards are mostly harmless
+  mud: 'splat', turnip: 'thock', net: 'netted', stick: 'clack', glitter: 'glint',
+  puff: null,         // every puff splashes, and its boom covers the landing
   // Not projectiles, but they land as hits all the same: every half second, once for each foe.
   tangle: 'creak',    // Tangle's roots, squeezing. A small creak, like a gate that wants oil
   bees: 'bees',       // a Beehive's bees. A buzz, now and then, not all the time
+  // The world's own hits (src/sim/effects.js). A goose's peck honks now and then, and a pig that
+  // runs somebody over oinks. A fireball or a snowball lands with a boom, and the boom covers it.
+  peck: 'honk', trample: 'oink', fireball: null, snowball: null,
 };
 
 // Hits that come round and round on a timer, once for every foe in reach. They are kept soft,
 // and their sounds have long gaps (SFX_RULES), so a crowd in the roots is not a crowd of creaks.
-const GENTLE_HITS = new Set(['tangle', 'bees']);
+const GENTLE_HITS = new Set(['tangle', 'bees', 'peck']);
 
 // The sound of each kind hitting a building: wood and stone answer back differently.
 export const BUILDING_HIT = {
   melee: 'thud', arrow: 'thunk', bolt: 'thunk', acorn: 'thunk', note: 'thunk', rock: 'clonk', log: 'clonk',
   pod: 'clonk', goblin: 'boing', cannonball: null, fire: 'sizzle', ice: 'tink', spark: null, stink: null,
   hex: 'sparkle',
+  mud: 'splat', turnip: 'thock', net: 'netted', stick: 'clack', glitter: 'glint', puff: null,
   tangle: 'creak', bees: 'bees',   // they only grab and sting units today, but just in case
+  // A goose will peck a gate if there is nothing else. The pigs leave buildings alone, a fireball's
+  // boom says it all, and a snowball only dusts a roof.
+  peck: 'honk', trample: null, fireball: null, snowball: null,
 };
 
-export const BOOM_SOUND = { keg: 'keg', meteor: 'boom_big', quake: 'rumble', burst: 'burst', cannon: 'boom', rock: 'clonk', hex: 'sparkle' };
+export const BOOM_SOUND = {
+  keg: 'keg', meteor: 'boom_big', quake: 'rumble', burst: 'burst', cannon: 'boom', rock: 'clonk', hex: 'sparkle',
+  puff: 'puff', fireball: 'fireball', snowball: 'whoomp',
+};
 // Small blasts are played softer than the big ones. The rest are played at full.
-const BOOM_VOLUME = { rock: 0.7, hex: 0.6 };
-export const ACTION_SOUND = { storm: 'act_storm', quake: 'act_quake', call: 'act_call', frenzy: 'act_frenzy', tangle: 'act_tangle', meteor: 'act_meteor' };
+const BOOM_VOLUME = { rock: 0.7, hex: 0.6, puff: 0.75, snowball: 0.8 };
+export const ACTION_SOUND = Object.fromEntries(ACTION_IDS.map((id) => [id, `act_${id}`]));
 export const SUPER_SOUND = Object.fromEntries(SUPER_IDS.map((id) => [id, `super_${id}`]));
 
 // Supers that reach every unit on the map, wherever they are. Where the cursor was does not
 // matter, so everyone hears them in full. The others happen at a place, or at a keep, and are
-// hushed when nobody can see it, like an action.
-const SUPER_EVERYWHERE = new Set(['moonrise', 'lunch', 'shock']);
+// hushed when nobody can see it, like an action. Mom reaches no unit she does not fly over, but
+// she flies most of the way across the map, and a dragon that size is heard in every corner of it.
+const SUPER_EVERYWHERE = new Set(['moonrise', 'lunch', 'shock', 'chew', 'moon', 'mom']);
 
-// Big folk go home with a bigger poof.
-const BIG_UNITS = new Set(['ogre', 'ent', 'clanker', 'bear', 'magmabrute', 'goblinstack', 'ram', 'catapult', 'knight', 'cavalry', 'shieldbeard', 'gerald']);
+// Big folk go home with a bigger poof. The Minotaur and the Cyclops are a ram and a catapult, so
+// they are in already.
+const BIG_UNITS = new Set(['ogre', 'ent', 'clanker', 'bear', 'magmabrute', 'goblinstack', 'ram', 'catapult', 'knight', 'cavalry', 'shieldbeard', 'gerald',
+  'capybara', 'mama', 'bigbad', 'alpha', 'dragon']);
+// And a common unit that is big in one faction only, as faction/unit. Bigfoot is a Veteran, but
+// the name says it.
+const BIG_SKINS = new Set(['mythical/veteran']);
+const isBig = (ev) => BIG_UNITS.has(ev.unitType) || BIG_SKINS.has(`${ev.faction}/${ev.unitType}`);
+
+// ---- The world: dungeons and terrain effects
+
+// A trip into a dungeon is one creak of the door, and then, a moment later, a scuffle behind it.
+// Every unit that goes in says 'enter', so both have long gaps (SFX_RULES): one of each a trip.
+export const SCUFFLE_DELAY = 0.8;   // seconds after the door, so the scuffle starts as it shuts
+export const LOOT_SOUND = { gold: 'loot_gold', armor: 'loot_armor', upgrade: 'loot_upgrade' };
+
+// The weather and the wildlife (src/sim/effects.js), by kind and phase: [name, volume, where].
+// A phase that is not here is quiet. A hazard comes round every half minute or so and is news
+// when it does, so its sounds are heard over a fight but have long gaps (SFX_RULES). Where a phase
+// might come as either of two, both are here: the long gaps make sure it is heard once.
+export const HAZARD_SOUND = {
+  // Mount Kaboom grumbles for everyone, and each fireball whistles down where it will land. It
+  // lands as a boom of kind 'fireball', so the strike itself says nothing more.
+  fireballs: { warn: [['grumble', 0.8, 'ui'], ['whistle', 0.7, 'near']] },
+  // A gaggle lands, honking. While they stay, their pecks are hits of kind 'peck', and those honk
+  // now and then. One last honk as they go, to have the last word.
+  geese: { start: [['honks', 0.85, 'near']], strike: [['honks', 0.85, 'near']], end: [['honk', 0.5, 'world']] },
+  // There is no sound that loops, and no sound longer than three seconds, so a storm is a gust
+  // rising as it starts and a gust falling as it ends.
+  sandstorm: { start: [['gust_up', 0.8, 'near']], end: [['gust_down', 0.7, 'near']] },
+  // The snowman throws, for everyone to hear. The snowball lands as a boom of kind 'snowball'.
+  snowballs: { warn: [['snowman', 0.8, 'ui']], start: [['snowman', 0.8, 'ui']] },
+  // The fog has no place: it is everywhere at once.
+  fog: { start: [['foghorn', 0.8, 'ui']], end: [['foghorn_lift', 0.6, 'ui']] },
+  // Pigs at one end of a road, squealing, then off they go. They oink as they run people over
+  // (hits of kind 'trample').
+  stampede: { warn: [['stampede', 0.9, 'near']], start: [['trotters', 0.75, 'near']] },
+};
+export const HAZARD_KINDS = Object.keys(HAZARD_SOUND);
 
 // How often each sound may play. gap: seconds before the same sound can start again. max: how
 // many of it at once. level 0 is battle chatter, the first to go when the mix is full. Level 1
@@ -92,6 +145,20 @@ export const SFX_RULES = {
   dodge: { gap: 0.12, max: 1, level: 0 },
   creak: { gap: 0.9, max: 1, level: 0 },     // roots squeeze every 0.5 s: creak on every other one, at most
   bees: { gap: 1.1, max: 1, level: 0 },      // bees sting every 0.5 s: one buzz every second or so, however many bees
+  // The three new factions' shots, as chatter, like the others'.
+  sling: { gap: 0.06, max: 3, level: 0 },
+  splat: { gap: 0.07, max: 2, level: 0 },
+  thock: { gap: 0.09, max: 2, level: 0 },
+  swish: { gap: 0.1, max: 2, level: 0 },
+  netted: { gap: 0.12, max: 2, level: 0 },
+  whirl: { gap: 0.06, max: 3, level: 0 },
+  clack: { gap: 0.06, max: 3, level: 0 },
+  huff: { gap: 0.2, max: 2, level: 0 },
+  flick: { gap: 0.05, max: 3, level: 0 },
+  glint: { gap: 0.08, max: 2, level: 0 },
+  // Geese peck every tick, and pigs run over a crowd in a second: the odd honk, and an oink or two.
+  honk: { gap: 1.4, max: 1, level: 0 },
+  oink: { gap: 0.8, max: 1, level: 0 },
   heal: { gap: 0.35, max: 1, level: 0 },
   poof: { gap: 0.07, max: 3, level: 0 },
   poof_big: { gap: 0.12, max: 2, level: 1 },
@@ -104,6 +171,31 @@ export const SFX_RULES = {
   keg: { gap: 0.12, max: 2, level: 1 },
   boom_big: { gap: 0.2, max: 2, level: 2 },
   rumble: { gap: 0.3, max: 1, level: 2 },
+  puff: { gap: 0.12, max: 2, level: 1 },
+  // ---- The world. A trip into a dungeon is a unit at a time, so its door and its scuffle wait a
+  // long while before they go again: one of each a trip. Its news always gets through.
+  door_in: { gap: 5, max: 1, level: 1 },
+  scuffle: { gap: 8, max: 1, level: 1 },
+  loot_gold: { gap: 0.5, max: 1, level: 2 },
+  loot_armor: { gap: 0.5, max: 1, level: 2 },
+  loot_upgrade: { gap: 0.5, max: 1, level: 2 },
+  dungeon_fail: { gap: 1, max: 1, level: 2 },
+  door_open: { gap: 1, max: 1, level: 1 },
+  // Hazards are news, a few times a minute at most. The fireballs and the snowballs are thrown
+  // together and land together, each at its own place, so their whistles and booms may overlap:
+  // no gap, and a cap. Everything else is once, however many events say it.
+  grumble: { gap: 5, max: 1, level: 2 },
+  whistle: { gap: 0, max: 3, level: 1 },
+  fireball: { gap: 0, max: 2, level: 1 },
+  honks: { gap: 3, max: 1, level: 1 },
+  gust_up: { gap: 2, max: 1, level: 1 },
+  gust_down: { gap: 2, max: 1, level: 1 },
+  snowman: { gap: 3, max: 1, level: 1 },
+  whoomp: { gap: 0, max: 2, level: 1 },
+  foghorn: { gap: 3, max: 1, level: 2 },
+  foghorn_lift: { gap: 3, max: 1, level: 2 },
+  stampede: { gap: 3, max: 1, level: 2 },
+  trotters: { gap: 3, max: 1, level: 1 },
   crumble: { gap: 0.2, max: 2, level: 1 },
   keep_fall: { gap: 0.5, max: 1, level: 2 },
   wall_fall: { gap: 1, max: 1, level: 2 },
@@ -163,7 +255,8 @@ export const SILENT = {
 // 'world' (heard only near a human's window), 'near' (hushed, not skipped, when nobody can see
 // it), or 'ui' (always heard). An empty list means silence, on purpose.
 // A person's own news also says `who`: the player it is for, so it can come from their side of
-// the room (audio.onEvents' panFor).
+// the room (audio.onEvents' panFor). A sound that comes a moment after its event says `delay`,
+// in seconds (the scuffle behind a dungeon's door).
 export function soundsFor(ev, look = lookups(null)) {
   const one = (name, volume = 1, where = 'world') => [{ name, volume, where }];
   const mine = (name, volume, who) => [{ name, volume, where: 'ui', who }];
@@ -194,7 +287,7 @@ export function soundsFor(ev, look = lookups(null)) {
       // Going home unbeaten (a summons whose time is up, a Keg Runner after his boom, the troops of
       // a player who is out) is a smaller, happier puff. He was not beaten. He is just off.
       if (ev.retired) return one('poof_home', 0.55);
-      return one(BIG_UNITS.has(ev.unitType) ? 'poof_big' : 'poof', 0.8);
+      return one(isBig(ev) ? 'poof_big' : 'poof', 0.8);
     }
     case 'build': return look.human(ev.owner) ? mine('hammer', 0.8, ev.owner) : one('hammer', 0.8);
     case 'built': return look.human(ev.owner) ? mine('built', 0.8, ev.owner) : one('built', 0.8);
@@ -231,6 +324,25 @@ export function soundsFor(ev, look = lookups(null)) {
     case 'boom': {
       const name = BOOM_SOUND[ev.kind] || 'boom';
       return one(name, BOOM_VOLUME[ev.kind] ?? 1, (ev.r || 0) >= 100 ? 'near' : 'world');
+    }
+    case 'dungeon': {
+      // The owner hears their own trip wherever they are looking, from their side of the room. A
+      // bot's is heard where somebody can see the door, and its loot is hushed news.
+      const yours = look.human(ev.player);
+      const say = (name, volume, where = 'world') => (yours ? mine(name, volume, ev.player) : one(name, volume, where));
+      switch (ev.phase) {
+        // The door, and, as it shuts, the scuffle behind it. Nobody sees the fight, so this is it.
+        case 'enter': return [...say('door_in', 0.8), { ...say('scuffle', 0.7)[0], delay: SCUFFLE_DELAY }];
+        case 'snack': return say('poof', 0.45);   // from inside, through the door: the usual poof, quieter
+        case 'loot': return say(LOOT_SOUND[ev.loot] || LOOT_SOUND.gold, 1, 'near');
+        case 'fail': return say('dungeon_fail', 0.9);
+        case 'open': return one('door_open', 0.6, 'near');
+        default: return [];
+      }
+    }
+    case 'hazard': {
+      const list = (HAZARD_SOUND[ev.kind] || {})[ev.phase] || [];
+      return list.map(([name, volume, where]) => ({ name, volume, where }));
     }
     case 'zap': return one('zap', 0.6);
     case 'heal': return one('heal', 0.45);

@@ -173,6 +173,78 @@ export const DRUMS = {
     snare: '....x.......x...' + 'x...x...x...x...' + 'x.x.x.x.x.x.x.x.' + 'xxxxxxxxXXXXXXXX',
     hat: rep('..O...O...O...O.', 4),
   },
+  // A royal march. The kick plods, the orchestra hits are the cannons, and the snare tries a flam on
+  // every backbeat. Every flam is a little slow. He is doing his best.
+  march: {
+    kick: rep('X.......x.......', 2),
+    snare: '....Xo......Xo..' + '....Xo......Xoxo',
+    hat: rep('x.x.x.x.x.x.x.x.', 2),
+    orch: 'X...............' + '................',
+  },
+  marchVerse: {
+    kick: 'x.......x.......',
+    rim: '....x.......x...',
+    snare: '.............o.o',
+    hat: 'x...x...x...x...',
+  },
+  marchFill: {
+    kick: 'X.......X.......',
+    snare: '....Xo..xoxoxxxx',
+    tom: '..........1..2.3',
+  },
+  // The trumpets come in over a snare roll, so everyone knows to stand up.
+  trumpets: {
+    kick: rep('X...............', 3) + 'X.......X.X.X.X.',
+    snare: rep('o.o.o.o.o.o.o.o.', 3) + 'x.x.x.x.xxxxXXXX',
+    orch: rep('X...............', 4),
+  },
+  // The herald's drum roll. It goes on a bit. Then a tom, nearly in time.
+  drumroll: {
+    snare: 'oooooooooooooooo' + 'xxxxxxxxXXXXXXX.',
+    kick: 'X...............' + '................',
+    orch: 'X...............' + '................',
+    tom: '................' + '...............3',
+  },
+  // The drummer tries to start the march again. He gets as far as the flam.
+  tryAgain: {
+    kick: 'x...............' + 'x.......x.......',
+    rim: '....x.......x...' + '................',
+    snare: '................' + '....Xo..........',
+  },
+  // The barnyard stomp. Four on the floor, handclaps from anyone with a hand free, and a cowbell
+  // that should have been stopped some time ago.
+  stomp: {
+    kick: 'x...x...x...x...',
+    snare: '....x.......x...',
+    clap: '....x..x....x...',
+    hat: '..x...x...x...x.',
+    cowbell: 'x.xx..x.x.xx..x.',
+  },
+  stompVerse: {
+    kick: 'x.......x.......',
+    snare: '....x.......x...',
+    clap: '....x.......x..x',
+    hat: 'x.x.x.x.x.x.x.x.',
+    cowbell: 'x...x...x...x...',
+  },
+  stompFill: {
+    kick: 'x...x...x...x...',
+    snare: '....x...x.xxx.xx',
+    tom: '..........1.2.33',
+    clap: '....x.......x...',
+    cowbell: 'x...x...x.x.xxxx',
+  },
+  // Somebody tried to stop the cowbell.
+  cowbellRiot: {
+    kick: rep('x...x...x...x...', 2),
+    clap: rep('....x.......x...', 2),
+    cowbell: 'x.x.x.x.x.x.x.x.' + 'xxxxxxxxXXXXXXXX',
+  },
+  // Nobody could. It carries on alone, as it was always going to.
+  cowbellOn: {
+    cowbell: 'x.x.x.x.x.x.x.x.' + 'x.x.x.x.xxxxXXXX',
+    kick: '................' + '............x.x.',
+  },
   // The bossa nova button. It is the only button anyone ever pressed.
   bossa: {
     kick: rep('x.....x.x.....x.', 2),
@@ -219,6 +291,9 @@ export const BASS = {
   tropical: '1--1--1-1--1--5-',
   ballad: '1-----------5-a-',
   balladChorus: '1-------1---5-8-',
+  plod: '1---5---1---5---',            // a march: one foot, then the other, for eleven years
+  oompah: '1-..5-..1-..5-..',          // the tuba was busy, so the bass goes oom, and leaves a gap for the pah
+  oompahWalk: '1-..5-..1-..5-a-',
   bossa: '1-----5-1-----5-',
   limp: '1-----------5---',
   sheepish: '1-------5-----a-',
@@ -234,6 +309,7 @@ export const PADS = {
   eighths: 'x.x.x.x.x.x.x.x.',
   offbeat: '..x-..x-..x-..x-',
   euroStab: 'x-.x-.x-x-.x-.x-',
+  pomp: 'x-----x-x-------',
   bossa: 'x-.x-.x-..x-x-..',
   skank: '....x-......x-..',
   arp8: 'a-a-a-a-a-a-a-a-',
@@ -546,6 +622,131 @@ const volcano = {
 };
 
 // ---------------------------------------------------------------------------------------------
+// A march, because there is a castle. The band owns one drum, and two trumpets that do not agree.
+
+const castle = {
+  id: 'castle',
+  title: 'Siege the Day',
+  artist: 'The Catapults',
+  blurb: 'A royal march. The trumpets never quite agree. The drummer is doing his best.',
+  bpm: 104, key: 'Eb', mode: 'major',
+  followsIntensity: true,
+  feature: 'orch',      // the royal orchestra hits were paid in advance, so they play whatever happens
+  vocalOctave: -1,      // a herald's voice: low, and very sure of itself
+  leadOctave: -1,
+  patch: { lead: 'brass', pad: 'organ', bass: 'sub' },
+  mix: { level: 1, reverb: 0.3, echo: 0.08 },
+  sections: {
+    intro: {
+      bars: 4, chords: ['I', 'IV', 'V', 'I'], drums: 'trumpets', crash: false, bass: 'whole',
+      pad: { pattern: 'hold', patch: 'strings' }, lead: [[0, 'fanfare']], feature: 'lead',
+    },
+    verse: {
+      bars: 8, chords: ['I', 'IV', 'V', 'I', 'I', 'IV', 'V', 'V'], drums: 'marchVerse', fill: 'marchFill', bass: 'plod',
+      pad: 'pomp', vocal: [[0, 'v1'], [2, 'v2'], [4, 'v3'], [6, 'v4']],
+    },
+    verse2: {
+      bars: 8, chords: ['I', 'IV', 'V', 'I', 'I', 'IV', 'V', 'V'], drums: 'marchVerse', fill: 'marchFill', bass: 'plod',
+      pad: 'pomp', vocal: [[0, 'v5'], [2, 'v6'], [4, 'v7'], [6, 'v8']],
+    },
+    chorus: {
+      bars: 8, chords: ['I', 'IV', 'I', 'V', 'I', 'IV', 'V', 'I'], drums: 'march', fill: 'marchFill', bass: 'plod',
+      pad: { pattern: 'hold', patch: 'strings' }, lead: ['vocal', [1.5, 'tata']],
+      vocal: [[0, 'c1'], [2, 'c2'], [4, 'c3'], [6, 'c4']],
+    },
+    bridge: {
+      bars: 8, chords: ['vi', 'IV', 'vi', 'V'], drums: 'marchVerse', drop: [0, 1], fill: 'marchFill', bass: 'half', pad: 'hold',
+      vocal: [[0, 'b1'], [2, 'b2'], [4, 'b3'], [6.5, 'b4']],
+    },
+    herald: { bars: 2, chords: ['V', 'V'], drums: 'drumroll', crash: false, bass: 'whole', pad: 'hold', vocal: [[0, 'hearYe']] },
+    turnaround: { bars: 2, chords: ['IV', 'V'], drums: 'tryAgain', crash: false, bass: 'sheepish', pad: 'pomp', vocal: [[0, 'sameTime']] },
+  },
+  form: ['intro', 'verse', 'chorus', 'verse2', 'chorus', 'bridge', 'herald', { s: 'chorus', shift: 2 }, 'turnaround'],
+  loop: 1,
+  phrases: {
+    // The fanfare. Both trumpets are sure of every note, and two of them are wrong.
+    fanfare: "5,:2 5,:1 5, 1:4 3 5 4:2 4:1 4 !b6:2 6:2 1':8 5:2 5:1 5 7:4 !#1':2 2':6 1':12 r:4",
+    tata: '5:2 !#5:2 6:4',
+    v1: { line: 'Came to knock up|on your gate', notes: '1:6 2:2 3:6 3:2 6:6 5:2 4:6 r:2' },
+    v2: { line: 'Wiped my feet and cleared my throat', notes: '5:6 5:2 2:6 2:2 3:6 2:2 1:6 r:2' },
+    v3: { line: 'Knocked so long I grew a beard', notes: "3:6 3:2 5:6 5:2 6:6 7:2 1':6 r:2" },
+    v4: { line: "Now it's dang|ling in the moat", notes: "2':6 1':2 7:6 6:2 5:6 4:2 2:6 r:2" },
+    v5: { line: 'Sev|en years out|side your door', notes: '1:6 2:2 3:6 3:2 6:6 5:2 4:6 r:2' },
+    v6: { line: 'Built a school, a bank, a shop', notes: '5:6 5:2 2:6 2:2 3:6 2:2 1:6 r:2' },
+    v7: { line: "Cat|a|pult's a swing set now", notes: "3:6 3:2 5:6 5:2 6:6 7:2 1':6 r:2" },
+    v8: { line: 'And my knuck|les want to stop', notes: "2':6 1':2 7:6 6:2 5:6 4:2 2:6 r:2" },
+    c1: { line: 'Siege the day', notes: "5:6 6:2 1':16 r:8" },
+    c2: { line: "There's a wall in the way of love", pickup: 2, notes: "1':1 1' 1':4 7:2 6 5:6 4:2 2:12 r:4" },
+    c3: { line: 'Siege the night, and the day af|ter that', notes: "5:6 6:2 1':6 7:1 6 4:4 6:2 7 1':6 r:2" },
+    c4: { line: "Knock, knock. Who's there? Still me.", notes: "5:3 r:1 5:3 r:1 7:2 2':6 3':8 1':6 r:2" },
+    b1: { line: 'Some walls keep out the rain', notes: "3:4 3 1':4 7:2 6 6:12 r:4" },
+    b2: { line: 'Some walls keep out the sheep', notes: "3:4 3 1':4 2':2 1' 7:12 r:4" },
+    b3: { line: 'But your wall keeps out me', notes: "3:4 3 1':4 7:2 6 1':12 r:4" },
+    b4: { line: '(And the sheep.)', spoken: true, notes: '5:2 5 3:8 r:4' },
+    hearYe: { line: '(Hear ye. The siege goes up a key.)', spoken: true, notes: '5:4 3:8 r:4 5:2 5 5 5 5 3:4 r:2' },
+    sameTime: { line: '(Same time to|mor|row, then.)', spoken: true, notes: '5:2 5:4 5:2 5:2 3:4 3:6 r:12' },
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+
+const piggy = {
+  id: 'piggy',
+  title: 'Mud About You',
+  artist: 'The Catapults',
+  blurb: 'Farmyard bubblegum, recorded in a puddle. The cowbell is still going.',
+  bpm: 132, key: 'E', mode: 'major', swing: 0.08,
+  followsIntensity: true,
+  feature: 'cowbell',   // it should have been stopped. It was not
+  patch: { lead: 'saw', pad: 'organ', bass: 'rubber' },
+  mix: { level: 0.95, reverb: 0.14, echo: 0.1 },
+  sections: {
+    intro: { bars: 4, chords: ['I', 'IV', 'V', 'I'], drums: 'stomp', drop: [0], bass: 'oompah', pad: 'offbeat', lead: [[0, 'hook']] },
+    verse: {
+      bars: 8, chords: ['I', 'IV', 'I', 'V'], drums: 'stompVerse', fill: 'stompFill', bass: 'oompah', pad: 'offbeat',
+      vocal: [[0, 'v1'], [2, 'v2'], [4, 'v3'], [6, 'v4']],
+    },
+    verse2: {
+      bars: 8, chords: ['I', 'IV', 'I', 'V'], drums: 'stompVerse', fill: 'stompFill', bass: 'oompah', pad: 'offbeat',
+      vocal: [[0, 'v5'], [2, 'v6'], [4, 'v7'], [6, 'v8']],
+    },
+    chorus: {
+      bars: 8, chords: ['I', 'IV', 'V', 'I'], drums: 'stomp', fill: 'stompFill', bass: 'oompahWalk',
+      pad: { pattern: 'offbeat', patch: 'saw' }, lead: ['vocal'], vocal: [[0, 'c1'], [2, 'c2'], [4, 'c1'], [6, 'c4']],
+    },
+    bridge: {
+      bars: 4, chords: ['IV', 'I', 'IV', 'V'], drums: 'stompVerse', drop: [0], fill: 'stompFill', bass: 'oompah', pad: 'hold',
+      vocal: [[0, 'b1'], [2, 'b2']],
+    },
+    riot: { bars: 4, chords: ['I', 'I', 'V', 'V'], drums: 'cowbellRiot', crash: false, bass: 'whole', pad: 'hold', vocal: [[0, 'b3'], [2, 'b4']] },
+    turnaround: { bars: 2, chords: ['IV', 'V'], drums: 'cowbellOn', crash: false, bass: 'sheepish', vocal: [[0, 'boots']] },
+  },
+  form: ['intro', 'verse', 'chorus', 'verse2', 'chorus', 'bridge', 'riot', { s: 'chorus', shift: 1 }, 'turnaround'],
+  loop: 1,
+  phrases: {
+    // The hook. A pig could whistle it. One did, and we paid him in turnips. The two wrong notes are his.
+    hook: "1':2 r:2 5:2 r:2 1':2 3':2 2':2 1':2 6:2 r:2 4:2 r:2 6:2 1':2 7:2 6:2 " +
+      "5:2 r:2 2:2 r:2 5:2 7:2 !b7:2 6:2 5:4 !#4:2 5:2 1':8",
+    v1: { line: "Stuck in the mid|dle, the mud's up to here", notes: '5:2 5:1 5 6:2 5:1 4 3:2 3:1 2 1:12 r:8' },
+    v2: { line: 'A keep up a|bove me, a keep at the rear', pickup: 1, notes: '5,:1 5:2 5:1 5 6:2 5:1 4 3:2 3:1 4 5:12 r:7' },
+    v3: { line: 'A knight on my left and a knight on my right', pickup: 1, notes: "5:1 1':2 1':1 7 6:2 6:1 5 5:2 4:1 5 6:12 r:7" },
+    v4: { line: "A pig in my lap, and he's hold|ing on tight", pickup: 1, notes: "5:1 1':2 1':1 7 6:2 6:1 5 5:2 4:1 3 2:12 r:7" },
+    v5: { line: 'Lost both my boots, and my socks went as well', notes: '5:2 5:1 5 6:2 5:1 4 3:2 3:1 2 1:12 r:8' },
+    v6: { line: "The mud's in my ears, and it's start|ing to smell", pickup: 1, notes: '5,:1 5:2 5:1 5 6:2 5:1 4 3:2 3:1 4 5:12 r:7' },
+    v7: { line: 'My feel|ings are safe in a jar on a pig', pickup: 1, notes: "5:1 1':2 1':1 7 6:2 6:1 5 5:2 4:1 5 6:12 r:7" },
+    v8: { line: "The pig's name is Clive, and he's aw|ful|ly big", pickup: 1, notes: "5:1 1':2 1':1 7 6:2 6:1 5 5:2 4:1 3 2:12 r:7" },
+    c1: { line: "I'm mud a|bout you", pickup: 2, notes: '5,:2 3:6 3:2 5:6 6:14 r:4' },
+    c2: { line: "Pig|gy in the mid|dle, what's a pig|gy to do", notes: '5:2 5 4 3 2 2 r:2 3:1 4 5:2 5 4:4 3:6 r:2' },
+    c4: { line: 'Up to my knees in my feel|ings for you', notes: "5:2 5 6 7:6 5:2 6 1':4 7:2 6 1':6 r:2" },
+    b1: { line: 'Ev|ery|bo|dy in the mid|dle', notes: "4:2 4 6 6 1' 1' 2':4 1':8 r:8" },
+    b2: { line: 'Stamp your feet, if you can find them', notes: "4:2 4 6:4 1':2 1' 7 6:4 5:6 r:8" },
+    b3: { line: '(Some|bo|dy stop the cow|bell.)', spoken: true, notes: '5:2 5 5 5:4 3:2 5:2 3:8 r:10' },
+    b4: { line: '(No|bo|dy can stop the cow|bell.)', spoken: true, notes: '5:2 5 5 5 5:4 3:2 5:2 3:8 r:8' },
+    boots: { line: '(Has an|y|one seen my boots?)', spoken: true, notes: '3:2 3 3 3 5:4 5:2 6:6 r:12' },
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
 
 const shop = {
   id: 'shop',
@@ -654,5 +855,5 @@ const lose = {
   },
 };
 
-export const TRACKS = { title, meadow, desert, snow, volcano, shop, win, lose };
-export const TRACK_ORDER = ['title', 'meadow', 'desert', 'snow', 'volcano', 'shop', 'win', 'lose'];
+export const TRACKS = { title, meadow, desert, snow, volcano, castle, piggy, shop, win, lose };
+export const TRACK_ORDER = ['title', 'meadow', 'desert', 'snow', 'volcano', 'castle', 'piggy', 'shop', 'win', 'lose'];

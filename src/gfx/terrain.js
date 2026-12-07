@@ -1,6 +1,7 @@
-// The ground the game is played on: grass, sand, snow, or ash, with roads, build zones, and the
-// scenery. Everything flat is painted once into big tiles and blitted after that. Everything tall
-// is a prop, so the renderer can sort it in with the units, and a unit can walk behind a tree.
+// The ground the game is played on: grass, sand, snow, ash, moor, or farm mud, with roads, build
+// zones, and the scenery. Everything flat is painted once into big tiles and blitted after that.
+// Everything tall is a prop, so the renderer can sort it in with the units, and a unit can walk
+// behind a tree.
 //
 //   import { createTerrain, THEMES } from './gfx/terrain.js';
 //   const terrain = createTerrain(map, nav, { seed: 1 });   // nav is optional: it is made if missing
@@ -9,10 +10,17 @@
 //   terrain.props                         // tall scenery, sorted by y: [{ x, y, r, w, h, kind, draw(ctx, time) }]
 //                                         // draw() works in world units with the origin at the prop's foot,
 //                                         // so translate to (x, y) first. It fits x from -w/2 to w/2, y from -h + 12 to 12.
-//   terrain.thumbnail(w, h)               // a small canvas of the whole map. canvas.view = { x, y, scale }.
+//   terrain.thumbnail(w, h, { walls })    // a small canvas of the whole map. canvas.view = { x, y, scale }.
+//                                         // Dungeon doors show as dark doorways, and a zone with startWall
+//                                         // shows its wall, unless walls is false (the minimap draws its own).
 //   terrain.warm(ms?)                     // paint ahead of time. With ms, stops after about that long; true when all done.
 //   terrain.dispose()                     // lets go of the tiles
 //   terrain.bounds                        // the painted area: the map plus MARGIN on every side
+//   terrain.dungeons                      // each door in map.dungeons: [{ id, x, y, path }], path being
+//                                         // the footpath painted to it from the nearest road, [[x, y], ...]
+//
+// A map's dungeon doors (map.dungeons: [{ id, name, x, y }]) get a worn patch and a footpath from
+// the nearest road, and the tall scenery is kept clear of them. The door itself is the renderer's.
 //
 // How the tiles stay seamless: every bit of scenery is placed for the whole map first, from the
 // seed, and kept in lists. A tile paints whatever in those lists touches it, in the same order, at
@@ -27,7 +35,8 @@ import {
   line, limb, beam, dot, at, flag,
 } from './draw.js';
 import { makeRng } from '../sim/rng.js';
-import { ROAD_HALF_WIDTH, prepareMap } from '../sim/nav.js';
+import { ROAD_HALF_WIDTH, prepareMap, ringCrossings } from '../sim/nav.js';
+import { RULES } from '../sim/config.js';
 
 const HW = ROAD_HALF_WIDTH;
 const TILE = 512;      // world units on a side, one pixel each
@@ -40,6 +49,9 @@ const LX = -0.387, LY = -0.922;
 
 // -------------------------------------------------------------------------------------------------
 // Themes. ground and road are what the minimap and the lobby want. The rest is for the painter.
+// A theme with `like` borrows that theme's painters (its props, stamps, edge, and pools) and
+// paints them in its own colors, so it needs every color key the theme it is like has. Any table
+// below keyed by theme may give it a line of its own, and then that line wins.
 // -------------------------------------------------------------------------------------------------
 
 export const THEMES = {
@@ -91,7 +103,39 @@ export const THEMES = {
     rock: '#4c4147', charred: '#3e3431', lava: '#f4691c', bush: '#c24e2c',
     edge: '#281e1c', ring: '#faf9f6',
   },
+  // A misty autumn moor round a castle: grey-green grass, heather, oaks in rust and gold, slate
+  // roads, and tarns as dark as strong tea.
+  castle: {
+    id: 'castle', name: 'Moor', like: 'meadow',
+    ground: '#8ea47a', light: '#9db186', dark: '#7b9168', warm: '#a9a777',
+    tuft: '#667f52', tuftLight: '#c2c99a',
+    road: '#a4a8a6', roadEdge: '#686f72', roadLight: '#bfc2bf', rut: '#878d8e', roadShadow: '#45543f',
+    zone: '#aabb95',
+    plinth: '#d6d3cb', plinthDark: '#a29e94', plinthLine: '#6c675e',
+    water: '#4e6e7c', waterDeep: '#33505e', waterLight: '#b8ccd4', waterLine: '#24384a', shore: '#7f7f62',
+    shadow: '#2f3d28', line: '#53644a',
+    leaf: '#c8692e', leaf2: '#d6982f', leafLight: '#e0b54a', bark: '#6b4a32', bush: '#86658a', stone: '#aaaba5', moss: '#7d9a5a',
+    heather: '#9a6c9e', heatherLight: '#c9a0cc', mist: '#eef2f2', berry: '#e2bfe4', fruit: false,
+    edge: '#4c5c45', ring: '#faf9f6',
+  },
+  // A muddy farm: brown-green fields, churned mud, straw, cart tracks, puddles, hedges, and apples.
+  piggy: {
+    id: 'piggy', name: 'Farm', like: 'meadow',
+    ground: '#98a25d', light: '#a8b16b', dark: '#878850', warm: '#ab9d60',
+    tuft: '#76873c', tuftLight: '#e6d27e',
+    road: '#b48d60', roadEdge: '#7a5a38', roadLight: '#c8a476', rut: '#6c4c2e', roadShadow: '#575a2a',
+    zone: '#b4b977',
+    plinth: '#ddd6c5', plinthDark: '#aba28e', plinthLine: '#776d5b',
+    water: '#9a7b53', waterDeep: '#7b5d3b', waterLight: '#e3d3b2', waterLine: '#57402a', shore: '#77593a',
+    shadow: '#3c4120', line: '#5c5a30',
+    leaf: '#5c9a3a', leaf2: '#4e8c35', leafLight: '#86b856', bark: '#7b5432', bush: '#4b8a39', stone: '#b1a996', moss: '#7c9b41',
+    mud: '#7d5c3a', mudDark: '#5f442b', mudLight: '#9c7852', hay: '#e8c75c', hayDark: '#bf9837',
+    edge: '#4b672d', ring: '#faf9f6',
+  },
 };
+
+// A puddle's colors, for the biggest puddle in the land, on whatever ground it is found.
+const PUDDLE = { water: '#9a7b53', waterDeep: '#7b5d3b', waterLight: '#e3d3b2', waterLine: '#57402a', shore: '#77593a' };
 
 // -------------------------------------------------------------------------------------------------
 // Small tools: numbers, noise, canvases
@@ -340,8 +384,8 @@ KINDS.oak = {
     for (const b of list) { b[0] += (R() - 0.5) * 7 * k; b[1] += (R() - 0.5) * 6 * k; b[2] *= 0.94 + R() * 0.12; }
     canopy(c, list, leaf, R);
     if (o.plain) return;
-    if (v % 3 === 1) {
-      // Apples.
+    if (o.apples || (v % 3 === 1 && T.fruit !== false)) {
+      // Apples. On the moor, the oaks keep theirs to themselves.
       for (let i = 0; i < 6; i++) {
         const b = list[i % list.length], a = R() * TAU, d = b[2] * (0.3 + R() * 0.45);
         circle(c, b[0] + Math.cos(a) * d, b[1] + Math.sin(a) * d, 3.4 * k, '#e0453a', { sd: 1.2, lw: 1.8 });
@@ -387,7 +431,7 @@ KINDS.bush = {
     if (v % 3 === 1) {
       for (let i = 0; i < 7; i++) {
         const b = list[i % list.length], a = R() * TAU, d = b[2] * (0.2 + R() * 0.55);
-        circle(c, b[0] + Math.cos(a) * d, b[1] + Math.sin(a) * d, 2.5, o.berry || '#e0453a', { sd: 0.8, lw: 1.4, light: false });
+        circle(c, b[0] + Math.cos(a) * d, b[1] + Math.sin(a) * d, 2.5, o.berry || T.berry || '#e0453a', { sd: 0.8, lw: 1.4, light: false });
       }
     } else if (v % 3 === 2 && !o.plain) {
       for (let i = 0; i < 6; i++) {
@@ -495,6 +539,73 @@ KINDS.scarecrow = {
     poly(c, [[40, -89], [47, -87], [40, -85.5]], '#f2b632', { lw: 1.4, light: false });
     dot(c, 37.5, -89.5, 1.3, '#ffffff');
     line(c, [[22, -79], [17, -76]], '#3a3540', 3);
+  },
+};
+
+// ---- farm and moor (meadow's painters, with a few of their own) -----------------------------------
+
+// An apple tree: an oak that has made up its mind.
+KINDS.apple = {
+  variants: 4, sway: 0.011,
+  dims(v) { return KINDS.oak.dims(v); },
+  draw(c, v, T) { KINDS.oak.draw(c, v, T, { apples: true }); },
+};
+
+function drawPig(c, v, s = 1) {
+  const pink = '#f4a9b8', dark = '#d97b90', leg = '#e48ea2';
+  for (const x of [-12, -4, 9, 15]) limb(c, [[x * s, -10 * s], [x * s, 0]], 5 * s, leg);
+  ellipse(c, 0, -19 * s, 23 * s, 13 * s, pink, { sd: 3 * s, shade: dark });
+  // A tail in a curl, as it should be.
+  c.strokeStyle = OUTLINE; c.lineWidth = even(c, 1.6); c.lineCap = 'round';
+  c.beginPath(); c.arc(-25 * s, -24 * s, 3.2 * s, 0.3, Math.PI * 1.7); c.stroke();
+  circle(c, 20 * s, -24 * s, 10 * s, pink, { sd: 2 * s, shade: dark });
+  poly(c, [[13 * s, -32 * s], [17 * s, -41 * s], [21 * s, -32 * s]], dark, { lw: 1.6, light: false });
+  ellipse(c, 28 * s, -22 * s, 5 * s, 4.4 * s, '#f7bcc8', { sd: 1, light: false });
+  dot(c, 27 * s, -22.5 * s, 0.9 * s, '#b85d73');
+  dot(c, 29.5 * s, -22.5 * s, 0.9 * s, '#b85d73');
+  dot(c, 22 * s, -27 * s, 1.4, OUTLINE);
+  if (v === 1) {
+    // Fresh from a roll in the mud, and very pleased about it.
+    c.fillStyle = alpha('#6e4e30', 0.8);
+    c.beginPath(); blobPath(c, -6 * s, -13 * s, 12 * s, 5 * s, 6, 0.3, 5); c.fill();
+    c.beginPath(); blobPath(c, 8 * s, -24 * s, 5 * s, 3 * s, 5, 0.3, 9); c.fill();
+  }
+}
+
+KINDS.pig = {
+  variants: 2, sway: 0, rare: [1], rareChance: 0.4,
+  dims() { return { w: 72, h: 54, r: 18, s: 28 }; },
+  draw(c, v) { drawPig(c, v, 1); },
+};
+
+KINDS.haybale = {
+  variants: 3, sway: 0,
+  dims(v) { return v === 2 ? { w: 96, h: 72, r: 28, s: 34 } : { w: 74, h: 66, r: 24, s: 30 }; },
+  draw(c, v, T) {
+    const hay = T.hay || '#e8c75c', hd = T.hayDark || '#bf9837';
+    if (v === 2) {
+      // Square bales, stacked, with a cat on top who is in charge of them.
+      for (const [x, y] of [[-20, 0], [20, 0], [0, -24]]) {
+        rrect(c, x - 22, y - 24, 44, 24, 3, hay, { sd: 3, shade: hd });
+        for (const k of [-8, 8]) line(c, [[x + k, y - 23], [x + k, y - 1]], '#9a6a2a', 1.4);
+      }
+      ellipse(c, 2, -54, 10, 6, '#f29a2e', { sd: 1.6 });
+      circle(c, 12, -58, 5.5, '#f29a2e', { sd: 1.2 });
+      poly(c, [[9, -62], [10, -67], [13, -63]], '#f29a2e', { lw: 1.2, light: false });
+      poly(c, [[14, -63], [17, -67], [17, -61]], '#f29a2e', { lw: 1.2, light: false });
+      line(c, [[-8, -54], [-14, -58], [-12, -64]], '#f29a2e', 2.6, { smooth: true });
+      line(c, [[10, -58], [12.5, -57]], OUTLINE, 1.1);
+      return;
+    }
+    // A round bale, rolled up tight, end on.
+    rrect(c, -30, -50, 52, 50, 10, hay, { sd: 4, shade: hd });
+    for (let i = 0; i < 5; i++) line(c, [[-28 + i * 10, -48], [-26 + i * 10, -2]], alpha(hd, 0.8), 1.2);
+    ellipse(c, 22, -25, 13, 25, shade(hay, 0.08), { sd: 2, shade: hd });
+    c.strokeStyle = hd; c.lineWidth = even(c, 1.3);
+    for (const r of [5, 10, 16]) { c.beginPath(); c.ellipse(22, -25, r * 0.5, r, 0, 0, TAU); c.stroke(); }
+    if (v === 1) {
+      for (let i = 0; i < 6; i++) line(c, [[-24 + i * 8, 1], [-26 + i * 8, -6]], hd, 1.6);
+    }
   },
 };
 
@@ -751,9 +862,9 @@ KINDS.snowbush = {
 };
 
 function drawSnowman(c, T, v, s = 1) {
-  const snow = T.snow, coal = '#2f2b30';
-  solid(c, balls([[0, -20 * s, 20 * s]]), snow, { sd: 5 * s, shade: T.snowShade });
-  solid(c, balls([[0, -50 * s, 14 * s]]), snow, { sd: 4 * s, shade: T.snowShade });
+  const snow = T.snow || '#fbfdff', sh = T.snowShade || '#c9d9eb', coal = '#2f2b30';
+  solid(c, balls([[0, -20 * s, 20 * s]]), snow, { sd: 5 * s, shade: sh });
+  solid(c, balls([[0, -50 * s, 14 * s]]), snow, { sd: 4 * s, shade: sh });
   line(c, [[-12 * s, -24 * s], [-26 * s, -36 * s], [-30 * s, -34 * s]], '#7a5236', 2.6);
   line(c, [[12 * s, -24 * s], [25 * s, -14 * s]], '#7a5236', 2.6);
   dot(c, 0, -28 * s, 2 * s, coal);
@@ -983,7 +1094,7 @@ LANDMARKS.windmill = {
 LANDMARKS.fish = {
   w: 640, h: 300, r: 120,
   draw(c, T) {
-    const bone = T.bone, sy = -100, sand = T.sand;
+    const bone = T.bone || '#f5eddb', sy = -100, sand = T.sand || '#e6c886';
     // The tail: a fan of bones.
     for (const [ex, ey, w] of [[-292, sy - 70, 10], [-298, sy + 40, 10], [-292, sy - 34, 6], [-294, sy + 6, 6]]) limb(c, [[-214, sy], [ex, ey]], w, bone, { light: true });
     // Ribs, back to front: spines up and ribs down into the sand.
@@ -1026,7 +1137,7 @@ LANDMARKS.fish = {
 LANDMARKS.ship = {
   w: 660, h: 420, r: 130,
   draw(c, T) {
-    const wood = T.wood, dark = shade(wood, -0.3), sand = T.sand;
+    const wood = T.wood || '#9a6236', dark = shade(wood, -0.3), sand = T.sand || '#e6c886';
     // An anchor, nowhere near the sea.
     at(c, -250, -40, 0.5, (q) => {
       limb(q, [[0, -36], [0, 26]], 7, '#8d96a3');
@@ -1081,9 +1192,9 @@ LANDMARKS.ship = {
 LANDMARKS.snowman = {
   w: 380, h: 450, r: 90,
   draw(c, T) {
-    const snow = T.snow, coal = '#2f2b30', sh = T.snowShade;
-    // A heap of snowballs, for later.
-    solid(c, balls([[-120, -14, 14], [-100, -14, 14], [-110, -36, 14], [-138, -12, 12]]), snow, { sd: 4, shade: sh });
+    const snow = T.snow || '#fbfdff', coal = '#2f2b30', sh = T.snowShade || '#c9d9eb';
+    // A heap of giant snowballs, for throwing at people later.
+    solid(c, balls([[-168, -17, 17], [-136, -17, 17], [-105, -15, 15], [-152, -45, 17], [-121, -43, 16], [-137, -71, 16]]), snow, { sd: 5, shade: sh });
     solid(c, balls([[0, -82, 86], [-60, -16, 30], [60, -16, 32]]), snow, { sd: 14, shade: sh, ld: 4 });
     solid(c, balls([[0, -204, 62]]), snow, { sd: 11, shade: sh, ld: 4 });
     // Arms: one waving, one holding a sign.
@@ -1207,8 +1318,17 @@ LANDMARKS.volcano = {
       p.quadraticCurveTo(0, -176, -50, -150);
       p.closePath();
     }, '#3a2723', { light: false, shade: false });
-    // Rocks round its feet.
+    // Rocks round its feet, and two fireballs it threw earlier, still warm.
     for (const [x, rx, ry] of [[-290, 24, 14], [-250, 16, 10], [270, 22, 13], [304, 14, 9]]) ellipse(c, x, -6, rx, ry, '#4c4147', { sd: 3, light: '#6f6270' });
+    for (const [x, r] of [[-186, 25], [212, 21]]) {
+      circle(c, x, -r + 2, r, '#4a2f27', { sd: 5, light: '#e8641e', ld: 3.5 });
+      for (const crack of [[[x - r * 0.6, -r * 1.3], [x - r * 0.1, -r * 1.0], [x - r * 0.3, -r * 0.6], [x + r * 0.4, -r * 0.4]], [[x + r * 0.2, -r * 1.7], [x + r * 0.5, -r * 1.3], [x + r * 0.3, -r * 1.0]]]) {
+        line(c, crack, '#ff8a2a', 3.2);
+        line(c, crack, '#ffe07a', 1.2);
+      }
+    }
+    // A sign, kept up to date.
+    at(c, -258, 10, 0, (q) => drawSign(q, ['DAYS SINCE', 'LAST FIREBALL:', '0'], T));
   },
 };
 
@@ -1242,6 +1362,160 @@ LANDMARKS.marshmallow = {
   },
 };
 
+function drawFrog(c, x, y, s = 1) {
+  ellipse(c, x, y - 7 * s, 11 * s, 8 * s, '#6fb34a', { sd: 1.6, light: '#9ad270' });
+  for (const k of [-1, 1]) {
+    circle(c, x + k * 5 * s, y - 15 * s, 3.6 * s, '#6fb34a', { sd: 0.8, lw: 1.6 });
+    dot(c, x + k * 5 * s, y - 15.5 * s, 1.5 * s, OUTLINE);
+  }
+  line(c, [[x - 5 * s, y - 6 * s], [x, y - 4.5 * s], [x + 5 * s, y - 6 * s]], '#2f5a1e', 1.3, { smooth: true });
+}
+
+function drawCrown(c, x, y, s = 1, rot = 0) {
+  at(c, x, y, rot, (q) => {
+    poly(q, [[-12 * s, 0], [-14 * s, -14 * s], [-7 * s, -7 * s], [0, -17 * s], [7 * s, -7 * s], [14 * s, -14 * s], [12 * s, 0]], '#f2c230', { lw: 1.8, sd: 1.4, light: '#ffe68a' });
+    for (const [gx, col] of [[-6, '#e0453a'], [0, '#2f7fe0'], [6, '#e0453a']]) dot(q, gx * s, -3.5 * s, 1.8 * s, col);
+  });
+}
+
+LANDMARKS.well = {
+  w: 330, h: 290, r: 70,
+  draw(c, T) {
+    const stone = '#a9a69d', joint = '#7c786f', wood = '#7a5232', slate = '#5d6872';
+    // Posts, and a little roof of slates.
+    limb(c, [[-54, -40], [-54, -196]], 9, wood, { light: true });
+    limb(c, [[54, -40], [54, -196]], 9, wood, { light: true });
+    rpoly(c, [[-86, -184], [0, -246], [86, -184], [76, -176], [0, -232], [-76, -176]], 3, slate, { sd: 3, light: '#7d8a95' });
+    for (const t of [0.3, 0.55, 0.8]) line(c, [[-86 * t, -184 - 62 * (1 - t)], [-86 * t + 6, -184 - 62 * (1 - t) + 6]], '#47515a', 1.4);
+    // The winch, its handle, and the rope down to the bucket.
+    beam(c, -58, -162, 66, -162, 8, shade(wood, 0.1), { light: false });
+    limb(c, [[66, -162], [74, -148], [84, -148]], 4, '#8d96a3');
+    line(c, [[0, -160], [0, -112]], '#c9a46a', 2.2);
+    rpoly(c, [[-13, -112], [13, -112], [10, -88], [-10, -88]], 2, '#9a6a3c', { sd: 2 });
+    for (const y of [-106, -94]) line(c, [[-12, y], [12, y]], '#6f7680', 1.6);
+    // The well: a ring of old stones with a dark middle that goes down a long way.
+    solid(c, (p) => roundPath(p, [[-64, 2, 6], [-64, -66, 4], [64, -66, 4], [64, 2, 6]], 6), stone, {
+      sd: 7, light: '#c4c1b8',
+      inside: (L) => {
+        for (const [y, off] of [[-52, 0], [-36, 12], [-20, 0], [-4, 12]]) {
+          line(L, [[-66, y], [66, y]], joint, 1.6);
+          for (let x = -64 + off; x < 64; x += 24) line(L, [[x, y], [x, y + 16]], joint, 1.6);
+        }
+        L.fillStyle = alpha(T.moss || '#7d9a5a', 0.85);
+        L.beginPath(); blobPath(L, -40, -6, 20, 9, 6, 0.3, 3); L.fill();
+        L.beginPath(); blobPath(L, 44, -54, 12, 6, 6, 0.3, 7); L.fill();
+      },
+    });
+    ellipse(c, 0, -66, 66, 20, '#bdbab1', { sd: 3, light: '#d6d3cb' });
+    ellipse(c, 0, -66, 50, 13, '#1f2a2e', { light: false, shade: false, lw: 2 });
+    // A frog on the rim, in a crown. He is waiting for a princess, or a fly, whichever comes first.
+    drawFrog(c, -40, -68, 1.3);
+    drawCrown(c, -40, -88, 0.5, -0.12);
+    // A sign: wishes are not free.
+    at(c, 118, 4, 0, (q) => drawSign(q, ['WISHES', '1 COIN EACH'], T));
+  },
+};
+
+// The checked blanket is painted on the ground (see paintBlanket); this is what stands on it.
+LANDMARKS.picnic = {
+  w: 460, h: 240, r: 80, shadow: false,
+  draw(c, T) {
+    // A hamper.
+    rrect(c, -170, -108, 62, 42, 5, '#c99a5c', { sd: 3 });
+    for (let x = -164; x < -110; x += 8) line(c, [[x, -104], [x, -70]], '#a87a42', 1.2);
+    rrect(c, -174, -114, 70, 10, 3, '#b48548', { sd: 1.5 });
+    c.strokeStyle = OUTLINE; c.lineWidth = even(c, 4.2);
+    c.beginPath(); c.arc(-139, -114, 18, Math.PI, 0); c.stroke();
+    c.strokeStyle = '#9a6a3c'; c.lineWidth = even(c, 2.4); c.stroke();
+    // A teapot, and two cups, one with the saucer on the wrong way up.
+    ellipse(c, -64, -96, 24, 19, '#f7f1e6', { sd: 3 });
+    limb(c, [[-44, -98], [-30, -110], [-26, -118]], 5, '#f7f1e6');
+    c.strokeStyle = OUTLINE; c.lineWidth = even(c, 3.4);
+    c.beginPath(); c.arc(-88, -98, 9, Math.PI * 0.5, Math.PI * 1.5); c.stroke();
+    c.strokeStyle = '#f7f1e6'; c.lineWidth = even(c, 1.6); c.stroke();
+    ellipse(c, -64, -114, 12, 4, '#2f7fe0', { lw: 1.6, light: false });
+    circle(c, -64, -120, 3.5, '#f2c230', { lw: 1.4 });
+    line(c, [[-84, -92], [-44, -92]], '#2f7fe0', 2.4);
+    for (const [x, y] of [[-6, -112], [118, -84]]) {
+      ellipse(c, x, y + 2, 13, 4, '#f7f1e6', { lw: 1.4, light: false });
+      rpoly(c, [[x - 8, y - 10], [x + 8, y - 10], [x + 6, y], [x - 6, y]], 2, '#f7f1e6', { sd: 1.2 });
+      ellipse(c, x, y - 10, 8, 2.6, '#8a5a34', { lw: 1.2, light: false, shade: false });
+    }
+    // A cake with three floors, and a cherry in the penthouse.
+    const cake = [[44, -4, 104, 36], [44, -40, 78, 31], [44, -71, 52, 26]];
+    for (const [x, y, w, h] of cake) {
+      rrect(c, x - w / 2, y - h, w, h, 4, '#fff6ea', { sd: 3, shade: '#ead8c0' });
+      paint(c, (p) => {
+        p.moveTo(x - w / 2, y - h + 3);
+        for (let i = 0; i <= 6; i++) { const px = x - w / 2 + (w * i) / 6; p.quadraticCurveTo(px - w / 24, y - h + 12 + (i % 2) * 4, px, y - h + 6); }
+        p.lineTo(x + w / 2, y - h);
+        p.lineTo(x - w / 2, y - h);
+        p.closePath();
+      }, '#ff9ec7', { lw: 1.6, sd: 1 });
+    }
+    circle(c, 44, -103, 7.5, '#e0453a', { sd: 1.6 });
+    line(c, [[44, -110], [48, -120]], '#4d8f33', 1.8);
+    // Somebody took their crown off to eat, and forgot it.
+    drawCrown(c, 166, -8, 1.7, 0.62);
+    // Ants, marching on the cake with a crumb they are very proud of.
+    for (let i = 0; i < 7; i++) {
+      const x = 212 - i * 15, y = 18 - i * 3.2;
+      for (const k of [-3.2, 0, 3.2]) dot(c, x + k, y + Math.abs(k) * 0.1, 2, OUTLINE);
+      if (i === 3) rrect(c, x - 4, y - 10, 9, 7, 1.5, '#fff6ea', { lw: 1.2, light: false, sd: 0.8 });
+    }
+  },
+};
+
+LANDMARKS.pigsty = {
+  w: 430, h: 270, r: 100, shadow: false,
+  snore: [18, -100],
+  draw(c, T) {
+    const wood = '#8a5f3a', plank = '#a8774a';
+    const posts = (y, x0, x1, tall) => { for (let x = x0; x <= x1; x += 48) limb(c, [[x, y + 2], [x, y - tall]], 7, wood); };
+    const rails = (y, x0, x1, tall) => { for (const k of [0.4, 0.8]) beam(c, x0 - 6, y - tall * k, x1 + 6, y - tall * k, 6, plank, { light: false }); };
+    // The back fence, and a shed with straw on its roof.
+    posts(-128, -180, 180, 40);
+    rails(-128, -180, 180, 40);
+    rpoly(c, [[-176, -116], [-48, -116], [-48, -196], [-176, -186]], 3, '#9a6a3c', { sd: 5 });
+    for (let x = -168; x < -50; x += 18) line(c, [[x, -118], [x, -186 - (x + 176) * 0.07]], '#7a5232', 1.4);
+    paint(c, (p) => { p.moveTo(-190, -178); p.lineTo(-40, -204); p.lineTo(-30, -186); p.lineTo(-186, -164); p.closePath(); }, '#e8c75c', { sd: 3, shade: '#bf9837' });
+    for (let i = 0; i < 9; i++) line(c, [[-184 + i * 17, -167 - i * 2.4], [-182 + i * 17, -176 - i * 2.6]], '#bf9837', 1.3);
+    paint(c, (p) => { p.moveTo(-136, -116); p.lineTo(-136, -160); p.quadraticCurveTo(-112, -172, -88, -162); p.lineTo(-88, -116); p.closePath(); }, '#3b2a1e', { light: false, shade: false });
+    at(c, -112, -166, 0, (q) => {
+      rrect(q, -42, -15, 84, 18, 2, '#d9a768', { sd: 1.6 });
+      q.font = 'bold 9px Georgia, serif';
+      q.textAlign = 'center';
+      q.textBaseline = 'middle';
+      q.fillStyle = '#3b2a1e';
+      q.fillText('DO NOT WAKE', 0, -6);
+    });
+    // The pig, asleep in the best mud, on her side, with her legs out.
+    at(c, 18, -54, 0, (q) => {
+      for (const [x, y] of [[-20, 12], [-6, 15], [14, 14], [26, 11]]) limb(q, [[x, 4], [x + 3, y + 6]], 6, '#e48ea2');
+      ellipse(q, 0, -6, 48, 24, '#f4a9b8', { sd: 4, shade: '#d97b90' });
+      q.fillStyle = alpha('#6e4e30', 0.75);
+      q.beginPath(); blobPath(q, -18, 6, 20, 7, 6, 0.3, 4); q.fill();
+      q.beginPath(); blobPath(q, 14, 9, 14, 6, 6, 0.3, 8); q.fill();
+      q.strokeStyle = OUTLINE; q.lineWidth = even(q, 1.8); q.lineCap = 'round';
+      q.beginPath(); q.arc(-52, -10, 4, 0.3, Math.PI * 1.7); q.stroke();
+      circle(q, 48, -4, 17, '#f4a9b8', { sd: 2.4, shade: '#d97b90' });
+      paint(q, (p) => { p.moveTo(36, -16); p.quadraticCurveTo(40, -30, 54, -24); p.quadraticCurveTo(46, -18, 44, -10); p.closePath(); }, '#d97b90', { lw: 1.6, light: false });
+      ellipse(q, 63, 2, 7, 6, '#f7bcc8', { sd: 1, light: false });
+      dot(q, 61.5, 1.5, 1.2, '#b85d73');
+      dot(q, 64.5, 1.5, 1.2, '#b85d73');
+      line(q, [[46, -6], [50, -4], [54, -6]], OUTLINE, 1.6, { smooth: true });
+    });
+    // A trough, with breakfast left in it for later.
+    rpoly(c, [[90, -46], [160, -46], [152, -22], [98, -22]], 3, '#8a5f3a', { sd: 3 });
+    [['#e0453a', 104], ['#8fc04a', 118], ['#e0453a', 134], ['#f2c230', 146]].forEach(([color, x]) => circle(c, x, -46, 5, color, { lw: 1.4, sd: 1 }));
+    // The front fence, with a gate left open.
+    posts(0, -180, -36, 34);
+    rails(0, -180, -36, 34);
+    posts(0, 84, 180, 34);
+    rails(0, 84, 180, 34);
+  },
+};
+
 // A name we do not know: a big sign that says what it is.
 function genericLandmark(name) {
   const lines = [String(name || 'a landmark').toUpperCase()];
@@ -1261,7 +1535,55 @@ function landmarkFor(name) {
   if (has('igloo')) return 'igloo';
   if (has('marshmallow')) return 'marshmallow';
   if (has('volcano')) return 'volcano';
+  if (has('well')) return 'well';
+  if (has('picnic')) return 'picnic';
+  if (has('pigsty') || has('pig sty') || has('sty')) return 'pigsty';
+  if (has('puddle')) return 'puddle';
   return null;
+}
+
+// What a landmark paints flat on the ground under it, where something stands on it.
+// A picnic's blanket, or a pigsty's mud. The rest get a patch of trodden ground.
+const MATS = { picnic: { dy: -62, rx: 182, ry: 86 }, pigsty: { dy: -60, rx: 178, ry: 74 } };
+
+// A checked blanket, a little crooked, as blankets are.
+function paintBlanket(ctx, x, y, rx, ry, T) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(-0.05);
+  ctx.fillStyle = alpha(T.shadow, 0.18);
+  ctx.fillRect(-rx + 6, -ry + 8, rx * 2, ry * 2);
+  ctx.beginPath(); ctx.rect(-rx, -ry, rx * 2, ry * 2);
+  ctx.fillStyle = '#fbf4ea';
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = alpha('#d94a3f', 0.55);
+  for (let i = -rx; i < rx; i += 30) ctx.fillRect(i, -ry, 15, ry * 2);
+  for (let j = -ry; j < ry; j += 30) ctx.fillRect(-rx, j, rx * 2, 15);
+  ctx.restore();
+  ctx.strokeStyle = alpha(OUTLINE, 0.55);
+  ctx.lineWidth = 2;
+  ctx.strokeRect(-rx, -ry, rx * 2, ry * 2);
+  ctx.restore();
+}
+
+// Mud, churned by somebody who loves it.
+function paintMud(ctx, x, y, rx, ry, seed, T) {
+  const mud = T.mud || '#7d5c3a', dark = T.mudDark || '#5f442b', lit = T.mudLight || '#9c7852';
+  ctx.fillStyle = alpha(dark, 0.35);
+  ctx.beginPath(); blobPath(ctx, x, y + 4, rx * 1.06, ry * 1.1, 9, 0.16, seed); ctx.fill();
+  ctx.fillStyle = mud;
+  ctx.beginPath(); blobPath(ctx, x, y, rx, ry, 9, 0.16, seed); ctx.fill();
+  const R = rnd(seed);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < Math.max(4, Math.round(rx / 14)); i++) {
+    const a = R() * TAU, d = Math.sqrt(R()) * 0.7, cx = x + Math.cos(a) * rx * d, cy = y + Math.sin(a) * ry * d, w = 8 + R() * 14;
+    ctx.strokeStyle = alpha(dark, 0.7); ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(cx - w, cy); ctx.quadraticCurveTo(cx, cy + 4, cx + w, cy); ctx.stroke();
+    ctx.strokeStyle = alpha(lit, 0.7); ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(cx - w + 2, cy - 3); ctx.quadraticCurveTo(cx, cy, cx + w - 2, cy - 3); ctx.stroke();
+  }
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1317,9 +1639,9 @@ function sparkleAt(c, x, y, r, col) {
 
 // Every stamp for a theme, by name: [w, h, draw].
 function stampsFor(T) {
-  const id = T.id, R = rnd(strHash(id) % 1000);
+  const id = T.id, look = T.like || id, R = rnd(strHash(id) % 1000);
   const S = {};
-  if (id === 'meadow') {
+  if (look === 'meadow') {
     for (let i = 0; i < 4; i++) S[`tuft${i}`] = [18, 16, (c) => blades(c, 3 + (i % 3), T.tuft, i % 2 ? T.tuftLight : shade(T.tuft, -0.1), 8 + i * 1.5, R)];
     S.buttercups = [20, 16, (c) => { blades(c, 3, T.tuft, T.tuft, 6, R); flower(c, -4, -3, '#ffd93b', '#f29a2e'); flower(c, 4, -1, '#ffd93b', '#f29a2e', 1.8); flower(c, 1, -6, '#ffe46a', '#f29a2e', 1.6); }];
     S.daisies = [20, 16, (c) => { blades(c, 2, T.tuft, T.tuft, 5, R); flower(c, -3, -2, '#ffffff', '#f2c230'); flower(c, 4, -4, '#fffaf0', '#f2c230', 1.8); }];
@@ -1340,7 +1662,7 @@ function stampsFor(T) {
       c.strokeStyle = '#a77d4b'; c.lineWidth = 1; c.beginPath(); c.ellipse(0, -3, 6, 3.2, 0, 0, TAU); c.stroke();
       c.strokeStyle = alpha(OUTLINE, 0.6); c.lineWidth = 1.4; c.beginPath(); c.ellipse(0, -3, 11, 6, 0, 0, TAU); c.stroke();
     }];
-  } else if (id === 'desert') {
+  } else if (look === 'desert') {
     for (let i = 0; i < 3; i++) S[`tuft${i}`] = [18, 16, (c) => blades(c, 3 + i, T.tuft, shade(T.tuft, 0.25), 7 + i * 2, R)];
     S.pebble0 = [12, 10, (c) => pebble(c, '#c98a5c', 3.6, 2.6)];
     S.pebble1 = [10, 8, (c) => pebble(c, '#b9a07a', 2.6, 2)];
@@ -1361,7 +1683,7 @@ function stampsFor(T) {
       c.strokeStyle = '#d99a8a'; c.lineWidth = 0.9; for (let a = 1.2; a < 1.9; a += 0.17) { c.beginPath(); c.moveTo(0, 3); c.lineTo(Math.cos(a * Math.PI) * 6, 3 + Math.sin(a * Math.PI) * 6); c.stroke(); }
     }];
     S.tracks = [34, 14, (c) => { c.fillStyle = alpha('#a8824a', 0.55); for (let i = 0; i < 6; i++) { c.beginPath(); c.arc(-14 + i * 5.6, (i % 2 ? -2.4 : 2.4), 1.1, 0, TAU); c.fill(); } }];
-  } else if (id === 'snow') {
+  } else if (look === 'snow') {
     S.spark0 = [10, 10, (c) => sparkleAt(c, 0, 0, 3.2, '#ffffff')];
     S.spark1 = [10, 10, (c) => sparkleAt(c, 0, 0, 2.6, '#bfe0ff')];
     S.spark2 = [8, 8, (c) => { c.fillStyle = '#ffffff'; c.beginPath(); c.arc(0, 0, 1.3, 0, TAU); c.fill(); }];
@@ -1403,6 +1725,68 @@ function stampsFor(T) {
       c.fillRect(-10, -3, 20, 6);
       c.fillStyle = '#4a3d39'; c.beginPath(); c.ellipse(0, -3, 10, 5.5, 0, 0, TAU); c.fill();
       c.fillStyle = '#ff7a2a'; c.beginPath(); c.arc(2, -3, 1.6, 0, TAU); c.fill();
+    }];
+  }
+  if (id === 'castle') {
+    // Heather in clumps, and leaves the oaks have let go of.
+    for (let i = 0; i < 3; i++) {
+      S[`heather${i}`] = [22, 18, (c) => {
+        blades(c, 3 + i, shade(T.tuft, -0.1), T.tuft, 6 + i * 1.5, R);
+        for (let k = 0; k < 5 + i * 2; k++) {
+          c.fillStyle = k % 3 ? T.heather : T.heatherLight;
+          c.beginPath(); c.arc((R() - 0.5) * (8 + i * 3), -2 - R() * (5 + i * 1.5), 1.3 + R() * 0.7, 0, TAU); c.fill();
+        }
+      }];
+    }
+    for (let i = 0; i < 2; i++) {
+      S[`leaves${i}`] = [20, 16, (c) => {
+        for (let k = 0; k < 3; k++) {
+          c.save();
+          c.translate((R() - 0.5) * 10, (R() - 0.5) * 7);
+          c.rotate(R() * TAU);
+          c.fillStyle = [T.leaf, T.leaf2, T.leafLight][(i + k) % 3];
+          c.beginPath(); c.ellipse(0, 0, 3.6, 1.8, 0, 0, TAU); c.fill();
+          c.strokeStyle = alpha(T.bark, 0.6); c.lineWidth = 0.7;
+          c.beginPath(); c.moveTo(-3.4, 0); c.lineTo(3.4, 0); c.stroke();
+          c.restore();
+        }
+      }];
+    }
+  } else if (id === 'piggy') {
+    // Straw, mud, hoof prints, a dropped apple, and a boot that somebody walked out of.
+    S.straw = [22, 12, (c) => {
+      c.lineCap = 'round';
+      for (let k = 0; k < 5; k++) {
+        const a = (R() - 0.5) * 1.2, l = 4 + R() * 4, x = (R() - 0.5) * 9, y = (R() - 0.5) * 4;
+        c.strokeStyle = k % 2 ? T.hay : T.hayDark; c.lineWidth = 1.3;
+        c.beginPath(); c.moveTo(x - Math.cos(a) * l, y - Math.sin(a) * l); c.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); c.stroke();
+      }
+    }];
+    for (let i = 0; i < 2; i++) {
+      S[`mud${i}`] = [26, 16, (c) => {
+        c.fillStyle = alpha(T.mudDark, 0.5);
+        c.beginPath(); blobPath(c, 0.6, 1, 8 + i * 3, 4 + i * 1.5, 6, 0.3, 3 + i); c.fill();
+        c.fillStyle = T.mud;
+        c.beginPath(); blobPath(c, 0, 0, 7.5 + i * 3, 3.6 + i * 1.5, 6, 0.3, 3 + i); c.fill();
+      }];
+    }
+    S.hoof = [26, 16, (c) => {
+      c.fillStyle = alpha(T.mudDark, 0.6);
+      for (const [x, y] of [[-6, -3], [6, 3]]) {
+        c.beginPath(); c.ellipse(x - 1.4, y, 1.2, 2.2, 0, 0, TAU); c.ellipse(x + 1.4, y, 1.2, 2.2, 0, 0, TAU); c.fill();
+      }
+    }];
+    S.apple = [10, 10, (c) => {
+      c.fillStyle = '#e0453a'; c.beginPath(); c.arc(0, 0, 2.8, 0, TAU); c.fill();
+      c.fillStyle = '#ff9b8a'; c.beginPath(); c.arc(-0.9, -0.9, 0.9, 0, TAU); c.fill();
+      c.strokeStyle = '#5a3a22'; c.lineWidth = 0.8; c.beginPath(); c.moveTo(0, -2.6); c.lineTo(0.8, -4); c.stroke();
+    }];
+    S.boot = [20, 18, (c) => {
+      c.fillStyle = alpha(T.shadow, 0.25); c.beginPath(); c.ellipse(1, 6, 8, 2.4, 0, 0, TAU); c.fill();
+      c.fillStyle = '#f2c230';
+      c.beginPath(); roundPath(c, [[-4, -7], [3, -7], [3, 2], [8, 3], [8, 6], [-4, 6]], 1.6); c.fill();
+      c.strokeStyle = alpha(OUTLINE, 0.7); c.lineWidth = 1; c.stroke();
+      c.fillStyle = '#c99a1c'; c.fillRect(-4, -7, 7, 1.6);
     }];
   }
   return S;
@@ -1450,12 +1834,20 @@ function roadIndex(paths) {
 
 // What color each kind of prop is on the thumbnail. Small fry (ducks, signs, crabs) are left off.
 const THUMB_DOT = {
-  oak: { any: '#3f7a30' }, birch: { any: '#6aa84a' }, bush: { any: '#3f7a30' }, boulder: { any: '#8f8b82' },
+  oak: { any: '#3f7a30', castle: '#b4622e' }, birch: { any: '#6aa84a', castle: '#cf9f3a' }, bush: { any: '#3f7a30', castle: '#7a5c7e' }, boulder: { any: '#8f8b82' },
   sheep: { any: '#f8f4ea' }, scarecrow: { any: '#5b84c4' },
   saguaro: { any: '#4d8a3c' }, palm: { any: '#4d8a3c' }, redrock: { any: '#b8623b' }, deadwood: { any: '#d9ccb0' }, tumbleweed: { any: '#b9955c' },
   pine: { any: '#2a634a' }, snowbush: { any: '#4f8a6a' }, snowrock: { any: '#8792a0' }, snowman: { any: '#ffffff' },
   charred: { any: '#3a302d' }, firebush: { any: '#b8452b' }, basalt: { any: '#3d3540' },
+  apple: { any: '#3f7a30' }, pig: { any: '#f4a9b8' }, haybale: { any: '#e8c75c' },
 };
+
+// What of the ground under a landmark the thumbnail paints.
+const THUMB_GROUNDS = new Set(['shade', 'gravel', 'blanket', 'sty', 'mud']);
+
+// A dungeon's door wants room: a worn patch round it, a path to it from the nearest road, and
+// nothing tall standing in front of it. The door itself is the renderer's.
+const DEN = { clear: 135, patch: [92, 62], path: 15, front: 170 };
 
 // The whole map at its own shape, as big as fits in w by h, for the title page. It makes a terrain
 // of its own and lets it go after, so it costs a terrain's making (13 to 30 ms): the title page
@@ -1477,6 +1869,10 @@ export function mapThumbnail(map, w, h, options) {
 export function createTerrain(map, nav, { seed = 1 } = {}) {
   nav = nav || prepareMap(map);
   const T = THEMES[map.theme] || THEMES.meadow;
+  // Which painters: the theme's own, or the theme it is like. A table keyed by theme may have a
+  // line for the theme itself, and that wins over the one it is like.
+  const look = T.like || T.id;
+  const pickFor = (table) => (Object.hasOwn(table, T.id) ? table[T.id] : table[look]);
   const W = map.width, H = map.height;
   const rng = makeRng(((strHash(String(map.id || 'map')) ^ Math.imul((seed | 0) + 1, 2654435761)) >>> 0) || 1);
   const ns = 1 + Math.floor(rng() * 99991);
@@ -1500,10 +1896,61 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
   const nearKeep = (x, y, d) => keeps.some((k) => sq(k.x - x) + sq(k.y - y) < d * d);
   const inYard = (x, y) => keeps.some((k) => sq((x - k.x) / 140) + sq((y - k.y - 6) / 104) < 1);
 
+  // ---- dungeon doors ----------------------------------------------------------------------------
+  // Each door gets a worn patch and a footpath to it from the nearest road. Nothing here draws on
+  // rng, and nothing is kept off the clearings until its own rng is drawn, so the rest of a map's
+  // scenery stands just where it would with no doors at all.
+  const segDist = (x, y, pts) => {
+    let best = Infinity;
+    for (let i = 1; i < pts.length; i++) {
+      const [ax, ay] = pts[i - 1], [bx, by] = pts[i], vx = bx - ax, vy = by - ay, l2 = vx * vx + vy * vy;
+      const t = l2 ? Math.max(0, Math.min(1, ((x - ax) * vx + (y - ay) * vy) / l2)) : 0;
+      best = Math.min(best, sq(ax + vx * t - x) + sq(ay + vy * t - y));
+    }
+    return Math.sqrt(best);
+  };
+  const dens = (Array.isArray(map.dungeons) ? map.dungeons : []).filter((d) => d && Number.isFinite(d.x) && Number.isFinite(d.y)).map((d, i) => {
+    let best = Infinity, px = d.x, py = d.y;
+    for (const pts of roadPaths) {
+      for (let k = 1; k < pts.length; k++) {
+        const a = pts[k - 1], b = pts[k], vx = b.x - a.x, vy = b.y - a.y, l2 = vx * vx + vy * vy;
+        const t = l2 ? Math.max(0, Math.min(1, ((d.x - a.x) * vx + (d.y - a.y) * vy) / l2)) : 0;
+        const qx = a.x + vx * t, qy = a.y + vy * t, dd = sq(qx - d.x) + sq(qy - d.y);
+        if (dd < best) { best = dd; px = qx; py = qy; }
+      }
+    }
+    const len = Math.hypot(d.x - px, d.y - py) || 1, ux = (d.x - px) / len, uy = (d.y - py) / len;
+    // From just inside the road's edge, with a gentle bend one way or the other.
+    const sx = px + ux * Math.min(len, HW - 8), sy = py + uy * Math.min(len, HW - 8);
+    const bend = (strHash(String(d.id ?? i)) % 2 ? 1 : -1) * Math.min(36, len * 0.14);
+    const cx = (sx + d.x) / 2 - uy * bend, cy = (sy + d.y) / 2 + ux * bend;
+    const path = [];
+    for (let k = 0; k <= 12; k++) {
+      const t = k / 12, s = 1 - t;
+      path.push([s * s * sx + 2 * s * t * cx + t * t * d.x, s * s * sy + 2 * s * t * cy + t * t * d.y]);
+    }
+    const xs = path.map((p) => p[0]), ys = path.map((p) => p[1]), [rx, ry] = DEN.patch, m = DEN.path + 12;
+    return {
+      x0: Math.min(d.x - rx * 1.2, ...xs.map((v) => v - m)), x1: Math.max(d.x + rx * 1.2, ...xs.map((v) => v + m)),
+      y0: Math.min(d.y - ry * 1.2, ...ys.map((v) => v - m)), y1: Math.max(d.y + ry * 1.2, ...ys.map((v) => v + m)),
+      d, x: d.x, y: d.y, path, seed: strHash(String(d.id ?? i)) % 997,
+    };
+  });
+  // Flat things keep off a door's patch and its path. pad widens both.
+  const onDen = (x, y, pad = 0) => dens.some((n) => x > n.x0 - pad && x < n.x1 + pad && y > n.y0 - pad && y < n.y1 + pad
+    && (sq((x - n.x) / (DEN.patch[0] * 1.12 + pad)) + sq((y - n.y) / (DEN.patch[1] * 1.15 + pad)) < 1 || segDist(x, y, n.path) < DEN.path + 6 + pad));
+  // Tall things keep further off, and out of the way in front of the door, so it is never hidden.
+  const blocksDen = (p) => dens.some((n) => {
+    const dx = p.x - n.x, dy = p.y - n.y;
+    if (dx * dx + dy * dy < sq(DEN.clear + p.r)) return true;
+    if (dy > 0 && dy < DEN.front && Math.abs(dx) < p.w * 0.4 + 70 && p.y - p.h * 0.8 < n.y) return true;
+    return p.x > n.x0 - 150 && p.x < n.x1 + 150 && p.y > n.y0 - 150 && p.y < n.y1 + 150 && segDist(p.x, p.y, n.path) < DEN.path + p.r + 10;
+  });
+
   // ---- the lists everything is painted from ----------------------------------------------------
   const L = {
-    patches: [], zones: [], yards: [], grounds: [], flats: [], strokes: [], shadows: [],
-    pools: [], edgeItems: [], roadBits: [], banks: [], plinths: [],
+    patches: [], zones: [], yards: [], grounds: [], dens, flats: [], strokes: [], shadows: [],
+    pools: [], edgeItems: [], roadBits: [], banks: [], mists: [], plinths: [],
   };
   const props = [];
   const glows = [];
@@ -1585,7 +2032,7 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
     pgrid.get(k).push(placed[placed.length - 1]);
     if (o.shadow !== false) {
       const rx = Math.max(d.r * 1.25, d.w * 0.3), ry = rx * 0.36;
-      L.shadows.push({ ...box(x + 4, y + 1, rx * 1.15 + 3, ry * 1.2 + 3), x: x + 4, y: y + 1, rx, ry });
+      L.shadows.push({ ...box(x + 4, y + 1, rx * 1.15 + 3, ry * 1.2 + 3), x: x + 4, y: y + 1, rx, ry, of: prop });
     }
     return prop;
   }
@@ -1652,22 +2099,53 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       };
     } else if (id === 'marshmallow') draw = smoky(M.steam, 3, 0.25, 70, 0.7, 0.55);
     else if (id === 'igloo') draw = smoky(M.smoke, 3, 0.2, 90, 0.75, 0.7);
+    else if (id === 'pigsty') {
+      // Snoring, in big soft letters that float off and fade.
+      const zee = () => sprite('zee', 30, 30, (c) => {
+        c.font = 'bold 22px Georgia, serif';
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.lineWidth = 4;
+        c.strokeStyle = OUTLINE;
+        c.strokeText('z', 0, 0);
+        c.fillStyle = '#ffffff';
+        c.fillText('z', 0, 0);
+      }, 15, 15, SPRITE);
+      draw = (ctx, time = 0) => {
+        blit(ctx, get());
+        const z = zee();
+        for (let i = 0; i < 3; i++) {
+          const t = (time * 0.32 + i / 3) % 1, k = 0.55 + t * 0.7;
+          ctx.globalAlpha = Math.sin(t * Math.PI);
+          ctx.drawImage(z.img, M.snore[0] + t * 34 + Math.sin(t * 6 + i) * 5 - 15 * k, M.snore[1] - t * 70 - 15 * k, 30 * k, 30 * k);
+        }
+        ctx.globalAlpha = 1;
+      };
+      const prop = addCustom(id, x, y, { w: M.w, h: M.h, r: M.r }, draw, { shadow: M.shadow !== false, warm: () => { zee(); return get(); } });
+      prop.landmark = true;
+      return prop;
+    }
     const dims = { w: M.w, h: Math.max(M.h, (M.top || 0) + 12), r: M.r };
-    const prop = addCustom(id, x, y, dims, draw, { warm: () => { if (id !== 'fish' && id !== 'ship' && id !== 'snowman') puff(); return get(); } });
+    const smokes = id === 'volcano' || id === 'marshmallow' || id === 'igloo';
+    const prop = addCustom(id, x, y, dims, draw, { shadow: M.shadow !== false, warm: () => { if (smokes) puff(); return get(); } });
     prop.landmark = true;
     return prop;
   }
 
   // ---- features ---------------------------------------------------------------------------------
   const pick = (list) => list[Math.floor(rng() * list.length)];
-  const clumpKinds = { meadow: ['oak', 'oak', 'oak', 'birch'], desert: ['saguaro', 'saguaro', 'palm', 'deadwood'], snow: ['pine'], volcano: ['charred', 'charred', 'firebush'] }[T.id];
-  const fringeKind = { meadow: 'bush', desert: 'tumbleweed', snow: 'snowbush', volcano: 'firebush' }[T.id];
-  const rockKind = { meadow: 'boulder', desert: 'redrock', snow: 'snowrock', volcano: 'basalt' }[T.id];
+  const clumpKinds = pickFor({ meadow: ['oak', 'oak', 'oak', 'birch'], desert: ['saguaro', 'saguaro', 'palm', 'deadwood'], snow: ['pine'], volcano: ['charred', 'charred', 'firebush'], piggy: ['apple', 'apple', 'oak', 'oak'] });
+  const fringeKind = pickFor({ meadow: 'bush', desert: 'tumbleweed', snow: 'snowbush', volcano: 'firebush' });
+  const rockKind = pickFor({ meadow: 'boulder', desert: 'redrock', snow: 'snowrock', volcano: 'basalt' });
+  const firstWater = features.findIndex((g) => g.type === 'water');
+  // A picnic blanket or a pigsty's mud: flat things that the little flat things keep off.
+  const mats = [];
+  const onMat = (x, y) => mats.some((m) => (m.kind === 'blanket' ? Math.abs(x - m.x) < m.rx + 10 && Math.abs(y - m.y) < m.ry + 16 : sq((x - m.x) / (m.rx * 1.18)) + sq((y - m.y) / (m.ry * 1.18)) < 1));
 
   function addPool(f, i, extra = {}) {
     L.pools.push({ ...box(f.x, f.y, f.rx * 1.12 + 10, (f.ry || f.rx) * 1.12 + 10), f, seed: 40 + i * 7, ...extra });
     const ry = f.ry || f.rx;
-    if (T.id === 'volcano') {
+    if (look === 'volcano') {
       glows.push({ x: f.x, y: f.y, r: Math.max(f.rx, ry) * 1.25, a: 0.45, sp: 1.1 + rng() * 0.6, ph: rng() * TAU });
       for (let j = 0; j < 3; j++) glows.push({ x: f.x + (rng() - 0.5) * f.rx, y: f.y + (rng() - 0.5) * ry * 0.8, r: 50 + rng() * 40, a: 0.5, sp: 2 + rng() * 1.5, ph: rng() * TAU });
     } else {
@@ -1681,8 +2159,9 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
   features.forEach((f, i) => {
     const ry = f.ry || f.rx;
     if (f.type === 'water') {
-      addPool(f, i);
-      if (T.id === 'desert') {
+      // The first tarn on the moor has a sword in it, and the first puddle on the farm a boot.
+      addPool(f, i, i === firstWater ? { sword: T.id === 'castle', boot: T.id === 'piggy' } : {});
+      if (look === 'desert') {
         // An oasis: palms round the bank.
         for (let j = 0; j < 7; j++) {
           const a = -Math.PI * 1.1 + (j / 6) * Math.PI * 1.2 + (rng() - 0.5) * 0.2;
@@ -1690,17 +2169,17 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
           const v = pickVariant('palm', rng, x, y, jokes);
           if (clearFor(x, y, KINDS.palm.dims(v), { features: false }) && roomFor(x, y, 26)) addProp('palm', v, x, y, { flip: rng() < 0.5 });
         }
-      } else if (T.id === 'snow') {
+      } else if (look === 'snow') {
         // Penguins, sliding about on the ice.
         for (let j = 0; j < 3; j++) {
           const a = rng() * TAU, d = 0.2 + rng() * 0.45;
           addProp('penguin', j % 3, f.x + Math.cos(a) * f.rx * d, f.y + Math.sin(a) * ry * d, { flip: rng() < 0.5, s: 14 });
         }
-      } else if (T.id === 'volcano' && i === features.findIndex((g) => g.type === 'water')) {
+      } else if (look === 'volcano' && i === firstWater) {
         const s = signProp(['THE FLOOR', 'IS LAVA']);
         const a = Math.PI * 0.35, x = f.x + Math.cos(a) * f.rx * 1.08, y = f.y + Math.sin(a) * ry * 1.08;
         s(x, y);
-      } else if (T.id === 'meadow') {
+      } else if (look === 'meadow') {
         for (let j = 0; j < 2; j++) {
           const a = Math.PI * (0.15 + j * 0.7) + rng() * 0.3, x = f.x + Math.cos(a) * f.rx * 1.1, y = f.y + Math.sin(a) * ry * 1.1;
           const v = pickVariant('bush', rng, x, y, jokes);
@@ -1740,9 +2219,21 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
         ducks(f);
         const a = Math.PI * 0.62, x = f.x + Math.cos(a) * f.rx * 1.05, y = f.y + Math.sin(a) * ry * 1.05;
         signProp(['DUCKS ONLY'])(x, y);
+      } else if (id === 'puddle') {
+        // The biggest puddle in the land, a boat on it, and a sign that is very pleased with itself.
+        addPool(f, i, { puddle: true });
+        toyBoat(f);
+        const a = Math.PI * 0.7, x = f.x + Math.cos(a) * f.rx * 1.06, y = f.y + Math.sin(a) * ry * 1.06;
+        signProp(['THE BIGGEST', 'PUDDLE', 'IN THE LAND'], { rosette: true })(x, y);
       } else if (id && LANDMARKS[id]) {
         L.grounds.push({ ...box(f.x, f.y, f.rx * 1.2, ry * 1.2), kind: id, f });
         const footY = f.y + ry * (id === 'volcano' ? 0.55 : 0.45);
+        const mat = MATS[id];
+        if (mat) {
+          const it = { ...box(f.x, footY + mat.dy, mat.rx * 1.15 + 10, mat.ry * 1.3 + 10), kind: id === 'picnic' ? 'blanket' : 'sty', x: f.x, y: footY + mat.dy, rx: mat.rx, ry: mat.ry, seed: 60 + i };
+          L.grounds.push(it);
+          mats.push(it);
+        }
         landmarkProp(id, f.x, footY);
         if (id === 'marshmallow') {
           // The fire it is toasting over.
@@ -1762,14 +2253,49 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
     }
   });
 
-  function signProp(lines) {
+  // A sign. With rosette, it has won a prize, and wears it on its post.
+  function signProp(lines, { rosette = false } = {}) {
     return (x, y) => {
       const d = signDims(lines);
-      const key = `sign:${lines.join('|')}`;
+      const key = `sign:${lines.join('|')}${rosette ? ':rosette' : ''}`;
       let sp = null;
-      const get = () => sp || (sp = sprite(key, d.w, d.h, (c) => drawSign(c, lines, T)));
+      const get = () => sp || (sp = sprite(key, d.w, d.h, (c) => {
+        drawSign(c, lines, T);
+        if (!rosette) return;
+        for (const s of [-1, 1]) poly(c, [[0, -30], [s * 7, -10], [s * 2, -14], [s * -1, -9]], '#2f7fe0', { lw: 1.4, light: false });
+        for (let k = 0; k < 10; k++) circle(c, Math.cos(k * 0.628) * 7, -33 + Math.sin(k * 0.628) * 7, 3.4, '#2f7fe0', { lw: 1.2, light: false, shade: false });
+        circle(c, 0, -33, 5.5, '#f2c230', { lw: 1.4, sd: 1 });
+      }));
       addCustom('sign', x, y, { w: d.w, h: d.h, r: 10 }, (ctx) => blit(ctx, get()), { warm: get, shadow: true });
     };
+  }
+
+  // A toy boat that sails round the puddle by itself, slowly, as if it has somewhere to be.
+  function toyBoat(f) {
+    const ry = f.ry || f.rx;
+    let sp = null;
+    const get = () => sp || (sp = sprite('toyboat', 64, 70, (c) => {
+      c.strokeStyle = 'rgba(255,255,255,0.7)';
+      c.lineWidth = even(c, 1.6);
+      c.beginPath(); c.ellipse(0, 1, 24, 4, 0, 0, Math.PI); c.stroke();
+      paint(c, (p) => { p.moveTo(-22, -12); p.lineTo(22, -12); p.lineTo(15, 0); p.lineTo(-16, 0); p.closePath(); }, '#e0453a', { sd: 2 });
+      rrect(c, -22, -14, 44, 4, 1.5, '#ffffff', { lw: 1.4, light: false, shade: false });
+      limb(c, [[0, -12], [0, -50]], 2.6, '#8a5a34');
+      poly(c, [[2, -48], [2, -16], [22, -18]], '#fbf4ea', { lw: 1.6, sd: 1.4 });
+      poly(c, [[-2, -44], [-2, -18], [-16, -20]], '#f2c230', { lw: 1.6, sd: 1.4 });
+      flag(c, 0, -56, 10, 6, '#2f7fe0', 0.2, { shape: 'pennant' });
+    }));
+    const ax = f.rx * 0.38, ay = ry * 0.3, foot = ay + 4;
+    addCustom('toyboat', f.x, f.y + foot, { w: Math.ceil(ax * 2 + 70), h: Math.ceil(ay * 2 + 80), r: 10 }, (ctx, time = 0) => {
+      const s = get();
+      const a = time * 0.05 + 1.2, x = Math.cos(a) * ax, y = Math.sin(a) * ay - foot + Math.sin(time * 2.1) * 1.2;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(Math.sin(time * 1.7) * 0.05);
+      if (-Math.sin(a) < 0) ctx.scale(-1, 1);
+      blit(ctx, s);
+      ctx.restore();
+    }, { shadow: false, warm: get });
   }
 
   // A mother duck and her ducklings go round the pond, slowly, forever.
@@ -1797,12 +2323,14 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
   }
 
   // ---- scattered scenery ------------------------------------------------------------------------
-  const MIX = {
+  const MIX = pickFor({
     meadow: { grove: [['oak', 6], ['birch', 2], ['bush', 2]], open: [['bush', 6], ['boulder', 2], ['oak', 2], ['birch', 1]], rare: [['sheep', 7], ['scarecrow', 2], ['goose', 5]] },
     desert: { grove: [['saguaro', 5], ['redrock', 3], ['deadwood', 1]], open: [['saguaro', 3], ['tumbleweed', 3], ['redrock', 3], ['deadwood', 1]], rare: [['crab', 2]] },
     snow: { grove: [['pine', 8], ['snowbush', 2]], open: [['snowbush', 4], ['snowrock', 3], ['pine', 3]], rare: [['snowman', 3], ['penguin', 4]] },
     volcano: { grove: [['charred', 5], ['firebush', 3], ['basalt', 2]], open: [['basalt', 4], ['firebush', 3], ['charred', 3]], rare: [] },
-  }[T.id];
+    castle: { grove: [['oak', 6], ['birch', 3], ['bush', 1]], open: [['bush', 5], ['boulder', 4], ['oak', 2], ['birch', 1]], rare: [['sheep', 9], ['goose', 3]] },
+    piggy: { grove: [['apple', 4], ['oak', 3], ['bush', 3]], open: [['bush', 6], ['apple', 2], ['boulder', 1], ['oak', 1]], rare: [['pig', 7], ['haybale', 8], ['goose', 4], ['scarecrow', 2]] },
+  });
   const weighted = (list) => {
     let total = 0;
     for (const [, w] of list) total += w;
@@ -1816,7 +2344,7 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
   for (let n = 0; n < attempts; n++) {
     const x = 40 + rng() * (W - 80), y = 50 + rng() * (H - 74);
     const d = fbm(x / 620, y / 620, ns + 11);
-    const grove = d > (T.id === 'meadow' ? 0.63 : 0.61);
+    const grove = d > (look === 'meadow' ? 0.63 : 0.61);
     if (rng() > (grove ? 0.8 : 0.06)) continue;
     if (!notInFeature(x, y)) continue;
     const kind = weighted(grove ? MIX.grove : MIX.open);
@@ -1846,12 +2374,21 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       made++;
     }
   }
+  // Clear the ground round each dungeon door. This comes after everything is placed, so the
+  // rest of the scenery is just where it would be with no doors.
+  if (dens.length) {
+    const gone = new Set(props.filter((p) => !p.landmark && KINDS[p.kind] && blocksDen(p)));
+    if (gone.size) {
+      for (let i = props.length - 1; i >= 0; i--) if (gone.has(props[i])) props.splice(i, 1);
+      L.shadows = L.shadows.filter((s) => !gone.has(s.of));
+    }
+  }
 
   // ---- flat things on the ground ----------------------------------------------------------------
   const STAMPS = stampsFor(T);
   const stampNames = Object.keys(STAMPS);
   const has = (n) => STAMPS[n] !== undefined;
-  const choose = {
+  const choose = pickFor({
     meadow(r, n2, n3) {
       if (n2 > 0.64 && r < 0.42) return n3 > 0.5 ? 'buttercups' : r < 0.24 ? 'daisies' : r < 0.34 ? 'pinks' : 'blues';
       if (r < 0.42) return `tuft${Math.floor(r * 9.5) % 4}`;
@@ -1889,8 +2426,51 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       if (r < 0.304) return 'stump';
       return null;
     },
-  }[T.id];
-  const cell = T.id === 'meadow' ? 19 : T.id === 'snow' ? 26 : 22;
+    castle(r, n2, n3) {
+      if (n2 > 0.58 && r < 0.4) return `heather${Math.floor(r * 31) % 3}`;
+      if (r < 0.34) return `tuft${Math.floor(r * 11.5) % 4}`;
+      if (r < 0.37 + (n3 > 0.6 ? 0.04 : 0)) return `leaves${Math.floor(r * 97) % 2}`;
+      if (r < 0.395) return `heather${Math.floor(r * 53) % 3}`;
+      if (r < 0.405) return 'daisies';
+      if (r < 0.42) return `pebble${Math.floor(r * 71) % 2}`;
+      if (r < 0.422) return 'mushroom';
+      if (r < 0.423) return 'stump';
+      return null;
+    },
+    piggy(r, n2, n3) {
+      if (r < 0.32) return `tuft${Math.floor(r * 12.5) % 4}`;
+      if (r < 0.36) return 'straw';
+      if (r < 0.38 + (n2 > 0.6 ? 0.04 : 0)) return `mud${Math.floor(r * 83) % 2}`;
+      if (r < 0.43) return 'hoof';
+      if (r < 0.44 + (n3 > 0.62 ? 0.05 : 0)) return 'buttercups';
+      if (r < 0.5) return 'clover';
+      if (r < 0.512) return `pebble${Math.floor(r * 67) % 2}`;
+      if (r < 0.515) return 'apple';
+      if (r < 0.5153) return 'boot';
+      return null;
+    },
+  });
+  const cell = look === 'meadow' ? 19 : look === 'snow' ? 26 : 22;
+  // The farm's mud, and the moor's mist, before the flat things, which keep out of the mud.
+  const muds = [];
+  if (T.id === 'piggy') {
+    for (let n = 0; n < (W * H) / 260000; n++) {
+      const x = 80 + rng() * (W - 160), y = 80 + rng() * (H - 160), rx = 60 + rng() * 90, ry = rx * (0.45 + rng() * 0.2), seed = Math.floor(rng() * 1000);
+      if (roadDist(x, y, HW + rx + 30) < HW + rx + 20 || inZone(x, y, rx) || nearSpot(x, y, 90 + rx) || nearKeep(x, y, 190 + rx)) continue;
+      if (features.some((f) => inEllipse(f, x, y, 1.25)) || onDen(x, y, rx + 20)) continue;
+      const it = { ...box(x, y, rx * 1.1, ry * 1.2), kind: 'mud', x, y, rx, ry, seed };
+      muds.push(it);
+      L.grounds.push(it);
+    }
+  } else if (T.id === 'castle') {
+    for (let n = 0; n < (W * H) / 220000; n++) {
+      const x = rng() * W, y = rng() * H, r = 150 + rng() * 140, a = 0.16 + rng() * 0.14, k = 0.5 + rng() * 0.25;
+      if (inZone(x, y, r * 0.4) || nearKeep(x, y, 160 + r * 0.5)) continue;
+      L.mists.push({ ...box(x, y, r, r * k), x, y, r, k, a });
+    }
+  }
+  const inMud = (x, y) => muds.some((m) => sq((x - m.x) / m.rx) + sq((y - m.y) / m.ry) < 1);
+  const pools = features.filter((f) => f.type === 'water' || (f.type === 'landmark' && ['duckpond', 'puddle'].includes(landmarkFor(f.name))));
   for (let gy = -30; gy < H + 30; gy += cell) {
     for (let gx = -30; gx < W + 30; gx += cell) {
       const x = Math.round(gx + rng() * cell), y = Math.round(gy + rng() * cell);
@@ -1898,11 +2478,14 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       if (outside(x, y) > 20) continue;
       const n2 = noise(x / 300, y / 300, ns + 5), n3 = noise(x / 140, y / 140, ns + 9);
       let name = choose(r, n2, n3);
+      if (muds.length && inMud(x, y)) name = r < 0.2 ? 'hoof' : null;
       if (!name || !has(name)) continue;
       if (inZone(x, y) && rng() < 0.65) continue;
       if (roadDist(x, y, HW + 10) < HW - 4) continue;
       if (nearSpot(x, y, 54) || inYard(x, y)) continue;
-      if (features.some((f) => (f.type === 'water' || (f.type === 'landmark' && landmarkFor(f.name) === 'duckpond')) && inEllipse(f, x, y, 0.98))) continue;
+      if (pools.some((f) => inEllipse(f, x, y, 0.98))) continue;
+      if (dens.length && onDen(x, y)) continue;
+      if (mats.length && onMat(x, y)) continue;
       L.flats.push({ ...box(x, y, 18, 14), x, y, name });
     }
   }
@@ -1919,16 +2502,17 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
   }
 
   // Sand ripples in the desert, and glowing cracks on the volcano.
-  if (T.id === 'desert') {
+  if (look === 'desert') {
     for (let gy = -20; gy < H + 20; gy += 52) for (let gx = -20; gx < W + 20; gx += 52) {
       const x = gx + rng() * 52, y = gy + rng() * 52;
       if (noise(x / 420, y / 420, ns + 21) < 0.42 || rng() < 0.3) continue;
       if (roadDist(x, y, HW + 40) < HW + 30 || inZone(x, y, -20) || nearSpot(x, y, 60) || nearKeep(x, y, 150)) continue;
       if (features.some((f) => inEllipse(f, x, y, 1.05))) continue;
-      const len = 26 + rng() * 40, ang = -0.25 + (noise(x / 900, y / 900, ns + 22) - 0.5) * 0.9;
-      L.strokes.push({ ...box(x, y, len), x, y, len, ang, bow: 4 + rng() * 5, kind: 'ripple' });
+      const len = 26 + rng() * 40, ang = -0.25 + (noise(x / 900, y / 900, ns + 22) - 0.5) * 0.9, bow = 4 + rng() * 5;
+      if (dens.length && onDen(x, y, len / 2 + 10)) continue;
+      L.strokes.push({ ...box(x, y, len), x, y, len, ang, bow, kind: 'ripple' });
     }
-  } else if (T.id === 'volcano') {
+  } else if (look === 'volcano') {
     for (let n = 0; n < (W * H) / 65000; n++) {
       const x = rng() * W, y = rng() * H;
       if (roadDist(x, y, HW + 60) < HW + 50 || inZone(x, y, 10) || nearSpot(x, y, 80) || nearKeep(x, y, 170)) continue;
@@ -1936,8 +2520,9 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       const pts = [[x, y]];
       let a = rng() * TAU, px = x, py = y;
       for (let k = 0; k < 4 + Math.floor(rng() * 3); k++) { a += (rng() - 0.5) * 1.4; const l = 14 + rng() * 22; px += Math.cos(a) * l; py += Math.sin(a) * l; pts.push([px, py]); }
-      const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-      L.strokes.push({ x0: Math.min(...xs) - 6, y0: Math.min(...ys) - 6, x1: Math.max(...xs) + 6, y1: Math.max(...ys) + 6, pts, kind: 'crack', hot: rng() < 0.7 });
+      const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]), hot = rng() < 0.7;
+      if (dens.length && pts.some(([qx, qy]) => onDen(qx, qy, 12))) continue;
+      L.strokes.push({ x0: Math.min(...xs) - 6, y0: Math.min(...ys) - 6, x1: Math.max(...xs) + 6, y1: Math.max(...ys) + 6, pts, kind: 'crack', hot });
     }
   }
 
@@ -1973,12 +2558,12 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       L.roadBits.push({ ...box(x, y, 16), x, y, ang: Math.atan2(ny, nx), r: rng(), s: 0.7 + rng() * 0.6 });
     }
     // Each theme's road edge: tufts of grass, drifts of sand, banks of snow, or bits of rock.
-    const B = {
+    const B = pickFor({
       meadow: { step: [11, 16], skip: 0.35, off: 3, r: [6, 11], stretch: 1 },
       desert: { step: [30, 60], skip: 0.5, off: 4, r: [10, 16], stretch: 2.6 },
       snow: { step: [12, 9], skip: 0.06, off: 5, r: [9, 14], stretch: 1.9 },
       volcano: { step: [16, 24], skip: 0.5, off: 3, r: [5, 10], stretch: 1 },
-    }[T.id];
+    });
     for (let d = 6; d < e.length; d += B.step[0] + rng() * B.step[1]) {
       const i = Math.max(0, Math.min(e.points.length - 2, e.points.findIndex((_, k) => e.cum[k] >= d)));
       const a = e.points[i], b = e.points[i + 1] || a;
@@ -1993,8 +2578,10 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
         // A long bank must not poke into another road where two meet.
         const ex = (-ny * side) * r * B.stretch, ey = (nx * side) * r * B.stretch;
         if (B.stretch > 1 && (roadDist(x + ex, y + ey, HW + 10) < HW - 2 || roadDist(x - ex, y - ey, HW + 10) < HW - 2)) continue;
-        const reach = r * B.stretch + 12;
-        L.banks.push({ ...box(x, y, reach), x, y, r, stretch: B.stretch, ang: Math.atan2(ny * side, nx * side), seed: Math.floor(rng() * 1000) });
+        const reach = r * B.stretch + 12, seed = Math.floor(rng() * 1000);
+        // Where a footpath to a dungeon leaves the road, the road's edge stays open.
+        if (dens.length && onDen(x, y, r)) continue;
+        L.banks.push({ ...box(x, y, reach), x, y, r, stretch: B.stretch, ang: Math.atan2(ny * side, nx * side), seed });
       }
     }
   }
@@ -2026,12 +2613,14 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
     side(0, H, 0, 0, -1, 0); corner(0, 0, Math.PI);
     return pts;
   }
-  const EDGE = {
+  const EDGE = pickFor({
     meadow: { rings: [[-2, 18, '#78b352'], [50, 22, '#629b45'], [120, 26, '#4c8238']], fade: true },
     desert: { rings: [[10, 30, '#e8cb8b'], [140, 30, '#e3c27f']], fade: true },
     snow: { rings: [[6, 26, '#f6f9fd'], [150, 30, '#eaf1f9']], fade: true },
     volcano: { rings: [[-2, 12, '#4a3b37'], [26, 10, '#2c2220'], [52, 8, '#cf4d19'], [212, 12, T.edge]], fade: false, lava: true },
-  }[T.id];
+    castle: { rings: [[-2, 18, shade(T.ground, -0.08)], [50, 22, shade(T.ground, -0.2)], [120, 26, shade(T.ground, -0.32)]], fade: true },
+    piggy: { rings: [[-2, 18, shade(T.ground, -0.08)], [50, 22, shade(T.ground, -0.2)], [120, 26, shade(T.ground, -0.32)]], fade: true },
+  });
   const edgeRings = EDGE.rings.map(([off, amp, color], i) => ({ pts: ring(off, amp, i + 1), color }));
   const fadeRings = EDGE.fade ? [[196, 24, 0.3], [222, 20, 0.55], [246, 16, 0.8], [272, 8, 1]].map(([off, amp, a], i) => ({ pts: ring(off, amp, 20 + i), color: alpha(T.edge, a) })) : [];
   const lavaLines = EDGE.lava ? [[95, 10], [130, 12], [168, 10]].map(([off, amp], i) => ring(off, amp, 40 + i)) : [];
@@ -2044,15 +2633,16 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
   }
 
   // What stands out there: a wall of forest, dunes, snowdrifts, or crust on the lava.
-  if (T.id === 'meadow') {
+  if (look === 'meadow') {
     for (let gy = bounds.y - 40; gy < bounds.y + bounds.h + 60; gy += 44) for (let gx = bounds.x - 40; gx < bounds.x + bounds.w + 40; gx += 46) {
       const x = gx + (rng() - 0.5) * 30, y = gy + (rng() - 0.5) * 26, o = outside(x, y);
       const min = y > H - 20 ? 118 : 26;
       if (o < min - 30 || o > 300) continue;
-      if (o < min) { if (rng() < 0.55) L.edgeItems.push(edgeItem('bush', Math.floor(rng() * 6), x, y)); continue; }
+      // On the farm, the bushes along the edge make a hedge with hardly a gap in it.
+      if (o < min) { if (rng() < (T.id === 'piggy' ? 0.95 : 0.55)) L.edgeItems.push(edgeItem('bush', Math.floor(rng() * 6), x, y)); continue; }
       L.edgeItems.push(edgeItem('oak', Math.floor(rng() * 4), x, y));
     }
-  } else if (T.id === 'desert') {
+  } else if (look === 'desert') {
     // A sea of sand: dunes dropped at random, none on top of another.
     const dunes = [];
     for (let n = 0; n < 6000; n++) {
@@ -2062,7 +2652,7 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       dunes.push({ x, y });
       L.edgeItems.push({ ...edgeItem('dune', Math.floor(rng() * 4), x, y), flip: rng() < 0.5 });
     }
-  } else if (T.id === 'snow') {
+  } else if (look === 'snow') {
     for (let gy = bounds.y - 30; gy < bounds.y + bounds.h + 60; gy += 46) for (let gx = bounds.x - 40; gx < bounds.x + bounds.w + 40; gx += 64) {
       const x = gx + (rng() - 0.5) * 40, y = gy + (rng() - 0.5) * 24, o = outside(x, y);
       const min = y > H - 20 ? 80 : 18;
@@ -2070,7 +2660,7 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       const tree = o > min + 40 && o < 176 && rng() < 0.45;
       L.edgeItems.push(tree ? edgeItem('pine', Math.floor(rng() * 6), x, y) : edgeItem('drift', Math.floor(rng() * 4), x, y));
     }
-  } else if (T.id === 'volcano') {
+  } else if (look === 'volcano') {
     for (let n = 0; n < (W + H) / 70; n++) {
       const side = Math.floor(rng() * 4), t = rng(), d = 90 + rng() * 90;
       const x = side === 0 ? t * W : side === 1 ? W + d : side === 2 ? t * W : -d;
@@ -2181,6 +2771,8 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       }
     },
     grounds(ctx, it) {
+      if (it.kind === 'blanket') { paintBlanket(ctx, it.x, it.y, it.rx, it.ry, T); return; }
+      if (it.kind === 'sty' || it.kind === 'mud') { paintMud(ctx, it.x, it.y, it.rx, it.ry, it.seed, T); return; }
       const { f } = it, ry = f.ry || f.rx;
       if (it.kind === 'shade') {
         ctx.save();
@@ -2196,7 +2788,7 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
         return;
       }
       // Trodden, rocky, or scorched ground under an outcrop or a landmark.
-      const tone = it.kind === 'volcano' || it.kind === 'marshmallow' ? shade(T.dark, -0.25) : it.kind === 'gravel' ? (T.id === 'volcano' ? T.light : shade(T.dark, -0.04)) : T.light;
+      const tone = it.kind === 'volcano' || it.kind === 'marshmallow' ? shade(T.dark, -0.25) : it.kind === 'gravel' ? (look === 'volcano' ? T.light : shade(T.dark, -0.04)) : T.light;
       ctx.save();
       ctx.translate(f.x, f.y);
       ctx.scale(1, ry / f.rx);
@@ -2208,9 +2800,68 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       ctx.beginPath(); ctx.arc(0, 0, f.rx * 1.15, 0, TAU); ctx.fill();
       ctx.restore();
     },
+    // A dungeon door's ground: a footpath from the road, a worn patch, and the prints of whoever
+    // lives in there, who has big feet and three toes on each.
+    dens(ctx, it) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(it.path[0][0], it.path[0][1]);
+      for (let i = 1; i < it.path.length; i++) ctx.lineTo(it.path[i][0], it.path[i][1]);
+      ctx.strokeStyle = alpha(T.roadEdge, 0.4);
+      ctx.lineWidth = DEN.path * 2 + 8;
+      ctx.stroke();
+      ctx.strokeStyle = T.road;
+      ctx.lineWidth = DEN.path * 2;
+      ctx.stroke();
+      ctx.strokeStyle = alpha(T.roadLight, 0.55);
+      ctx.lineWidth = DEN.path * 0.6;
+      ctx.setLineDash([16, 12, 6, 14]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const [rx, ry] = DEN.patch;
+      ctx.fillStyle = alpha(T.roadEdge, 0.4);
+      ctx.beginPath(); blobPath(ctx, it.x, it.y + 6, rx * 1.1, ry * 1.12, 9, 0.12, it.seed); ctx.fill();
+      ctx.fillStyle = T.road;
+      ctx.beginPath(); blobPath(ctx, it.x, it.y + 4, rx, ry, 9, 0.12, it.seed); ctx.fill();
+      ctx.fillStyle = alpha(T.roadLight, 0.45);
+      ctx.beginPath(); blobPath(ctx, it.x - 6, it.y + 14, rx * 0.58, ry * 0.5, 7, 0.15, it.seed + 1); ctx.fill();
+      const R = rnd(it.seed + 3);
+      for (let i = 0; i < 9; i++) {
+        const a = R() * TAU, d = 0.35 + R() * 0.55;
+        ctx.save();
+        ctx.translate(it.x + Math.cos(a) * rx * d, it.y + 4 + Math.sin(a) * ry * d);
+        pebble(ctx, shade(T.roadEdge, 0.35), 2.4 + R() * 1.6, 1.7 + R() * 1.1);
+        ctx.restore();
+      }
+      ctx.fillStyle = alpha(T.roadEdge, 0.75);
+      for (const [x, y, rot] of [[-30, 34, 0.25], [24, 50, -0.15]]) {
+        ctx.save();
+        ctx.translate(it.x + x, it.y + y);
+        ctx.rotate(rot);
+        ctx.beginPath(); ctx.ellipse(0, 3, 7, 8.5, 0, 0, TAU); ctx.fill();
+        for (const k of [-1, 0, 1]) { ctx.beginPath(); ctx.ellipse(k * 7, -9 + Math.abs(k) * 2.5, 2.6, 4, k * 0.35, 0, TAU); ctx.fill(); }
+        ctx.restore();
+      }
+      ctx.restore();
+    },
     flats(ctx, it) {
       const s = stampSprites[it.name];
       if (s) ctx.drawImage(s.img, it.x - s.ax, it.y - s.ay);
+    },
+    // Mist lying on the moor, low and pale, thinner at its edges.
+    mists(ctx, it) {
+      ctx.save();
+      ctx.translate(it.x, it.y);
+      ctx.scale(1, it.k);
+      const g = ctx.createRadialGradient(0, 0, it.r * 0.15, 0, 0, it.r);
+      g.addColorStop(0, alpha(T.mist, it.a));
+      g.addColorStop(0.6, alpha(T.mist, it.a * 0.55));
+      g.addColorStop(1, alpha(T.mist, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(0, 0, it.r, 0, TAU); ctx.fill();
+      ctx.restore();
     },
     strokes(ctx, it) {
       if (it.kind === 'ripple') {
@@ -2263,16 +2914,30 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       ctx.translate(it.x, it.y);
       ctx.rotate(it.ang);
       ctx.scale(it.s, it.s);
-      if (T.id === 'volcano') {
+      if (look === 'volcano' || T.id === 'castle') {
         // A flagstone.
         ctx.fillStyle = it.r < 0.5 ? T.roadLight : shade(T.road, -0.06);
         ctx.strokeStyle = T.rut;
         ctx.lineWidth = 1.6;
         ctx.beginPath(); roundPath(ctx, [[-9, -7], [8, -8], [10, 5], [-7, 8]], 3); ctx.fill(); ctx.stroke();
-      } else if (T.id === 'snow') {
+      } else if (look === 'snow') {
         // Somebody walked this way.
         ctx.fillStyle = alpha(T.roadEdge, 0.45);
         ctx.beginPath(); ctx.ellipse(-3, -4, 2.2, 3.6, 0, 0, TAU); ctx.ellipse(3, 4, 2.2, 3.6, 0, 0, TAU); ctx.fill();
+      } else if (T.id === 'piggy') {
+        if (it.r < 0.3) {
+          // A puddle in a rut, with the sky in it.
+          ctx.fillStyle = alpha(T.rut, 0.8);
+          ctx.beginPath(); ctx.ellipse(0, 1, 9, 4.6, 0, 0, TAU); ctx.fill();
+          ctx.fillStyle = T.water;
+          ctx.beginPath(); ctx.ellipse(0, 0, 8, 3.8, 0, 0, TAU); ctx.fill();
+          ctx.fillStyle = alpha(T.waterLight, 0.7);
+          ctx.beginPath(); ctx.ellipse(-2.5, -1, 3, 1, 0, 0, TAU); ctx.fill();
+        } else {
+          // Somebody with trotters came this way.
+          ctx.fillStyle = alpha(T.rut, 0.7);
+          for (const [x, y] of [[-5, -3], [5, 3]]) { ctx.beginPath(); ctx.ellipse(x - 1.3, y, 1.1, 2.1, 0, 0, TAU); ctx.ellipse(x + 1.3, y, 1.1, 2.1, 0, 0, TAU); ctx.fill(); }
+        }
       } else {
         ctx.fillStyle = shade(T.roadEdge, 0.2);
         ctx.beginPath(); ctx.ellipse(0.6, 1, 3.6, 2.6, 0, 0, TAU); ctx.fill();
@@ -2283,27 +2948,27 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
     },
     banks(ctx, it) {
       const along = it.ang + Math.PI / 2;
-      if (T.id === 'snow') {
+      if (look === 'snow') {
         ctx.fillStyle = alpha(T.shadow, 0.26);
         ctx.beginPath(); ctx.ellipse(it.x + 2, it.y + 3, it.r * it.stretch, it.r * 0.72, along, 0, TAU); ctx.fill();
         ctx.fillStyle = '#ffffff';
         ctx.beginPath(); ctx.ellipse(it.x, it.y, it.r * it.stretch, it.r * 0.62, along, 0, TAU); ctx.fill();
         return;
       }
-      if (T.id === 'desert') {
+      if (look === 'desert') {
         // Sand blown onto the road: the color of the ground, so the edge just goes soft.
         ctx.fillStyle = T.ground;
         ctx.beginPath(); ctx.ellipse(it.x, it.y, it.r * it.stretch, it.r * 0.55, along, 0, TAU); ctx.fill();
         return;
       }
-      if (T.id === 'volcano') {
+      if (look === 'volcano') {
         ctx.fillStyle = T.dark;
         ctx.beginPath(); blobPath(ctx, it.x, it.y, it.r * 0.8, it.r * 0.6, 5, 0.3, it.seed); ctx.fill();
         return;
       }
-      ctx.fillStyle = T.id === 'meadow' ? shade(T.ground, -0.03) : T.ground;
+      ctx.fillStyle = look === 'meadow' ? shade(T.ground, -0.03) : T.ground;
       ctx.beginPath(); ctx.ellipse(it.x, it.y, it.r, it.r * 0.75, it.ang, 0, TAU); ctx.fill();
-      if (T.id === 'meadow') {
+      if (look === 'meadow') {
         ctx.strokeStyle = T.tuft;
         ctx.lineWidth = 1.6;
         ctx.lineCap = 'round';
@@ -2364,9 +3029,21 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
     ctx.strokeStyle = alpha(T.roadLight, 0.6);
     ctx.lineWidth = HW * 0.95;
     ctx.stroke(roadPath);
-    ctx.strokeStyle = alpha(T.rut, T.id === 'snow' ? 0.55 : 0.5);
-    ctx.lineWidth = T.id === 'snow' ? 3 : 5;
-    ctx.setLineDash(T.id === 'snow' ? [] : [38, 14, 22, 12]);
+    if (T.id === 'piggy') {
+      // Cart tracks: deep ruts all the way, with a lit edge where the wheel pushed the mud up.
+      ctx.strokeStyle = alpha(T.rut, 0.72);
+      ctx.lineWidth = 9;
+      ctx.stroke(rutPath);
+      ctx.translate(-1.5, -3);
+      ctx.strokeStyle = alpha(T.roadLight, 0.5);
+      ctx.lineWidth = 2;
+      ctx.stroke(rutPath);
+      ctx.restore();
+      return;
+    }
+    ctx.strokeStyle = alpha(T.rut, look === 'snow' ? 0.55 : 0.5);
+    ctx.lineWidth = look === 'snow' ? 3 : 5;
+    ctx.setLineDash(look === 'snow' ? [] : [38, 14, 22, 12]);
     ctx.stroke(rutPath);
     ctx.restore();
   }
@@ -2380,7 +3057,7 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
     return { x0: x, y0: y, x1: x + TILE + PAD * 2, y1: y + TILE + PAD * 2 };
   };
   // Sort every list's items into the tiles they touch, keeping their order.
-  const ORDER = ['patches', 'zones', 'yards', 'grounds', 'flats', 'strokes', 'shadows', 'pools', 'EDGE', 'edgeItems', 'FADE', 'ROADS', 'roadBits', 'banks', 'plinths'];
+  const ORDER = ['patches', 'zones', 'yards', 'grounds', 'dens', 'flats', 'strokes', 'shadows', 'pools', 'EDGE', 'edgeItems', 'FADE', 'ROADS', 'roadBits', 'banks', 'mists', 'plinths'];
   const buckets = [];
   for (let i = 0; i < tiles.length; i++) buckets.push({});
   for (const name of ORDER) {
@@ -2442,6 +3119,7 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
 
   const terrain = {
     map, nav, theme: T, bounds, props, tileSize: TILE,
+    dungeons: dens.map((n) => ({ id: n.d.id, x: n.x, y: n.y, path: n.path })),
     get tilesMade() { return tiles.filter(Boolean).length; },
     tileCount: tiles.length,
 
@@ -2491,7 +3169,7 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       }
     },
 
-    thumbnail(w, h) {
+    thumbnail(w, h, { walls = true } = {}) {
       const c = makeCanvas(w, h), g = c.getContext('2d');
       const s = Math.min(w / W, h / H), ox = (w - W * s) / 2, oy = (h - H * s) / 2;
       g.fillStyle = T.edge;
@@ -2505,11 +3183,21 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
       g.fillRect(0, 0, W, H);
       for (const it of L.patches) if (!it.crisp) PAINT.patches(g, it);
       for (const it of L.zones) PAINT.zones(g, it);
-      for (const it of L.grounds) if (it.kind === 'shade' || it.kind === 'gravel') PAINT.grounds(g, it);
+      for (const it of L.grounds) if (THUMB_GROUNDS.has(it.kind)) PAINT.grounds(g, it);
       for (const it of L.pools) {
         const { f } = it;
-        g.fillStyle = it.lava || T.id === 'volcano' ? T.lava : T.water;
+        g.fillStyle = it.lava || look === 'volcano' ? T.lava || '#f4691c' : it.puddle ? PUDDLE.water : T.water;
         g.beginPath(); blobPath(g, f.x, f.y, f.rx * 0.9, (f.ry || f.rx) * 0.9, 9, 0.08, it.seed); g.fill();
+      }
+      // The paths to the dungeon doors, thin, under everything else.
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      for (const n of dens) {
+        g.strokeStyle = T.road;
+        g.lineWidth = Math.max(DEN.path * 2, 1.4 / s);
+        g.beginPath(); g.moveTo(n.path[0][0], n.path[0][1]); for (let i = 1; i < n.path.length; i++) g.lineTo(n.path[i][0], n.path[i][1]); g.stroke();
+        g.fillStyle = T.road;
+        g.beginPath(); blobPath(g, n.x, n.y + 4, DEN.patch[0], DEN.patch[1], 9, 0.12, n.seed); g.fill();
       }
       // Tall things as dots of their own color, small ones smaller.
       for (const p of props) {
@@ -2538,9 +3226,46 @@ export function createTerrain(map, nav, { seed = 1 } = {}) {
         g.imageSmoothingQuality = 'high';
         g.drawImage(sp.img, p.x - sp.ax * k, p.y - sp.ay * k, sp.w * k, sp.h * k);
       }
+      // Each dungeon as a small dark doorway in a mound of stones, big enough to see at any size.
+      for (const n of dens) {
+        const k = Math.max(80, 13 / s), x = n.x, y = n.y;
+        g.lineWidth = Math.max(5, 0.9 / s);
+        g.strokeStyle = OUTLINE;
+        g.fillStyle = '#9a9085';
+        g.beginPath(); g.moveTo(x - k * 0.55, y + k * 0.12); g.bezierCurveTo(x - k * 0.55, y - k * 0.72, x + k * 0.55, y - k * 0.72, x + k * 0.55, y + k * 0.12); g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = '#1e1a17';
+        g.beginPath(); g.moveTo(x - k * 0.22, y + k * 0.12); g.lineTo(x - k * 0.22, y - k * 0.12); g.arc(x, y - k * 0.12, k * 0.22, Math.PI, 0); g.lineTo(x + k * 0.22, y + k * 0.12); g.closePath(); g.fill();
+      }
       g.strokeStyle = alpha(T.ring, 0.9);
       g.lineWidth = Math.max(12, 1.4 / s);
       for (const z of map.zones) { g.beginPath(); g.arc(z.x, z.y, z.r, 0, TAU); g.stroke(); }
+      // A zone that starts walled shows its wall: grey stone, with a gap and two towers at each gate.
+      if (walls) {
+        for (const z of map.zones) {
+          if (!z.startWall) continue;
+          const R = z.r + RULES.wall.pad, gap = (RULES.wall.gateRadius + 12) / R, lw = Math.max(34, 4 / s);
+          const gates = ringCrossings(nav, z.x, z.y, R, RULES.wall.mergeGap).map((p) => Math.atan2(p.y - z.y, p.x - z.x)).sort((a, b) => a - b);
+          const arcs = [];
+          if (!gates.length) arcs.push([0, TAU]);
+          gates.forEach((a, i) => { const b = (i + 1 < gates.length ? gates[i + 1] : gates[0] + TAU) - gap; if (b > a + gap) arcs.push([a + gap, b]); });
+          g.lineCap = 'butt';
+          for (const [color, width, dash] of [[OUTLINE, lw + Math.max(8, 1.1 / s), null], ['#b4aea3', lw, null], ['#d9d4ca', lw * 0.4, [lw * 0.7, lw * 0.7]]]) {
+            g.strokeStyle = color;
+            g.lineWidth = width;
+            g.setLineDash(dash || []);
+            for (const [a, b] of arcs) { g.beginPath(); g.arc(z.x, z.y, R, a, b); g.stroke(); }
+          }
+          g.setLineDash([]);
+          g.fillStyle = '#a39c90';
+          g.strokeStyle = OUTLINE;
+          g.lineWidth = Math.max(5, 0.8 / s);
+          const t = lw * 1.3;
+          for (const a of gates) for (const side of [-1, 1]) {
+            const x = z.x + Math.cos(a + side * gap) * R, y = z.y + Math.sin(a + side * gap) * R;
+            g.beginPath(); g.rect(x - t / 2, y - t / 2, t, t); g.fill(); g.stroke();
+          }
+        }
+      }
       g.restore();
       g.setTransform(1, 0, 0, 1, 0, 0);
       c.view = { x: ox, y: oy, scale: s };
@@ -2591,7 +3316,7 @@ function paintPlinth(ctx, s, T) {
   ctx.strokeStyle = alpha(shade(T.plinth, 0.6), 0.9);
   ctx.lineWidth = 2;
   ctx.beginPath(); ctx.ellipse(x, y - 2, 40, 28, 0, Math.PI * 1.05, Math.PI * 1.6); ctx.stroke();
-  if (T.id === 'snow') {
+  if ((T.like || T.id) === 'snow') {
     ctx.fillStyle = '#ffffff';
     ctx.beginPath(); ctx.ellipse(x - 22, y - 18, 14, 6, -0.3, 0, TAU); ctx.ellipse(x + 26, y + 10, 10, 5, 0.4, 0, TAU); ctx.fill();
   }
@@ -2601,10 +3326,12 @@ function paintPlinth(ctx, s, T) {
   ctx.beginPath(); ctx.ellipse(x, y + 4, 44, 32, 0, 0, Math.PI); ctx.stroke();
 }
 
+// Water, as the theme has it: a pond, an oasis, ice, lava, a dark tarn, or a muddy puddle.
 function paintPool(ctx, it, T) {
   const { f, seed } = it, ry = f.ry || f.rx;
   const shape = (k, dy = 0) => { ctx.beginPath(); blobPath(ctx, f.x, f.y + dy, f.rx * k, ry * k, 10, 0.07, seed); };
-  const lava = it.lava || T.id === 'volcano';
+  const look = T.like || T.id;
+  const lava = it.lava || look === 'volcano';
   if (lava) {
     shape(1.0); ctx.fillStyle = T.shore; ctx.fill();
     ctx.strokeStyle = T.waterLine; ctx.lineWidth = 3; ctx.stroke();
@@ -2629,10 +3356,16 @@ function paintPool(ctx, it, T) {
     return;
   }
   const R = rnd(seed);
-  if (T.id === 'desert') {
+  // The biggest puddle in the land is a puddle on any ground.
+  if (it.puddle) T = { ...T, ...PUDDLE };
+  const kind = it.puddle || T.id === 'piggy' ? 'puddle' : T.id === 'castle' ? 'tarn' : look;
+  if (kind === 'puddle') {
+    shape(1.1, 3); ctx.fillStyle = alpha(T.mudDark || '#5f442b', 0.35); ctx.fill();
+    shape(1.0); ctx.fillStyle = T.shore; ctx.fill();
+  } else if (look === 'desert') {
     shape(1.12); ctx.fillStyle = alpha(T.shore, 0.55); ctx.fill();
     shape(1.0); ctx.fillStyle = T.shore; ctx.fill();
-  } else if (T.id === 'snow') {
+  } else if (look === 'snow') {
     shape(1.06, 4); ctx.fillStyle = alpha(T.shadow, 0.25); ctx.fill();
     shape(1.0); ctx.fillStyle = '#ffffff'; ctx.fill();
   } else {
@@ -2645,7 +3378,7 @@ function paintPool(ctx, it, T) {
   shape(0.6, ry * 0.12); ctx.fillStyle = T.waterDeep; ctx.fill();
   // The bank's shadow on the water, along the top.
   shape(0.87, ry * 0.08); ctx.strokeStyle = alpha(T.waterDeep, 0.9); ctx.lineWidth = 10; ctx.stroke();
-  if (T.id === 'snow') {
+  if (look === 'snow') {
     // Ice: shine streaks and a few cracks.
     ctx.strokeStyle = alpha('#ffffff', 0.85);
     ctx.lineCap = 'round';
@@ -2667,6 +3400,16 @@ function paintPool(ctx, it, T) {
     ctx.lineWidth = 1.2;
     ctx.beginPath(); ctx.ellipse(f.x + f.rx * 0.15, f.y + ry * 0.15, f.rx * 0.3, ry * 0.2, 0.3, 0.2, 5.6); ctx.stroke();
     ctx.beginPath(); ctx.ellipse(f.x + f.rx * 0.18, f.y + ry * 0.12, f.rx * 0.26, ry * 0.18, 0.3, 0.6, 5.9); ctx.stroke();
+  } else if (kind === 'puddle') {
+    // The sky in the puddle, and a few bubbles, which are best not thought about.
+    ctx.fillStyle = alpha(T.waterLight, 0.4);
+    ctx.beginPath(); blobPath(ctx, f.x - f.rx * 0.2, f.y - ry * 0.25, f.rx * 0.34, ry * 0.16, 7, 0.2, seed + 2); ctx.fill();
+    ctx.strokeStyle = alpha(T.waterLight, 0.8);
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < 5; i++) {
+      const a = R() * TAU, d = R() * 0.6;
+      ctx.beginPath(); ctx.arc(f.x + Math.cos(a) * f.rx * d, f.y + Math.sin(a) * ry * d, 2 + R() * 3, 0, TAU); ctx.stroke();
+    }
   } else {
     // Ripples catch the light.
     ctx.strokeStyle = alpha(T.waterLight, 0.85);
@@ -2679,7 +3422,45 @@ function paintPool(ctx, it, T) {
   }
   ctx.restore();
   shape(0.87); ctx.strokeStyle = T.waterLine; ctx.lineWidth = 2.5; ctx.stroke();
-  if (T.id === 'meadow') {
+  if (kind === 'tarn') {
+    // Reeds round a dark tarn, and a sword someone has left standing in it.
+    for (let i = 0; i < 7; i++) {
+      const a = R() * TAU, x = f.x + Math.cos(a) * f.rx * 0.88, y = f.y + Math.sin(a) * ry * 0.88;
+      reeds(ctx, x, y, R, '#5c7442', '#6b4a32');
+    }
+    if (it.sword) {
+      const x = f.x + f.rx * 0.18, y = f.y + ry * 0.05;
+      ctx.strokeStyle = alpha(T.waterLight, 0.75);
+      ctx.lineWidth = 1.6;
+      for (const k of [1, 1.8]) { ctx.beginPath(); ctx.ellipse(x, y + 2, 12 * k, 4 * k, 0, 0, TAU); ctx.stroke(); }
+      ctx.fillStyle = '#cfd6dc'; ctx.fillRect(x - 2.5, y - 26, 5, 28);
+      ctx.fillStyle = '#9aa4ad'; ctx.fillRect(x, y - 26, 2.5, 28);
+      ctx.fillStyle = '#f2c230'; ctx.fillRect(x - 11, y - 30, 22, 5);
+      ctx.fillStyle = '#7a4a2a'; ctx.fillRect(x - 2.5, y - 44, 5, 14);
+      ctx.fillStyle = '#f2c230'; ctx.beginPath(); ctx.arc(x, y - 46, 4, 0, TAU); ctx.fill();
+      ctx.strokeStyle = alpha(OUTLINE, 0.8); ctx.lineWidth = 1.4;
+      ctx.strokeRect(x - 2.5, y - 26, 5, 28); ctx.strokeRect(x - 11, y - 30, 22, 5); ctx.strokeRect(x - 2.5, y - 44, 5, 14);
+      ctx.beginPath(); ctx.arc(x, y - 46, 4, 0, TAU); ctx.stroke();
+    }
+  } else if (kind === 'puddle') {
+    // Straw floating, and, in the first puddle on the farm, one boot. Nobody knows whose.
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 6; i++) {
+      const a = R() * TAU, d = R() * 0.7, x = f.x + Math.cos(a) * f.rx * d, y = f.y + Math.sin(a) * ry * d, t = R() * Math.PI;
+      ctx.strokeStyle = i % 2 ? '#e8c75c' : '#bf9837'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(x - Math.cos(t) * 6, y - Math.sin(t) * 3); ctx.lineTo(x + Math.cos(t) * 6, y + Math.sin(t) * 3); ctx.stroke();
+    }
+    if (it.boot) {
+      const x = f.x - f.rx * 0.3, y = f.y + ry * 0.15;
+      ctx.strokeStyle = alpha(T.waterLight, 0.7);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.ellipse(x, y + 1, 11, 3.5, 0, 0, TAU); ctx.stroke();
+      ctx.fillStyle = '#f2c230';
+      ctx.beginPath(); roundPath(ctx, [[x - 6, y - 18], [x + 5, y - 18], [x + 5, y], [x - 6, y]], 2); ctx.fill();
+      ctx.strokeStyle = alpha(OUTLINE, 0.8); ctx.lineWidth = 1.4; ctx.stroke();
+      ctx.fillStyle = '#c99a1c'; ctx.fillRect(x - 6, y - 18, 11, 3);
+    }
+  } else if (look === 'meadow') {
     // Lily pads, one with a frog on it, and reeds round the edge.
     for (let i = 0; i < 6; i++) {
       const a = R() * TAU, d = 0.35 + R() * 0.4, x = f.x + Math.cos(a) * f.rx * d, y = f.y + Math.sin(a) * ry * d, r = 9 + R() * 6;
@@ -2715,12 +3496,12 @@ function paintPool(ctx, it, T) {
       }
       ctx.restore();
     }
-  } else if (T.id === 'desert') {
+  } else if (look === 'desert') {
     for (let i = 0; i < 6; i++) {
       const a = R() * TAU, x = f.x + Math.cos(a) * f.rx * 0.92, y = f.y + Math.sin(a) * ry * 0.92;
       reeds(ctx, x, y, R, '#4d9838', '#7bc152');
     }
-  } else if (T.id === 'snow') {
+  } else if (look === 'snow') {
     // Snow heaped on the bank.
     for (let i = 0; i < 10; i++) {
       const a = (i / 10) * TAU + R() * 0.4, x = f.x + Math.cos(a) * f.rx * 0.9, y = f.y + Math.sin(a) * ry * 0.9, r = 10 + R() * 12;

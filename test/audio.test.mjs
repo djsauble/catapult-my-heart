@@ -18,12 +18,12 @@ import { GameAudio, TRACKS as AUDIO_TRACKS } from '../src/audio/audio.js';
 import { FACTIONS, PROJECTILES as RULES_PROJECTILES, BUILDING_KINDS as RULES_BUILDING_KINDS } from '../src/sim/config.js';
 
 const scores = Object.fromEntries(TRACK_ORDER.map((id) => [id, compileSong(TRACKS[id])]));
-const MAP_SONGS = ['meadow', 'desert', 'snow', 'volcano'];
+const MAP_SONGS = ['meadow', 'desert', 'snow', 'volcano', 'castle', 'piggy'];
 // Section 5.3 of the spec, copied here on purpose so the test notices if events.js drifts. The
-// walls added 'breach', and the supers 'super'.
+// walls added 'breach', the supers 'super', and the world 'dungeon' and 'hazard'.
 const SPEC_EVENTS = ['spawn', 'attack', 'hit', 'dodge', 'death', 'build', 'built', 'razed', 'bounty', 'captured',
   'recruit', 'march', 'order', 'action', 'boom', 'zap', 'heal', 'alert', 'round_end', 'round_start', 'pick',
-  'exiled', 'eliminated', 'over', 'denied', 'breach', 'super'];
+  'exiled', 'eliminated', 'over', 'denied', 'breach', 'super', 'dungeon', 'hazard'];
 
 // Every note of a part, with the step it falls on.
 function notesOf(score, part) {
@@ -85,7 +85,7 @@ test('the pad moves from chord to chord as little as it can', () => {
 });
 
 test('every track has what the game needs', () => {
-  assert.deepEqual(TRACK_ORDER, ['title', 'meadow', 'desert', 'snow', 'volcano', 'shop', 'win', 'lose']);
+  assert.deepEqual(TRACK_ORDER, ['title', 'meadow', 'desert', 'snow', 'volcano', 'castle', 'piggy', 'shop', 'win', 'lose']);
   assert.equal(AUDIO_TRACKS, TRACKS);
   for (const id of TRACK_ORDER) {
     const t = TRACKS[id];
@@ -101,6 +101,11 @@ test('every track has what the game needs', () => {
   for (const id of MAP_SONGS) assert.ok(TRACKS[id].followsIntensity, `${id} should answer to the fight`);
   assert.ok(Math.abs(TRACKS.meadow.bpm - 124) <= 4 && Math.abs(TRACKS.desert.bpm - 100) <= 4);
   assert.ok(Math.abs(TRACKS.snow.bpm - 72) <= 4 && Math.abs(TRACKS.volcano.bpm - 138) <= 4);
+  assert.ok(Math.abs(TRACKS.castle.bpm - 104) <= 4 && Math.abs(TRACKS.piggy.bpm - 132) <= 4);
+  // Every map song has a key and a tempo of its own, so no two maps sound alike.
+  const feels = MAP_SONGS.map((id) => `${TRACKS[id].key} ${TRACKS[id].mode}`);
+  assert.equal(new Set(feels).size, MAP_SONGS.length, feels.join(', '));
+  assert.equal(new Set(MAP_SONGS.map((id) => TRACKS[id].bpm)).size, MAP_SONGS.length);
 });
 
 test('drum, bass, and pad patterns line up with the bars', () => {
@@ -264,7 +269,7 @@ test('key changes go where the timeline says', () => {
 });
 
 test('a fill every eight bars, and one fill that runs a beat too long', () => {
-  for (const id of ['title', 'meadow', 'desert', 'snow', 'volcano']) {
+  for (const id of ['title', ...MAP_SONGS]) {
     const s = scores[id];
     const t = TRACKS[id];
     let filled = 0;
@@ -396,6 +401,7 @@ test('every game event has a sound, or a reason to be quiet', () => {
     alert: { player: 0, kind: 'keep' }, round_end: { round: 1 }, round_start: { round: 2 }, pick: { player: 0, upgrade: 'b_blades' },
     exiled: { player: 0, host: 2 }, eliminated: { player: 1 }, over: { winner: 0, kind: 'conquest' }, denied: { player: 0, reason: 'gold' },
     breach: { zone: 2, owner: 1, by: 0, r: 150 }, super: { player: 0, id: 'lunch' },
+    dungeon: { phase: 'enter', dungeon: 0, player: 0, unit: 5 }, hazard: { kind: 'fireballs', phase: 'warn', r: 100 },
   };
   for (const type of SPEC_EVENTS) {
     const sounds = soundsFor({ type, x: 10, y: 10, ...samples[type] }, look);
@@ -846,6 +852,12 @@ test('in a calm fight the singer still sings, and spoken lines and featured part
     // Snow's sleigh bells never stop.
     const snow = play('snow', 0.3);
     assert.equal(snow.ways.steady.bells, count(snow.sc, (ev) => ev.layer === 'bells'));
+    // Nobody could stop the cowbell in the piggy song, and the castle's orchestra hits were paid in advance.
+    for (const [id, layer] of [['piggy', 'cowbell'], ['castle', 'orch']]) {
+      const quiet = play(id, 0);
+      assert.ok(quiet.ways.steady[layer] > 0);
+      assert.equal(quiet.ways.steady[layer], count(quiet.sc, (ev) => ev.layer === layer), `${id}: every ${layer} plays, cold or not`);
+    }
     // At the calm floor a game sits at, the sung words are heard too.
     for (const id of MAP_SONGS) {
       const calm = play(id, 0.3);
@@ -979,4 +991,222 @@ test('the band says when it is waiting for a key or a click, and sleeps while th
   a.hush(false);
   assert.equal(a.ctx.state, 'running');
   assert.equal(resumed, 2);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// The world: dungeons, and weather and wildlife on every map. And three new factions: the Nutria
+// Tamers, the Werewolves, and the Mythical Creatures.
+// ---------------------------------------------------------------------------------------------------
+
+// The names the rules use for them, copied here on purpose. When the rules have them too, the test
+// that reads the rules (above) checks the sound's lists against them as well.
+const WORLD = {
+  hazards: ['fireballs', 'geese', 'sandstorm', 'snowballs', 'fog', 'stampede'],
+  booms: ['fireball', 'snowball', 'puff'],
+  projectiles: ['mud', 'turnip', 'net', 'stick', 'puff', 'glitter'],
+  factions: { nutria: ['swarm', 'chew'], werewolves: ['howl', 'moon'], mythical: ['rainbow', 'mom'] },
+};
+
+test('a trip into a dungeon is one creak and one scuffle, however many go in, and the loot says what it was', () => {
+  const look = lookups({ players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'bot' }] });
+  const trip = (player, phase, more = {}) => soundsFor({ type: 'dungeon', phase, dungeon: 1, player, x: 400, y: 300, ...more }, look);
+  // Going in: the door, and the scuffle behind it a moment later. Yours, from your side of the room.
+  const enter = trip(0, 'enter', { unit: 7 });
+  assert.deepEqual(enter.map((s) => s.name), ['door_in', 'scuffle']);
+  for (const s of enter) { assert.equal(s.where, 'ui'); assert.equal(s.who, 0); }
+  assert.ok(!enter[0].delay && enter[1].delay > 0.3 && enter[1].delay < 1.5, 'the scuffle starts as the door shuts');
+  // A bot's trip is heard where somebody can see the door.
+  for (const s of trip(1, 'enter', { unit: 8 })) { assert.equal(s.where, 'world'); assert.equal(s.who, undefined); }
+  // Twelve go in, one at a time, each saying 'enter': one creak, one scuffle.
+  const throttle = new Throttle();
+  const played = [];
+  for (let i = 0; i < 12; i++) {
+    for (const s of trip(0, 'enter', { unit: 20 + i })) {
+      const at = 3 + i * 0.15 + (s.delay || 0);
+      if (throttle.allow(s.name, at)) { throttle.started(s.name, at, 1); played.push(s.name); }
+    }
+  }
+  assert.deepEqual(played, ['door_in', 'scuffle']);
+  // A unit sent home from inside: the usual poof, but quieter than one beaten out in the open.
+  const snack = trip(0, 'snack', { unit: 7 })[0];
+  assert.equal(snack.name, 'poof');
+  assert.ok(snack.volume < soundsFor({ type: 'death', unit: 7, owner: 0, unitType: 'conscript', x: 1, y: 1, by: 1 })[0].volume);
+  // Loot: three kinds, three sounds. A kind nobody told us about is treasure.
+  const loot = ['gold', 'armor', 'upgrade'].map((kind) => trip(0, 'loot', { loot: kind, amount: 220, upgrade: 'b_armor' })[0].name);
+  assert.equal(new Set(loot).size, 3);
+  assert.equal(trip(0, 'loot', { loot: 'socks' })[0].name, loot[0]);
+  assert.equal(trip(1, 'loot', { loot: 'gold' })[0].where, 'near', "a bot's loot is hushed off screen, not skipped");
+  // Everybody home early. Then the door is open again.
+  assert.equal(trip(0, 'fail')[0].name, 'dungeon_fail');
+  assert.equal(soundsFor({ type: 'dungeon', phase: 'open', dungeon: 1, player: null, x: 1, y: 1 }, look)[0].name, 'door_open');
+  assert.deepEqual(trip(0, 'polka'), [], 'a phase with no sound is quiet');
+  for (const name of ['door_in', 'scuffle', ...loot, 'dungeon_fail', 'door_open']) {
+    assert.ok(SFX_NAMES.includes(name), name);
+    assert.ok(SFX_RULES[name] && SFX_RULES[name].level >= 1, `${name} is news, not chatter`);
+    const got = pretendAudio().play(name);
+    assert.deepEqual(got.problems, [], name);
+    assert.ok(got.seconds > 0.3 && got.seconds < 2, `${name} rings for ${got.seconds} s`);
+  }
+  for (const name of ['door_in', 'scuffle']) assert.ok(SFX_RULES[name].gap >= 3 && SFX_RULES[name].max === 1, `${name}: once a trip`);
+  for (const name of loot) assert.equal(SFX_RULES[name].level, 2, `${name} always gets through`);
+});
+
+test('the scuffle behind a dungeon door is put on the audio clock after the door', async () => {
+  const { SCUFFLE_DELAY } = await import('../src/audio/events.js');
+  withStandIn(({ ctx }) => {
+    const a = new GameAudio();
+    a.init(ctx);
+    const heard = [];
+    const play = a.sfx.bind(a);
+    a.sfx = (name, opts) => { heard.push([name, opts.at]); return play(name, opts); };
+    const game = { players: [{ faction: 'men', kind: 'human' }] };
+    a.onEvents([{ type: 'dungeon', phase: 'enter', dungeon: 0, player: 0, unit: 3, x: 1, y: 1 }], { at: 10, game });
+    assert.deepEqual(heard, [['door_in', 10], ['scuffle', 10 + SCUFFLE_DELAY]]);
+    // With no time given, the door is now, and the scuffle a moment after now.
+    ctx.currentTime = 40;
+    a.onEvents([{ type: 'dungeon', phase: 'enter', dungeon: 0, player: 0, unit: 4, x: 1, y: 1 }], { game });
+    assert.deepEqual(heard.slice(2).map(([name]) => name), ['door_in', 'scuffle']);
+    assert.equal(heard[2][1], undefined);
+    assert.ok(Math.abs(heard[3][1] - (40 + SCUFFLE_DELAY)) < 0.01);
+    assert.equal(a.stats.sfx, 4, 'and all four were played');
+    a.dispose();
+  });
+});
+
+test('the weather and the wildlife are news, heard once each time, and the pecks and the trampling are chatter', async () => {
+  const { HAZARD_SOUND, HAZARD_KINDS } = await import('../src/audio/events.js');
+  const { RULES } = await import('../src/sim/config.js');
+  assert.deepEqual([...HAZARD_KINDS].sort(), [...WORLD.hazards].sort());
+  for (const kind of Object.keys(RULES.effects || {})) assert.ok(HAZARD_KINDS.includes(kind), `the rules' ${kind} has its sounds`);
+  for (const kind of WORLD.booms) assert.ok(BOOM_KINDS.includes(kind) && SFX_NAMES.includes(BOOM_SOUND[kind]), `a ${kind} blast has its sound`);
+  const hazard = (kind, phase, more = {}) => soundsFor({ type: 'hazard', kind, phase, x: 500, y: 500, r: 100, ...more });
+  const names = (list) => list.map((s) => s.name);
+  // Every kind says something, every sound exists, and every one is news with a rule of its own.
+  for (const kind of WORLD.hazards) {
+    const phases = Object.keys(HAZARD_SOUND[kind]);
+    assert.ok(phases.length >= 1, `${kind} is heard`);
+    for (const phase of phases) {
+      for (const s of hazard(kind, phase)) {
+        assert.ok(SFX_NAMES.includes(s.name), `${kind} ${phase}: ${s.name}`);
+        assert.ok(['world', 'near', 'ui'].includes(s.where));
+        assert.ok(SFX_RULES[s.name] && SFX_RULES[s.name] !== SFX_RULES.default, `${s.name} has a rule of its own`);
+        if (phase !== 'end' || kind !== 'geese') assert.ok(SFX_RULES[s.name].level >= 1, `${kind} ${phase}: ${s.name} is news`);
+      }
+    }
+  }
+  assert.deepEqual(hazard('polka', 'warn'), []);
+  assert.deepEqual(hazard('fog', 'polka'), []);
+  // The volcano: a grumble for everyone, a whistle where each fireball will land, and a boom when it
+  // does. Three thrown at once: one grumble, three whistles. Each lands as a boom, which says it all.
+  assert.deepEqual(hazard('fireballs', 'warn').map((s) => [s.name, s.where]), [['grumble', 'ui'], ['whistle', 'near']]);
+  assert.deepEqual(hazard('fireballs', 'strike'), []);
+  const throttle = new Throttle();
+  const thrown = [];
+  for (let i = 0; i < 3; i++) for (const s of hazard('fireballs', 'warn', { x: 300 * i })) if (throttle.allow(s.name, 5)) { throttle.started(s.name, 5, 2.4); thrown.push(s.name); }
+  assert.deepEqual(thrown, ['grumble', 'whistle', 'whistle', 'whistle']);
+  assert.ok(SFX_RULES.grumble.gap >= 3);
+  const fireball = soundsFor({ type: 'boom', kind: 'fireball', x: 1, y: 1, r: 100 })[0];
+  assert.deepEqual([fireball.name, fireball.where], ['fireball', 'near']);
+  const warn = (RULES.effects && RULES.effects.fireballs && RULES.effects.fireballs.warn) || 2.5;
+  assert.ok(pretendAudio().play('whistle').seconds <= warn, 'the whistle runs out as the fireball lands');
+  // The geese: a gaggle of honks as they land. Their pecks honk now and then, softly.
+  assert.deepEqual(names(hazard('geese', 'start')), ['honks']);
+  const peck = soundsFor({ type: 'hit', x: 5, y: 5, kind: 'peck', target: 3, building: false, dmg: 2.5 })[0];
+  assert.equal(peck.name, 'honk');
+  assert.ok(peck.volume < soundsFor({ type: 'hit', kind: 'arrow', target: 3, building: false })[0].volume);
+  assert.equal(SFX_RULES.honk.level, 0);
+  assert.ok(SFX_RULES.honk.gap > 1 && SFX_RULES.honk.max === 1);
+  // Eight units in the circle, pecked every half second for six seconds: a few honks, not a hundred.
+  const t2 = new Throttle();
+  let honks = 0;
+  for (let tick = 0; tick < 12; tick++) for (let i = 0; i < 8; i++) if (t2.allow('honk', tick * 0.5 + i * 0.0001)) { t2.started('honk', tick * 0.5, 0.22); honks++; }
+  assert.ok(honks >= 3 && honks <= 5, `${honks} honks`);
+  assert.ok(pretendAudio().play('honk').loudness < pretendAudio().play('thwack').loudness / 2, 'a peck is gentle');
+  // The sandstorm: a gust rising as it comes, and one falling as it goes, each under three seconds.
+  assert.deepEqual(names(hazard('sandstorm', 'start')), ['gust_up']);
+  assert.deepEqual(names(hazard('sandstorm', 'end')), ['gust_down']);
+  for (const name of ['gust_up', 'gust_down']) assert.ok(pretendAudio().play(name).seconds > 1.5, `${name} is a proper gust`);
+  // The snowman throws for everyone to hear. The snowball lands softer than a fireball.
+  assert.deepEqual(hazard('snowballs', 'warn').map((s) => [s.name, s.where]), [['snowman', 'ui']]);
+  assert.deepEqual(hazard('snowballs', 'strike'), []);
+  const snowball = soundsFor({ type: 'boom', kind: 'snowball', x: 1, y: 1, r: 110 })[0];
+  assert.equal(snowball.name, 'whoomp');
+  assert.ok(snowball.volume < fireball.volume);
+  assert.ok(pretendAudio().play('whoomp').loudness < pretendAudio().play('fireball').loudness);
+  // The fog has no place. A low horn as it comes in, and a lighter, shorter one as it lifts.
+  assert.deepEqual(names(soundsFor({ type: 'hazard', kind: 'fog', phase: 'start' })), ['foghorn']);
+  assert.deepEqual(names(soundsFor({ type: 'hazard', kind: 'fog', phase: 'end' })), ['foghorn_lift']);
+  const horn = pretendAudio().play('foghorn'), lift = pretendAudio().play('foghorn_lift');
+  assert.ok(lift.loudness < horn.loudness && lift.seconds < horn.seconds);
+  // The pigs: a squeal and trotters on the warning, trotters as they go, and an oink or two as they
+  // run people over. They leave buildings alone.
+  assert.deepEqual(names(hazard('stampede', 'warn')), ['stampede']);
+  assert.deepEqual(names(hazard('stampede', 'start')), ['trotters']);
+  assert.equal(soundsFor({ type: 'hit', x: 1, y: 1, kind: 'trample', target: 3, building: false, dmg: 20 })[0].name, 'oink');
+  assert.deepEqual(soundsFor({ type: 'hit', x: 1, y: 1, kind: 'trample', target: 30, building: true, dmg: 20 }), []);
+  assert.equal(SFX_RULES.oink.level, 0);
+  assert.ok(SFX_RULES.oink.gap >= 0.5);
+  // A fireball's and a snowball's own hits are covered by their booms.
+  for (const kind of ['fireball', 'snowball']) for (const building of [false, true]) assert.deepEqual(soundsFor({ type: 'hit', kind, target: 3, building }), []);
+});
+
+test('three new factions: a horn, an action, and a super each, and shots that sound like what they throw', () => {
+  for (const [faction, [action, sup]] of Object.entries(WORLD.factions)) {
+    assert.ok(FACTION_IDS.includes(faction), faction);
+    assert.ok(ACTION_IDS.includes(action), action);
+    assert.ok(SUPER_IDS.includes(sup), sup);
+  }
+  // Nine factions, nine horns, and no two alike.
+  const horns = FACTION_IDS.map((faction) => soundsFor({ type: 'march', player: 3, faction, x: 0, y: 0 })[0].name);
+  assert.equal(new Set(horns).size, 9);
+  for (const name of horns) {
+    const got = pretendAudio().play(name);
+    assert.deepEqual(got.problems, [], name);
+    assert.ok(got.seconds < 1.5, `${name} is a short toot: ${got.seconds} s`);
+  }
+  // Actions and supers: each its own, never borrowed, and the supers that reach everywhere are heard
+  // everywhere, a bot's too.
+  const look = lookups({ players: [{ faction: 'nutria', kind: 'human' }, { faction: 'werewolves', kind: 'bot' }] });
+  const acts = ACTION_IDS.map((id) => soundsFor({ type: 'action', id, player: 0 })[0].name);
+  assert.equal(new Set(acts).size, ACTION_IDS.length);
+  for (const [, [action, sup]] of Object.entries(WORLD.factions)) {
+    const act = soundsFor({ type: 'action', id: action, player: 0, x: 1, y: 1 }, look)[0].name;
+    assert.equal(act, ACTION_SOUND[action]);
+    assert.equal(SFX_RULES[act].level, 2);
+    const got = pretendAudio().play(act);
+    assert.deepEqual(got.problems, [], act);
+    assert.ok(got.seconds >= 0.8 && got.seconds <= 2, `${act} rings for ${got.seconds} s`);
+    assert.equal(soundsFor({ type: 'super', player: 1, id: sup, x: 5, y: 5 }, look)[0].where, 'ui', `${sup} is heard everywhere`);
+  }
+  // Their shots: a sound to let go, and a sound to land, on a unit and on a building.
+  const shot = (kind, unit = 1) => [
+    soundsFor({ type: 'attack', unit, owner: 0, kind, x: 1, y: 1 }, lookups({ unitById: (id) => ({ type: id === 9 ? 'catapult' : 'archer' }) }))[0].name,
+    soundsFor({ type: 'hit', kind, target: 1, building: false }).map((s) => s.name).join(),
+    soundsFor({ type: 'hit', kind, target: 1, building: true }).map((s) => s.name).join(),
+  ];
+  for (const kind of WORLD.projectiles) assert.ok(PROJECTILES.includes(kind), kind);
+  assert.deepEqual(shot('mud'), ['sling', 'splat', 'splat']);
+  assert.deepEqual(shot('stick'), ['whirl', 'clack', 'clack']);
+  assert.deepEqual(shot('glitter'), ['flick', 'glint', 'glint']);
+  assert.deepEqual(shot('net'), ['swish', 'netted', 'netted']);
+  assert.deepEqual(shot('turnip', 9), ['launch', 'thock', 'thock'], 'a Turnip Tosser is a catapult');
+  // The Big Bad huffs, and its puff lands as a blast, which says it. A Howlitzer is a catapult.
+  assert.deepEqual(shot('puff'), ['huff', '', '']);
+  assert.equal(shot('puff', 9)[0], 'launch');
+  assert.equal(soundsFor({ type: 'boom', kind: 'puff', x: 1, y: 1, r: 55 })[0].name, 'puff');
+  for (const name of ['sling', 'splat', 'thock', 'swish', 'netted', 'whirl', 'clack', 'huff', 'flick', 'glint']) {
+    assert.equal(SFX_RULES[name].level, 0, `${name} is chatter`);
+    const got = pretendAudio().play(name);
+    assert.deepEqual(got.problems, [], name);
+    assert.ok(got.seconds > 0.05 && got.seconds < 0.6, `${name} is short: ${got.seconds} s`);
+  }
+  // Big folk go home with the big poof. Bigfoot is a Veteran, but only his is big.
+  const poof = (faction, unitType) => soundsFor({ type: 'death', unit: 3, owner: 0, faction, unitType, x: 1, y: 1, by: 1 })[0].name;
+  for (const [faction, type] of [['nutria', 'capybara'], ['nutria', 'mama'], ['werewolves', 'bigbad'], ['werewolves', 'alpha'],
+    ['mythical', 'dragon'], ['mythical', 'veteran'], ['mythical', 'ram'], ['mythical', 'catapult']]) {
+    assert.equal(poof(faction, type), 'poof_big', `${faction} ${type}`);
+  }
+  for (const [faction, type] of [['men', 'veteran'], ['nutria', 'pup'], ['nutria', 'nutria'], ['werewolves', 'sheep'], ['mythical', 'phoenix']]) {
+    assert.equal(poof(faction, type), 'poof', `${faction} ${type}`);
+  }
 });

@@ -26,16 +26,18 @@
 //   ?map=meadow&mode=close&x=1700&y=1700   a window at true size, centered on a world point
 //   ?map=meadow&mode=thumb                 the thumbnail, at a few sizes
 // Also: &zoom=1.5 (close), &seed=2, &props=0, &glow=0, &time=3.5 (a still frame at that time;
-// without it, it moves), &info=0 (no box), &bench=1 (times terrain.draw for a 1920 x 1080 window).
+// without it, it moves), &info=0 (no box), &bench=1 (times terrain.draw for a 1920 x 1080 window),
+// &theme=castle (paints the map's layout in another theme, to judge a theme on any map).
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
 import { prepareMap } from '../src/sim/nav.js';
-import { createTerrain } from '../src/gfx/terrain.js';
+import { createTerrain, THEMES } from '../src/gfx/terrain.js';
 
 const q = new URLSearchParams(location.search);
 const num = (name, fallback) => (q.has(name) && Number.isFinite(Number(q.get(name))) ? Number(q.get(name)) : fallback);
 const mapId = MAPS[q.get('map')] ? q.get('map') : MAP_ORDER[0];
 const mode = ['whole', 'close', 'thumb'].includes(q.get('mode')) ? q.get('mode') : 'whole';
-const map = MAPS[mapId];
+const themeId = Object.hasOwn(THEMES, q.get('theme') || '') ? q.get('theme') : null;
+const map = themeId ? { ...MAPS[mapId], theme: themeId } : MAPS[mapId];
 const seed = num('seed', 1);
 const showProps = q.get('props') !== '0';
 const showGlow = q.get('glow') !== '0';
@@ -54,11 +56,13 @@ const notes = [];
 function showInfo() {
   if (q.get('info') === '0') { info.remove(); return; }
   const link = (href, text, on) => `<a href="${href}" class="${on ? 'on' : ''}">${text}</a>`;
-  const keep = (extra) => `?map=${extra.map || mapId}&mode=${extra.mode || mode}${extra.mode === 'close' || (!extra.mode && mode === 'close') ? `&x=${cx}&y=${cy}` : ''}`;
+  const theme = (extra) => (extra.theme === undefined ? themeId : extra.theme);
+  const keep = (extra) => `?map=${extra.map || mapId}&mode=${extra.mode || mode}${extra.mode === 'close' || (!extra.mode && mode === 'close') ? `&x=${cx}&y=${cy}` : ''}${theme(extra) ? `&theme=${theme(extra)}` : ''}`;
   info.innerHTML = `
     <p><b>${map.name}</b>, ${terrain.theme.name}. ${map.width} x ${map.height}, ${terrain.props.length} props, ${terrain.tileCount} tiles.</p>
     <p>Map: ${MAP_ORDER.map((id) => link(keep({ map: id }), id, id === mapId)).join(' · ')}</p>
     <p>Show: ${['whole', 'close', 'thumb'].map((m) => link(keep({ mode: m }), m, m === mode)).join(' · ')}</p>
+    <p>Theme: ${[link(keep({ theme: null }), 'its own', !themeId), ...Object.keys(THEMES).map((id) => link(keep({ theme: id }), id, id === themeId))].join(' · ')}</p>
     ${notes.map((n) => `<p>${n}</p>`).join('')}`;
 }
 

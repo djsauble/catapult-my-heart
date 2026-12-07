@@ -386,7 +386,8 @@ export class GameAudio {
   // see that spot: true, false, or a number from 0 to 1. Pass the game, too, so march horns know
   // whose faction is marching, so bots do not set off the alarms meant for people, and so a hex
   // that makes a frog can say ribbit.
-  // `at` plays them at a set time on the audio clock instead of now (for offline renders).
+  // `at` plays them at a set time on the audio clock instead of now (for offline renders). A sound
+  // that says `delay` (events.js) plays that many seconds after.
   // panFor(playerId) gives a pan from -1 to 1 for that person's own news (their alarm, their
   // refusal, their recruit), so on a couch each person hears their trouble on their own side.
   onEvents(events, { audible = null, game = null, at, panFor = null } = {}) {
@@ -411,7 +412,10 @@ export class GameAudio {
           const p = Number(panFor(s.who));
           if (Number.isFinite(p)) pan = p;
         }
-        this.sfx(s.name, { volume, pan, at });
+        // A sound that comes a moment after its event (the scuffle behind a dungeon door) is put
+        // on the audio clock that much later. The throttle counts it from when it will start.
+        const when = s.delay > 0 ? (at ?? this.ctx.currentTime + 0.005) + s.delay : at;
+        this.sfx(s.name, { volume, pan, at: when });
       }
     }
   }

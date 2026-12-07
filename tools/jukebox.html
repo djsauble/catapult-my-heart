@@ -56,7 +56,7 @@
 <body>
 <main>
   <h1>The Jukebox</h1>
-  <p>Every song The Catapults ever recorded. All eight of them. We are sorry, and also not.</p>
+  <p>Every song The Catapults ever recorded. All ten of them. We are sorry, and also not.</p>
   <p><a href="../index.html">Back to the game</a></p>
 
   <section class="now" aria-live="off">
@@ -81,7 +81,7 @@
     <output id="heatOut" for="heat">1.00</output>
   </div>
   <p class="hint">At 0 you get the drums, the bass, and the pad. Turn it up and in come the handclap, the
-    lead, the sleigh bells, the orchestra hits, the singer, and, last of all, the cowbell. Only the four
+    lead, the sleigh bells, the orchestra hits, the singer, and, last of all, the cowbell. Only the six
     battle songs listen to this. The others play everything, always.</p>
 
   <h2>War horns</h2>
@@ -104,7 +104,7 @@
 <script type="module">
   import { GameAudio, TRACKS, TRACK_ORDER, SFX_NAMES } from '../src/audio/audio.js';
   import { HORN_LABELS, SUPER_LABELS } from '../src/audio/sfx.js';
-  import { SUPER_IDS } from '../src/audio/events.js';
+  import { SUPER_IDS, ACTION_SOUND } from '../src/audio/events.js';
   import { measure } from '../src/audio/meter.js';
   import { scoreFor, songStep } from '../src/audio/score.js';
 
@@ -128,6 +128,8 @@
     desert: 'The Long Way Round. Beach pop, steel drum.',
     snow: 'Three Cold Corners. A power ballad.',
     volcano: 'Mount Kaboom. Eurodance.',
+    castle: 'Siege the Castle. A march, with trumpets.',
+    piggy: 'Piggy in the Middle. Farmyard bubblegum.',
     shop: 'The upgrade break. Hold music.',
     win: 'When you win.',
     lose: 'When you do not.',
@@ -168,17 +170,45 @@
     ['Buttons and menus', ['ui_move', 'ui_pick', 'ui_back', 'denied', 'count', 'ready', 'coin', 'upgrade', 'recruit', 'order', 'alert', 'alert_keep']],
     ['Fighting', ['swing', 'thwack', 'bonk', 'thunk', 'twang', 'crossbow', 'toss', 'launch', 'cannon', 'bardnote', 'pop',
       'fwoosh', 'ice', 'tink', 'zap', 'sizzle', 'stink', 'wheee', 'boing', 'fwip', 'sparkle', 'ribbit', 'dodge', 'heal', 'poof', 'poof_big']],
+    ['More shots', ['sling', 'splat', 'thock', 'swish', 'netted', 'whirl', 'clack', 'huff', 'flick', 'glint'],
+      'Mud, turnips, and nets from the Nutria Tamers, sticks from the Werewolves, and glitter from the Mythical Creatures.'],
     ['Buildings', ['hammer', 'built', 'thud', 'clonk', 'crumble', 'keep_fall']],
     ['Walls', ['wall_fall'], 'A gate goes up and takes hits like any building. When one falls, the whole wall comes down with it.'],
-    ['Blasts', ['boom', 'keg', 'boom_big', 'rumble', 'burst']],
+    ['Blasts', ['boom', 'keg', 'boom_big', 'rumble', 'burst', 'puff']],
     ['News', ['capture', 'round_end', 'round_start', 'exiled', 'eliminated', 'win', 'lose']],
-    ['Faction actions', ['act_storm', 'act_quake', 'act_call', 'act_frenzy', 'act_tangle', 'act_meteor']],
+    ['Faction actions', Object.values(ACTION_SOUND)],
     ['Super abilities', [...SUPER_IDS.map((id) => `super_${id}`), 'super_ready'],
       'One for each faction, and a chime for when yours is ready again.', true],
+    ['Dungeons', ['door_in', 'scuffle', 'loot_gold', 'loot_armor', 'loot_upgrade', 'dungeon_fail', 'door_open'],
+      'A party goes in, fights something nobody sees, and comes out with something nice. Or everybody comes home early.', true],
+    ['Terrain', ['grumble', 'whistle', 'fireball', 'honks', 'honk', 'gust_up', 'gust_down', 'snowman', 'whoomp',
+      'foghorn', 'foghorn_lift', 'stampede', 'trotters', 'oink'],
+      'Every map has its own weather, or its own wildlife, every half minute or so.', true],
   ];
   const LABELS = {
     ...Object.fromEntries(SUPER_IDS.map((id) => [`super_${id}`, SUPER_LABELS[id]])),
     super_ready: 'Your super is ready again: two chords and a shimmer',
+    door_in: 'In they go: a creak and a clunk',
+    scuffle: 'A scuffle, behind the door',
+    loot_gold: 'Out they come with treasure',
+    loot_armor: 'Out they come with armor',
+    loot_upgrade: 'Out they come with a free upgrade',
+    dungeon_fail: 'Everybody home early',
+    door_open: 'Open again, under new management',
+    grumble: 'Mount Kaboom: a grumble',
+    whistle: 'Mount Kaboom: a fireball on its way',
+    fireball: 'Mount Kaboom: and down it comes',
+    honks: 'Buttercup Crossing: the geese land',
+    honk: 'Buttercup Crossing: a peck, and a honk',
+    gust_up: 'The Long Way Round: a sandstorm blows in',
+    gust_down: 'The Long Way Round: and out again, ptoo',
+    snowman: 'Three Cold Corners: the snowman throws',
+    whoomp: 'Three Cold Corners: a giant snowball lands',
+    foghorn: 'Siege the Castle: the fog rolls in',
+    foghorn_lift: 'Siege the Castle: the fog lifts',
+    stampede: 'Piggy in the Middle: pigs, about to run',
+    trotters: 'Piggy in the Middle: and off they go',
+    oink: 'Piggy in the Middle: run over, oink',
   };
   const listed = new Set(GROUPS.flatMap(([, names]) => names));
   const others = SFX_NAMES.filter((n) => !listed.has(n) && !n.startsWith('horn'));
@@ -240,6 +270,8 @@
 
   // A fight of a couple of hundred units, as events, frame by frame, rendered offline. Mages hex
   // and now and then make a frog, and in the middle of it all, a super goes off and a wall falls.
+  // The volcano throws its fireballs, a party goes into a dungeon and comes out with treasure, and
+  // the Big Bad puffs now and then.
   // heard: every sound that got through the din at least once.
   async function measureBrawl({ seconds = 8, units = 200, music = 'volcano' } = {}) {
     const ctx = new OfflineAudioContext(2, RATE * seconds, RATE);
@@ -248,11 +280,23 @@
     if (music) { a.setMusic(music); a.scheduleTo(seconds); }
     let seed = 1;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    const kinds = ['arrow', 'bolt', 'rock', 'acorn', 'fire', 'ice', 'spark', 'note', 'pod', 'log', 'goblin', 'stink', 'hex'];
+    const kinds = ['arrow', 'bolt', 'rock', 'acorn', 'fire', 'ice', 'spark', 'note', 'pod', 'log', 'goblin', 'stink', 'hex',
+      'mud', 'turnip', 'net', 'stick', 'puff', 'glitter'];
     // One unit in twenty is a frog just now, so the hexes that land on them say so.
     const game = { players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'bot' }], unitById: (id) => ({ type: 'conscript', status: { frog: id % 20 === 0 ? 2 : 0 } }) };
-    const news = { [Math.round(seconds * 0.3 * 60)]: { type: 'super', player: 0, id: 'shock', x: 1, y: 1 },
-      [Math.round(seconds * 0.6 * 60)]: { type: 'breach', zone: 1, owner: 1, by: 0, x: 1, y: 1, r: 130 } };
+    // News, by the frame it comes in: [share of the way through, frames after that, events].
+    const news = new Map();
+    for (const [share, later, evs] of [
+      [0.1, 0, [0, 1, 2].map((i) => ({ type: 'hazard', kind: 'fireballs', phase: 'warn', x: 100 + i * 50, y: 100, r: 100 }))],
+      [0.1, 150, [0, 1, 2].map((i) => ({ type: 'boom', kind: 'fireball', x: 100 + i * 50, y: 100, r: 100 }))],
+      [0.3, 0, [{ type: 'super', player: 0, id: 'shock', x: 1, y: 1 }]],
+      [0.45, 0, [3, 4, 5, 6].map((unit) => ({ type: 'dungeon', phase: 'enter', dungeon: 0, player: 0, unit, x: 1, y: 1 }))],
+      [0.6, 0, [{ type: 'breach', zone: 1, owner: 1, by: 0, x: 1, y: 1, r: 130 }]],
+      [0.8, 0, [{ type: 'dungeon', phase: 'loot', dungeon: 0, player: 0, loot: 'gold', amount: 220, x: 1, y: 1 }]],
+    ]) {
+      const f = Math.round(seconds * share * 60) + later;
+      news.set(f, [...(news.get(f) || []), ...evs]);
+    }
     let events = 0;
     for (let f = 0; f < seconds * 60; f++) {
       const list = [];
@@ -261,12 +305,13 @@
         const k = rnd() < 0.5 ? 'melee' : kinds[Math.floor(rnd() * kinds.length)];
         list.push({ type: 'attack', unit: i, owner: 0, kind: k, x: 100, y: 100 });
         if (k === 'hex') list.push({ type: 'boom', x: 100, y: 100, r: 30, kind: 'hex' });
+        if (k === 'puff') list.push({ type: 'boom', x: 100, y: 100, r: 55, kind: 'puff' });
         list.push({ type: 'hit', x: 100, y: 100, kind: k, target: Math.floor(rnd() * 999), building: rnd() < 0.1, dmg: 10 });
       }
       if (rnd() < 0.12) list.push({ type: 'death', unit: 1, owner: 1, faction: 'orcs', unitType: rnd() < 0.2 ? 'ogre' : 'conscript', x: 1, y: 1, by: 0 });
       if (rnd() < 0.02) list.push({ type: 'boom', x: 1, y: 1, r: 120, kind: ['keg', 'meteor', 'cannon', 'burst'][Math.floor(rnd() * 4)] });
       if (rnd() < 0.03) list.push({ type: 'zap', fromX: 0, fromY: 0, toX: 1, toY: 1, x: 1, y: 1 });
-      if (news[f]) list.push(news[f]);
+      if (news.has(f)) list.push(...news.get(f));
       events += list.length;
       a.onEvents(list, { at: f / 60, audible: () => true, game });
     }

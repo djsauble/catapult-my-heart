@@ -81,6 +81,22 @@ function buzz(e, out, t, { f, to, dur, vol = 0.3, type = 'sawtooth', band = [110
   o.stop(t + dur + 0.05);
 }
 
+// One goose, honking: a nasal rasp that drops a little at the end, like a bicycle horn with opinions.
+function honkAt(e, out, t, f, vol) {
+  buzz(e, out, t, { f, to: f * 0.82, dur: 0.15, vol, band: [1250, 2.4], vib: 35, vibRate: 38, a: 0.008 });
+  buzz(e, out, t, { f: f * 1.5, to: f * 1.2, dur: 0.12, vol: vol * 0.4, type: 'square', band: [2300, 3], a: 0.008 });
+}
+
+// A herd of pigs: n quick trotters on hard ground, each as loud as loud(i) says, from 0 to 1.
+function trotting(e, out, t, n, loud) {
+  for (let i = 0; i < n; i++) {
+    const at = t + i * 0.065 + e.rand() * 0.03;
+    const l = loud(i);
+    tone(e, out, at, { type: 'triangle', f: 260 + e.rand() * 120, to: 140, dur: 0.05, vol: 0.24 * l });
+    hiss(e, out, at, { type: 'lowpass', f: 900, dur: 0.03, vol: 0.16 * l });
+  }
+}
+
 // The bard knows one song. Each note he throws is the next note of it.
 const BARD_TUNE = [73, 71, 69, 64, 71, 73, 71, 69, 69, 66, 64, 69];
 let bardAt = 0;
@@ -356,6 +372,73 @@ export const SFX = {
     });
     return 0.23;
   },
+  // The Nutria Tamers' Mud Slinger lets go: the whup of a sling, and a wet schlup as the mud leaves it.
+  sling: (e, out, t, o) => {
+    hiss(e, out, t, { f: 500 * r(o), to: 1600 * r(o), q: 1.3, dur: 0.12, a: 0.04, vol: 0.38 });
+    tone(e, out, t + 0.07, { f: 330 * r(o), to: 640 * r(o), dur: 0.06, vol: 0.12, filter: ['lowpass', 1500] });
+    return 0.14;
+  },
+  // Mud lands: splat. A small one, but it gets everywhere, and there is always one drip after.
+  splat: (e, out, t, o) => {
+    hiss(e, out, t, { type: 'lowpass', f: 2200 * r(o), to: 450, q: 1.2, dur: 0.12, vol: 0.4 });
+    tone(e, out, t, { f: 240 * r(o), to: 90, dur: 0.08, vol: 0.24 });
+    tone(e, out, t + 0.14, { f: 900 * r(o), to: 1500 * r(o), dur: 0.04, vol: 0.06 });
+    return 0.19;
+  },
+  // A turnip lands: thock, and then it bounces twice, because it is a turnip.
+  thock: (e, out, t, o) => {
+    tone(e, out, t, { type: 'triangle', f: 185 * r(o), to: 95, dur: 0.14, vol: 0.4 });
+    hiss(e, out, t, { f: 800, q: 1.2, dur: 0.06, vol: 0.28 });
+    tone(e, out, t + 0.16, { type: 'triangle', f: 215 * r(o), to: 130, dur: 0.07, vol: 0.17 });
+    tone(e, out, t + 0.26, { type: 'triangle', f: 235 * r(o), to: 150, dur: 0.05, vol: 0.08 });
+    return 0.32;
+  },
+  // A Wrangler throws a net: a wide swish, and the flutter of rope opening out.
+  swish: (e, out, t, o) => {
+    const fl = hiss(e, out, t, { f: 350 * r(o), to: 950 * r(o), q: 0.7, dur: 0.28, a: 0.06, vol: 0.34 });
+    wobble(e, fl.frequency, t, t + 0.28, 26, 180);
+    return 0.3;
+  },
+  // The net lands: flump, and a creak of rope as it pulls tight. Somebody is going nowhere for a bit.
+  netted: (e, out, t, o) => {
+    hiss(e, out, t, { type: 'lowpass', f: 900 * r(o), to: 300, dur: 0.12, vol: 0.34 });
+    const c = tone(e, out, t + 0.08, { type: 'sawtooth', f: 160 * r(o), to: 215 * r(o), dur: 0.18, a: 0.03, vol: 0.1, filter: ['lowpass', 1400] });
+    wobble(e, c.frequency, t + 0.08, t + 0.26, 27, 9, 'square');
+    return 0.27;
+  },
+  // A Werewolf Stick Flinger throws: a stick, end over end, whup-whup-whup. Every dog on the field
+  // looks up.
+  whirl: (e, out, t, o) => {
+    const fl = hiss(e, out, t, { f: 900 * r(o), to: 600 * r(o), q: 1.6, dur: 0.24, a: 0.02, vol: 0.62 });
+    wobble(e, fl.frequency, t, t + 0.24, 18, 450);
+    return 0.25;
+  },
+  // The stick lands: clack, and a clatter as it skips along.
+  clack: (e, out, t, o) => {
+    tone(e, out, t, { type: 'triangle', f: 900 * r(o), to: 600, dur: 0.04, vol: 0.42 });
+    hiss(e, out, t, { f: 2200, q: 3, dur: 0.03, vol: 0.4 });
+    tone(e, out, t + 0.07, { type: 'triangle', f: 1000 * r(o), to: 700, dur: 0.03, vol: 0.11 });
+    return 0.11;
+  },
+  // The Big Bad breathes in, then huffs. The puff comes when it lands (a boom of kind 'puff').
+  huff: (e, out, t, o) => {
+    hiss(e, out, t, { f: 700, to: 1400, q: 0.8, dur: 0.22, a: 0.18, vol: 0.06 });
+    hiss(e, out, t + 0.24, { f: 1100 * r(o), to: 500, q: 0.7, dur: 0.24, a: 0.02, vol: 0.2 });
+    tone(e, out, t + 0.24, { f: 110 * r(o), to: 70, dur: 0.16, vol: 0.12 });
+    return 0.5;
+  },
+  // A Pixie flicks glitter: a tiny swish, and a chime going up. It is harmless. It is not harmless.
+  flick: (e, out, t, o) => {
+    hiss(e, out, t, { type: 'highpass', f: 3000 * r(o), to: 7000, dur: 0.08, a: 0.02, vol: 0.18 });
+    tone(e, out, t + 0.01, { f: 2000 * r(o), to: 3200 * r(o), dur: 0.1, vol: 0.07 });
+    return 0.12;
+  },
+  // Glitter lands: ting, and a fine glitter that will be found in the grass for years.
+  glint: (e, out, t, o) => {
+    bell(e, out, t, 2800 * r(o), { dur: 0.16, vol: 0.14 });
+    hiss(e, out, t + 0.02, { type: 'highpass', f: 7000, dur: 0.18, a: 0.03, vol: 0.06 });
+    return 0.2;
+  },
   heal: (e, out, t) => {
     [1319, 1760, 2093].forEach((f, i) => tone(e, out, t + i * 0.045, { f, dur: 0.18, vol: 0.12 }));
     return 0.3;
@@ -414,6 +497,15 @@ export const SFX = {
     tone(e, out, t, { f: 420 * r(o), to: 80, dur: 0.14, vol: 0.38 });
     hiss(e, out, t, { f: 1600, q: 0.8, dur: 0.12, vol: 0.3 });
     return 0.15;
+  },
+  // The Big Bad's puff lands: a great blow of wind, whoompf, and straw and sticks going everywhere.
+  // Whatever was there was not built of bricks.
+  puff: (e, out, t, o) => {
+    hiss(e, out, t, { f: 1200 * r(o), to: 300, q: 0.6, dur: 0.5, a: 0.02, vol: 0.5 });
+    tone(e, out, t, { f: 95 * r(o), to: 45, dur: 0.3, vol: 0.34 });
+    for (let i = 0; i < 7; i++) hiss(e, out, t + 0.1 + e.rand() * 0.4, { type: 'highpass', f: 3000 + e.rand() * 2000, dur: 0.02, vol: 0.08 });
+    [0.25, 0.36, 0.5].forEach((dt, i) => tone(e, out, t + dt, { type: 'triangle', f: 700 - i * 90, to: 400, dur: 0.04, vol: 0.1 }));
+    return 0.62;
   },
 
   // ---- News
@@ -492,6 +584,209 @@ export const SFX = {
     return 1.85;
   },
 
+  // ---- Dungeons
+  // A party goes in: the door, which nobody has oiled since the old king, creaks open, and shuts
+  // behind them with a clunk and a click of the latch. Once a trip, however many go in.
+  door_in: (e, out, t, o) => {
+    const c = tone(e, out, t, { type: 'sawtooth', f: 95 * r(o), to: 150 * r(o), dur: 0.5, a: 0.06, vol: 0.16, filter: ['lowpass', 1300] });
+    wobble(e, c.frequency, t, t + 0.5, 17, 14, 'square');
+    tone(e, out, t + 0.55, { f: 120, to: 55, dur: 0.2, vol: 0.26 });
+    hiss(e, out, t + 0.55, { type: 'lowpass', f: 900, dur: 0.1, vol: 0.18 });
+    tone(e, out, t + 0.68, { type: 'triangle', f: 1400, to: 900, dur: 0.04, vol: 0.12 });
+    return 0.8;
+  },
+  // Behind the door, a scuffle: thumps and bumps through a foot of oak, an "oof", and a pan lid.
+  // Nobody ever sees the monster. Everybody hears the pan.
+  scuffle: (e, out, t, o) => {
+    const oak = filterNode(e.ctx, 'lowpass', 520, 0.8);
+    oak.connect(out);
+    [0, 0.13, 0.31, 0.4, 0.62, 0.75, 0.96, 1.1, 1.24].forEach((dt, i) => {
+      const at = t + dt + e.rand() * 0.03;
+      tone(e, oak, at, { f: (150 + e.rand() * 60) * r(o), to: 60, dur: 0.1, vol: 0.24 - i * 0.012 });
+      hiss(e, oak, at, { type: 'lowpass', f: 700, dur: 0.06, vol: 0.14 });
+    });
+    singer(e, oak, t + 0.5, { midi: 50, from: 55, vel: 0.3, vowels: ['u'], onset: 'h', spoken: true }, 0.14);
+    bell(e, out, t + 0.86, 610, { dur: 0.45, vol: 0.07 });
+    return 1.4;
+  },
+  // Treasure: a sack lands, coins spill out of it, and keep spilling, and one rolls off on its own.
+  loot_gold: (e, out, t) => {
+    tone(e, out, t, { f: 140, to: 70, dur: 0.12, vol: 0.4 });
+    hiss(e, out, t, { type: 'lowpass', f: 1200, dur: 0.08, vol: 0.26 });
+    const coins = [1319, 1568, 1760, 1976, 2093, 2349, 2637];
+    for (let i = 0; i < 14; i++) {
+      const at = t + 0.04 + i * 0.05 + e.rand() * 0.03;
+      const f = coins[Math.floor(e.rand() * coins.length)];
+      tone(e, out, at, { type: 'square', f, dur: 0.06, vol: 0.13 - i * 0.004, filter: ['lowpass', 5000] });
+      tone(e, out, at + 0.03, { type: 'square', f: f * 1.335, dur: 0.12, vol: 0.11 - i * 0.004, filter: ['lowpass', 5000] });
+    }
+    [0.95, 1.13, 1.27, 1.37, 1.44].forEach((dt, i) => tone(e, out, t + dt, { type: 'triangle', f: 2637, dur: 0.05, vol: 0.14 - i * 0.02 }));
+    return 1.5;
+  },
+  // Armor: a breastplate put on in a hurry, clank, clank, and a shimmer as it turns out to fit.
+  loot_armor: (e, out, t) => {
+    const plate = [[1, 1], [2.31, 0.7], [3.87, 0.5], [5.9, 0.3]];
+    bell(e, out, t, 520, { dur: 0.35, vol: 0.2, partials: plate });
+    hiss(e, out, t, { type: 'highpass', f: 3000, dur: 0.05, vol: 0.22 });
+    bell(e, out, t + 0.13, 610, { dur: 0.3, vol: 0.15, partials: plate });
+    hiss(e, out, t + 0.13, { type: 'highpass', f: 3000, dur: 0.04, vol: 0.16 });
+    const shimmer = gainNode(e.ctx, 0.7);
+    wobble(e, shimmer.gain, t + 0.25, t + 1.2, 8, 0.25);
+    shimmer.connect(out);
+    [1568, 1976, 2349, 3136].forEach((f, i) => bell(e, shimmer, t + 0.25 + i * 0.06, f, { dur: 0.8, vol: 0.08 }));
+    hiss(e, out, t + 0.25, { type: 'highpass', f: 6000, to: 9000, dur: 0.7, a: 0.1, vol: 0.05 });
+    return 1.2;
+  },
+  // A free upgrade: the card sound, and then a little trumpet, because it was free.
+  loot_upgrade: (e, out, t, o) => {
+    SFX.upgrade(e, out, t, o);
+    [[0.38, 72], [0.47, 76], [0.56, 79], [0.65, 84]].forEach(([dt, m], i) => {
+      buzz(e, out, t + dt, { f: midiToFreq(m), dur: i === 3 ? 0.45 : 0.08, vol: 0.12, band: [1800, 0.9], vib: i === 3 ? 25 : 0, a: 0.01 });
+    });
+    return 1.15;
+  },
+  // Everybody came home early: a trombone slides down, very sorry for itself, the door slams behind
+  // them, and the knocker bangs twice on its own.
+  dungeon_fail: (e, out, t) => {
+    buzz(e, out, t, { f: 233, to: 150, dur: 0.9, vol: 0.2, band: [700, 1.3], vib: 40, vibRate: 5 });
+    const slam = t + 1.0;
+    tone(e, out, slam, { f: 110, to: 45, dur: 0.3, vol: 0.32 });
+    hiss(e, out, slam, { type: 'lowpass', f: 1500, to: 200, dur: 0.25, vol: 0.24 });
+    hiss(e, out, slam, { type: 'highpass', f: 2500, dur: 0.03, vol: 0.24 });
+    [0.28, 0.44].forEach((dt, i) => tone(e, out, slam + dt, { type: 'triangle', f: 520, to: 300, dur: 0.05, vol: 0.14 - i * 0.05 }));
+    return 1.55;
+  },
+  // A dungeon is open again, restocked and under new management: the little bell on a shop door.
+  door_open: (e, out, t) => {
+    [0, 0.09, 0.2].forEach((dt, i) => bell(e, out, t + dt, 2093 * (i === 1 ? 1.06 : 1), { dur: 0.35, vol: 0.12 - i * 0.02 }));
+    return 0.55;
+  },
+
+  // ---- The world's own weather and wildlife, one for each map
+  // Mount Kaboom clears its throat, as if it had eaten something that disagreed with it.
+  grumble: (e, out, t) => {
+    const fl = hiss(e, out, t, { type: 'lowpass', f: 220, to: 120, q: 1.6, dur: 1.4, a: 0.25, vol: 0.3 });
+    wobble(e, fl.frequency, t, t + 1.4, 6, 50);
+    tone(e, out, t, { f: 46, to: 36, dur: 1.3, a: 0.2, vol: 0.22 });
+    [[0.55, 40], [0.8, 37]].forEach(([dt, m]) => singer(e, out, t + dt, { midi: m, vel: 0.3, vowels: ['uh'], onset: 'h', spoken: true }, 0.16));
+    return 1.45;
+  },
+  // A fireball on its way down: a long whistle, falling, that runs out as it lands. The landing is
+  // its own boom.
+  whistle: (e, out, t, o) => {
+    const { ctx } = e;
+    const w = ctx.createOscillator();
+    w.frequency.setValueAtTime(1900 * r(o), t);
+    w.frequency.exponentialRampToValueAtTime(380 * r(o), t + 2.3);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(EPS, t);
+    g.gain.linearRampToValueAtTime(0.04, t + 0.3);
+    g.gain.linearRampToValueAtTime(0.11, t + 2.2);
+    g.gain.linearRampToValueAtTime(EPS, t + 2.33);
+    w.connect(g).connect(out);
+    w.start(t);
+    w.stop(t + 2.35);
+    hiss(e, out, t + 1.2, { f: 700, q: 0.6, dur: 1.1, a: 1.0, vol: 0.09 });
+    return 2.35;
+  },
+  // A fireball lands: a boom, a whoomph of flame, and the crackle of a small fire that will be out
+  // in a minute.
+  fireball: (e, out, t, o) => {
+    tone(e, out, t, { f: 80 * r(o), to: 32, dur: 0.9, vol: 0.55 });
+    hiss(e, out, t, { type: 'lowpass', f: 2200, to: 150, q: 0.7, dur: 1.0, vol: 0.48 });
+    hiss(e, out, t + 0.05, { f: 900, to: 2600, q: 0.6, dur: 0.6, a: 0.1, vol: 0.2 });
+    for (let i = 0; i < 9; i++) hiss(e, out, t + 0.2 + e.rand() * 1.0, { type: 'highpass', f: 3500, dur: 0.01, vol: 0.1 });
+    return 1.25;
+  },
+  // The geese land: wings, and a gaggle of honks, all at once and all at you. One of them is late,
+  // and lower, and sounds a bit like a trumpet with a cold.
+  honks: (e, out, t, o) => {
+    for (let i = 0; i < 5; i++) hiss(e, out, t + i * 0.06, { f: 600, q: 0.8, dur: 0.09, a: 0.02, vol: 0.15 });
+    [[0.14, 392], [0.24, 440], [0.3, 370], [0.42, 415], [0.5, 392], [0.62, 349]].forEach(([dt, f]) => honkAt(e, out, t + dt, f * r(o), 0.24));
+    honkAt(e, out, t + 0.95, 262 * r(o), 0.27);
+    return 1.15;
+  },
+  // A goose pecks somebody: tok. And a honk, to make it clear whose field this is.
+  honk: (e, out, t, o) => {
+    tone(e, out, t, { type: 'triangle', f: 1700 * r(o), to: 1100, dur: 0.03, vol: 0.1 });
+    honkAt(e, out, t + 0.05, 370 * r(o), 0.1);
+    return 0.22;
+  },
+  // A sandstorm blows in: wind, rising, with a whistle in it, and sand finding its way into armor.
+  gust_up: (e, out, t) => {
+    const fl = hiss(e, out, t, { f: 300, to: 1800, q: 0.9, dur: 2.4, a: 1.6, vol: 0.38 });
+    wobble(e, fl.frequency, t, t + 2.4, 1.7, 220);
+    hiss(e, out, t, { type: 'lowpass', f: 400, to: 900, dur: 2.3, a: 1.4, vol: 0.28 });
+    const w = tone(e, out, t + 0.6, { f: 700, to: 1250, dur: 1.7, a: 1.0, vol: 0.04, curve: 'lin' });
+    wobble(e, w.frequency, t + 0.6, t + 2.3, 3, 40);
+    for (let i = 0; i < 16; i++) hiss(e, out, t + 0.9 + e.rand() * 1.4, { type: 'highpass', f: 5000, dur: 0.008, vol: 0.06 });
+    return 2.45;
+  },
+  // And it blows out again: the wind falls away, and somebody spits out the sand. Ptoo.
+  gust_down: (e, out, t) => {
+    const fl = hiss(e, out, t, { f: 1600, to: 260, q: 0.9, dur: 2.0, a: 0.15, vol: 0.22 });
+    wobble(e, fl.frequency, t, t + 2.0, 1.4, 160);
+    hiss(e, out, t, { type: 'lowpass', f: 900, to: 250, dur: 1.8, a: 0.1, vol: 0.16 });
+    singer(e, out, t + 2.0, { midi: 62, vel: 0.14, vowels: ['u'], onset: 't', spoken: true }, 0.12);
+    return 2.4;
+  },
+  // The giant snowman throws: a twig arm creaking back, a "hup", and a snowball the size of a shed,
+  // away.
+  snowman: (e, out, t) => {
+    const c = tone(e, out, t, { type: 'sawtooth', f: 110, to: 160, dur: 0.45, a: 0.05, vol: 0.14, filter: ['lowpass', 1400] });
+    wobble(e, c.frequency, t, t + 0.45, 21, 12, 'square');
+    singer(e, out, t + 0.48, { midi: 45, from: 50, vel: 0.45, vowels: ['uh'], onset: 'h', spoken: true }, 0.16);
+    hiss(e, out, t + 0.55, { f: 350, to: 1100, q: 0.8, dur: 0.5, a: 0.06, vol: 0.3 });
+    return 1.1;
+  },
+  // A giant snowball lands: whoomp, soft as a pillow, and the tinkle of ice. Everyone in it is a
+  // snowman for a bit.
+  whoomp: (e, out, t, o) => {
+    tone(e, out, t, { f: 110 * r(o), to: 50, dur: 0.35, vol: 0.45 });
+    hiss(e, out, t, { type: 'lowpass', f: 900, to: 200, dur: 0.45, a: 0.01, vol: 0.42 });
+    [3136, 3951, 2637, 4699, 3520].forEach((f, i) => tone(e, out, t + 0.12 + i * 0.07 + e.rand() * 0.03, { f, dur: 0.16, vol: 0.06, a: 0.002 }));
+    return 0.62;
+  },
+  // Fog rolls in: a foghorn, low and soft, from a lighthouse nobody has ever found. It runs out of
+  // puff at the end.
+  foghorn: (e, out, t) => {
+    buzz(e, out, t, { f: 73.4, dur: 1.6, vol: 0.3, band: [320, 1.0], a: 0.25 });
+    buzz(e, out, t, { f: 73.8, dur: 1.6, vol: 0.18, type: 'square', band: [520, 1.4], a: 0.3 });
+    buzz(e, out, t + 1.62, { f: 70, to: 62, dur: 0.22, vol: 0.16, band: [320, 1.0], a: 0.02 });
+    hiss(e, out, t, { type: 'lowpass', f: 500, dur: 1.7, a: 0.6, vol: 0.07 });
+    return 1.9;
+  },
+  // The fog lifts: the same horn, twice, higher and shorter, as if it were a little embarrassed.
+  foghorn_lift: (e, out, t) => {
+    [[0, 110, 0.3], [0.4, 147, 0.45]].forEach(([dt, f, len]) => {
+      buzz(e, out, t + dt, { f, dur: len, vol: 0.18, band: [520, 1.1], a: 0.06 });
+      buzz(e, out, t + dt, { f: f * 1.004, dur: len, vol: 0.1, type: 'square', band: [800, 1.4], a: 0.08 });
+    });
+    return 0.9;
+  },
+  // Pigs, about to run: one squeal, and then trotters, a great many of them, getting closer.
+  stampede: (e, out, t) => {
+    const sq = tone(e, out, t, { type: 'sawtooth', f: 900, to: 1400, dur: 0.4, a: 0.02, vol: 0.12, filter: ['bandpass', 2200, 1.5] });
+    wobble(e, sq.frequency, t, t + 0.4, 18, 60);
+    trotting(e, out, t + 0.35, 24, (i) => Math.min(1, 0.25 + i / 18));
+    hiss(e, out, t + 0.35, { type: 'lowpass', f: 160, to: 260, dur: 1.7, a: 1.3, vol: 0.38 });
+    return 2.1;
+  },
+  // And they are off: trotters at full tilt, going by, and an oink from the back.
+  trotters: (e, out, t) => {
+    trotting(e, out, t, 30, (i) => (i < 22 ? 1 : (30 - i) / 8));
+    hiss(e, out, t, { type: 'lowpass', f: 240, dur: 2.0, a: 0.1, vol: 0.32 });
+    SFX.oink(e, out, t + 1.6, { rate: 1.1 });
+    return 2.1;
+  },
+  // A pig runs over somebody: oink. It is not sorry. It is a pig.
+  oink: (e, out, t, o) => {
+    const g = tone(e, out, t, { type: 'sawtooth', f: 185 * r(o), to: 140 * r(o), dur: 0.2, a: 0.01, vol: 0.55, filter: ['bandpass', 800, 1.2] });
+    wobble(e, g.frequency, t, t + 0.2, 32, 30, 'square');
+    tone(e, out, t + 0.22, { type: 'sawtooth', f: 165 * r(o), to: 130 * r(o), dur: 0.12, a: 0.01, vol: 0.35, filter: ['bandpass', 800, 1.2] });
+    return 0.35;
+  },
+
   // ---- Faction actions
   act_storm: (e, out, t) => {
     hiss(e, out, t, { f: 400, to: 3000, q: 0.8, dur: 0.8, a: 0.35, vol: 0.3 });
@@ -540,6 +835,42 @@ export const SFX = {
     o.stop(t + 1.52);
     hiss(e, out, t + 0.6, { type: 'bandpass', f: 600, q: 0.6, dur: 0.9, a: 0.8, vol: 0.12 });
     return 1.52;
+  },
+  // Nutria Swarm: pop, pop, pop, as nutria come up out of the ground, and then all of them chittering
+  // at once about whose turn it is to bite.
+  act_swarm: (e, out, t) => {
+    for (let i = 0; i < 8; i++) {
+      const at = t + i * 0.085 + e.rand() * 0.02;
+      tone(e, out, at, { f: 700 + e.rand() * 300, to: 140, dur: 0.07, vol: 0.3 });
+      hiss(e, out, at, { type: 'lowpass', f: 1500, dur: 0.03, vol: 0.14 });
+    }
+    for (let i = 0; i < 10; i++) {
+      const at = t + 0.3 + i * 0.07 + e.rand() * 0.04;
+      const c = tone(e, out, at, { type: 'square', f: 1800 + e.rand() * 900, to: 2400, dur: 0.06, vol: 0.045, filter: ['bandpass', 2600, 2] });
+      wobble(e, c.frequency, at, at + 0.06, 45, 200, 'square');
+    }
+    return 1.1;
+  },
+  // Howl: one long awoo, wobbling, from somebody who has been practicing. A second wolf joins in,
+  // late, and a little flat.
+  act_howl: (e, out, t) => {
+    const wob = gainNode(e.ctx, 0.8);
+    wobble(e, wob.gain, t + 0.3, t + 1.55, 5.5, 0.3);
+    wob.connect(out);
+    singer(e, wob, t, { midi: 67, from: 57, glide: 0.18, vel: 0.21, vowels: ['a', 'u', 'u'] }, 1.3);
+    singer(e, wob, t + 0.35, { midi: 71, from: 64, glide: 0.2, vel: 0.1, vowels: ['a', 'u'], flat: 30 }, 0.95);
+    return 1.6;
+  },
+  // Rainbow: a shimmer rising through every color, a bell for each, and an "ooh" from underneath.
+  act_rainbow: (e, out, t) => {
+    const shimmer = gainNode(e.ctx, 0.8);
+    wobble(e, shimmer.gain, t, t + 1.3, 9, 0.2);
+    shimmer.connect(out);
+    [72, 76, 79, 83, 86, 88, 91].forEach((m, i) => bell(e, shimmer, t + i * 0.09, midiToFreq(m), { dur: 0.8, vol: 0.09 }));
+    tone(e, out, t, { f: 523, to: 2093, dur: 0.8, a: 0.4, vol: 0.05 });
+    hiss(e, out, t, { type: 'highpass', f: 4000, to: 10000, dur: 1.0, a: 0.6, vol: 0.05 });
+    singer(e, out, t + 0.75, { midi: 69, from: 64, vel: 0.2, vowels: ['u'] }, 0.4);
+    return 1.4;
   },
 
   // ---- Supers, one for each faction: rarer than its action, so a little grander, and
@@ -634,6 +965,49 @@ export const SFX = {
     hiss(e, out, zap + 0.5, { type: 'lowpass', f: 1200, to: 500, dur: 0.25, a: 0.05, vol: 0.08 });
     return 2.0;
   },
+  // Nutria Tamers, The Big Chew: teeth, a great many of them, fast, on wood, coming on like rain. A
+  // crack as something gives. Then one tooth, still going.
+  super_chew: (e, out, t) => {
+    for (let i = 0; i < 40; i++) {
+      const at = t + i * 0.032 + e.rand() * 0.012;
+      const loud = Math.min(1, 0.3 + i / 20);
+      hiss(e, out, at, { f: 2200 + e.rand() * 1800, q: 3, dur: 0.018, vol: 0.18 * loud });
+      if (i % 3 === 0) tone(e, out, at, { type: 'triangle', f: 600 + e.rand() * 300, to: 300, dur: 0.03, vol: 0.1 * loud });
+    }
+    const crunch = hiss(e, out, t + 0.3, { type: 'lowpass', f: 700, to: 1400, q: 1.2, dur: 1.0, a: 0.8, vol: 0.2 });
+    wobble(e, crunch.frequency, t + 0.3, t + 1.3, 14, 300, 'square');
+    const crack = t + 1.35;
+    hiss(e, out, crack, { type: 'highpass', f: 1800, dur: 0.06, vol: 0.34 });
+    tone(e, out, crack, { f: 160, to: 55, dur: 0.3, vol: 0.4 });
+    hiss(e, out, crack + 0.02, { type: 'lowpass', f: 1200, to: 200, dur: 0.35, vol: 0.25 });
+    [1.8, 1.9, 2.0].forEach((dt) => hiss(e, out, t + dt, { f: 3000, q: 3, dur: 0.015, vol: 0.12 }));
+    return 2.05;
+  },
+  // Werewolves, Full Moon: a choir, "aah", rising as the moon does, until the choir turns out to be
+  // wolves, and it is a howl. One of them barks at the end. He is a good boy.
+  super_moon: (e, out, t) => {
+    [[57, 0], [61, 0.02], [64, 0.04]].forEach(([m, dt]) => singer(e, out, t + dt, { midi: m + 7, from: m, glide: 0.5, vel: 0.18, vowels: ['a'] }, 1.1));
+    hiss(e, out, t + 0.2, { type: 'highpass', f: 5000, to: 8000, dur: 1.0, a: 0.6, vol: 0.04 });
+    singer(e, out, t + 1.0, { midi: 74, from: 66, glide: 0.15, vel: 0.4, vowels: ['a', 'u', 'u'] }, 0.8);
+    singer(e, out, t + 1.95, { midi: 57, vel: 0.35, vowels: ['u'], onset: 'h', spoken: true }, 0.1);
+    return 2.3;
+  },
+  // Mythical Creatures, Call Mom: great wings beating closer, a roar that rattles every window on the
+  // map, and then a mother's "a-hem", because somebody has been picking on her baby.
+  super_mom: (e, out, t) => {
+    [0, 0.28, 0.52, 0.74].forEach((dt, i) => {
+      const loud = 0.5 + i * 0.16;
+      hiss(e, out, t + dt, { type: 'lowpass', f: 500, to: 180, dur: 0.25, a: 0.08, vol: 0.4 * loud });
+      tone(e, out, t + dt + 0.05, { f: 70, to: 45, dur: 0.18, vol: 0.25 * loud });
+    });
+    const roar = t + 0.9;
+    buzz(e, out, roar, { f: 98, to: 80, dur: 0.65, vol: 0.3, band: [600, 0.9], vib: 60, vibRate: 13 });
+    hiss(e, out, roar, { f: 900, to: 400, q: 0.7, dur: 0.65, a: 0.05, vol: 0.28 });
+    tone(e, out, roar, { f: 60, to: 40, dur: 0.6, vol: 0.3 });
+    singer(e, out, t + 1.72, { midi: 62, vel: 0.33, vowels: ['uh'], spoken: true }, 0.09);
+    singer(e, out, t + 1.84, { midi: 65, from: 62, vel: 0.36, vowels: ['e'], onset: 'h', spoken: true }, 0.14);
+    return 2.25;
+  },
 
   // ---- Horns, one for each faction, played when a war party marches
   // Elves: a recorder flourish, far too fancy, with a trill at the end.
@@ -694,6 +1068,33 @@ export const SFX = {
     [2093, 2637, 3136].forEach((f, i) => tone(e, out, t + 0.2 + i * 0.12, { f, dur: 0.15, vol: 0.05 }));
     return 0.92;
   },
+  // Nutria Tamers: a duck call, which is the wrong animal, blown hard twice. Then a squeak from a
+  // nutria who has opinions about that.
+  horn_nutria: (e, out, t) => {
+    [[0, 0.15, 349], [0.2, 0.24, 392]].forEach(([dt, len, f]) => {
+      buzz(e, out, t + dt, { f, to: f * 0.78, dur: len, vol: 0.55, band: [1350, 3], vib: 70, vibRate: 24, a: 0.006 });
+    });
+    const sq = tone(e, out, t + 0.56, { f: 2200, to: 3100, dur: 0.12, a: 0.01, vol: 0.12 });
+    wobble(e, sq.frequency, t + 0.56, t + 0.68, 30, 120);
+    return 0.72;
+  },
+  // Werewolves: a howl, short and polite, that cracks at the top like a boy in a choir.
+  horn_werewolves: (e, out, t) => {
+    singer(e, out, t, { midi: 64, from: 55, glide: 0.12, vel: 0.17, vowels: ['a', 'u'] }, 0.5);
+    singer(e, out, t + 0.48, { midi: 76, from: 73, glide: 0.01, vel: 0.1, vowels: ['u'] }, 0.08);
+    singer(e, out, t + 0.56, { midi: 62, from: 66, glide: 0.04, vel: 0.14, vowels: ['u'] }, 0.3);
+    return 1.1;
+  },
+  // Mythical Creatures: a fanfare on tiny golden trumpets, and a harp running up two octaves after
+  // it, because of course there is a harp.
+  horn_mythical: (e, out, t) => {
+    [[0, 79, 0.09], [0.1, 84, 0.09], [0.2, 88, 0.09], [0.3, 91, 0.4]].forEach(([dt, m, len], i) => {
+      buzz(e, out, t + dt, { f: midiToFreq(m), dur: len, vol: 0.18, band: [3000, 0.9], vib: i === 3 ? 20 : 0, a: 0.008 });
+    });
+    [72, 74, 76, 79, 81, 84, 86, 88, 91, 93, 96].forEach((m, i) => tone(e, out, t + 0.32 + i * 0.025, { type: 'triangle', f: midiToFreq(m), dur: 0.4, vol: 0.07, a: 0.003 }));
+    hiss(e, out, t + 0.35, { type: 'highpass', f: 7000, dur: 0.4, vol: 0.04 });
+    return 0.85;
+  },
 };
 SFX.horn = SFX.horn_men;
 
@@ -707,6 +1108,9 @@ export const HORN_LABELS = {
   orcs: 'Orcs: a kazoo of unknown origin',
   woodland: 'Woodland Creatures: a bicycle horn',
   elementals: 'Elementals: a theremin',
+  nutria: 'Nutria Tamers: a duck call, and a squeak',
+  werewolves: 'Werewolves: a howl that cracks',
+  mythical: 'Mythical Creatures: tiny trumpets, and a harp',
 };
 export const SUPER_LABELS = {
   moonrise: 'Elves, Moonrise: bells going up and up, and an owl',
@@ -715,4 +1119,7 @@ export const SUPER_LABELS = {
   family: 'Orcs, The Whole Family: feet, grunts, and Grandma',
   overgrowth: 'Woodland Creatures, Overgrowth: leaves, creaks, and a bird',
   shock: 'Elementals, Static Shock: socks, a whine, and a zap',
+  chew: 'Nutria Tamers, The Big Chew: teeth, a crack, and one tooth',
+  moon: 'Werewolves, Full Moon: a choir, a howl, and a woof',
+  mom: 'Mythical Creatures, Call Mom: wings, a roar, and "a-hem"',
 };

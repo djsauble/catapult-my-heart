@@ -38,6 +38,12 @@ export const LANDING_SOUND = {
   // Not projectiles, but they land as hits all the same: every half second, once for each foe.
   tangle: 'creak',    // Tangle's roots, squeezing. A small creak, like a gate that wants oil
   bees: 'bees',       // a Beehive's bees. A buzz, now and then, not all the time
+  // Call Mom: every enemy she flies over is scorched, once. A soft whoosh of flame, and its long
+  // gap (SFX_RULES) makes a crowd she goes over one whoosh, so the whooshes follow her across.
+  dragon: 'scorch',
+  // A blast's hits land with their boom, which says it all: a stamp, a meteor, a keg, a burst.
+  // A burn ticks every half second, and the fire that lit it already said so.
+  quake: null, meteor: null, keg: null, burst: null, burn: null,
   // The world's own hits (src/sim/effects.js). A goose's peck honks now and then, and a pig that
   // runs somebody over oinks. A fireball or a snowball lands with a boom, and the boom covers it.
   peck: 'honk', trample: 'oink', fireball: null, snowball: null,
@@ -54,6 +60,7 @@ export const BUILDING_HIT = {
   hex: 'sparkle',
   mud: 'splat', turnip: 'thock', net: 'netted', stick: 'clack', glitter: 'glint', puff: null,
   tangle: 'creak', bees: 'bees',   // they only grab and sting units today, but just in case
+  dragon: 'scorch', quake: null, meteor: null, keg: null, burst: null, burn: null,
   // A goose will peck a gate if there is nothing else. The pigs leave buildings alone, a fireball's
   // boom says it all, and a snowball only dusts a roof.
   peck: 'honk', trample: null, fireball: null, snowball: null,
@@ -74,13 +81,14 @@ export const SUPER_SOUND = Object.fromEntries(SUPER_IDS.map((id) => [id, `super_
 // she flies most of the way across the map, and a dragon that size is heard in every corner of it.
 const SUPER_EVERYWHERE = new Set(['moonrise', 'lunch', 'shock', 'chew', 'moon', 'mom']);
 
-// Big folk go home with a bigger poof. The Minotaur and the Cyclops are a ram and a catapult, so
-// they are in already.
-const BIG_UNITS = new Set(['ogre', 'ent', 'clanker', 'bear', 'magmabrute', 'goblinstack', 'ram', 'catapult', 'knight', 'cavalry', 'shieldbeard', 'gerald',
-  'capybara', 'mama', 'bigbad', 'alpha', 'dragon']);
+// Big folk go home with a bigger poof: everyone who takes two places in a party or more, and a few
+// who are big all the same. The Minotaur and the Cyclops are a ram and a catapult, so they are in
+// already.
+export const BIG_UNITS = new Set(['ogre', 'ent', 'clanker', 'bear', 'magmabrute', 'goblinstack', 'ram', 'catapult', 'knight', 'cavalry', 'shieldbeard', 'gerald',
+  'capybara', 'mama', 'bigbad', 'alpha', 'dragon', 'griffin']);
 // And a common unit that is big in one faction only, as faction/unit. Bigfoot is a Veteran, but
 // the name says it.
-const BIG_SKINS = new Set(['mythical/veteran']);
+export const BIG_SKINS = new Set(['mythical/veteran']);
 const isBig = (ev) => BIG_UNITS.has(ev.unitType) || BIG_SKINS.has(`${ev.faction}/${ev.unitType}`);
 
 // ---- The world: dungeons and terrain effects
@@ -156,6 +164,11 @@ export const SFX_RULES = {
   huff: { gap: 0.2, max: 2, level: 0 },
   flick: { gap: 0.05, max: 3, level: 0 },
   glint: { gap: 0.08, max: 2, level: 0 },
+  // Mom scorches a whole crowd in one step, and the next crowd a moment later: one soft whoosh for
+  // each, never two at once. It is a super's, so it gets through a busy fight, but it is not loud.
+  scorch: { gap: 0.25, max: 1, level: 1 },
+  // A Phoenix comes back. Rare, and the point of the bird.
+  reborn: { gap: 0.4, max: 2, level: 1 },
   // Geese peck every tick, and pigs run over a crowd in a second: the odd honk, and an oink or two.
   honk: { gap: 1.4, max: 1, level: 0 },
   oink: { gap: 0.8, max: 1, level: 0 },
@@ -228,8 +241,8 @@ for (const f of [...FACTION_IDS, null]) SFX_RULES[f ? `horn_${f}` : 'horn'] = { 
 export const ruleFor = (name) => SFX_RULES[name] || SFX_RULES.default;
 
 // What a game knows that an event does not say: a player's faction, whether a human plays them,
-// a unit's type, and whether a unit is a frog just now. Built from a game when there is one, and
-// from nothing when there is not.
+// a unit's type, whether a unit is a frog just now, and whether it is a Phoenix that came back.
+// Built from a game when there is one, and from nothing when there is not.
 export function lookups(game) {
   const players = (game && game.players) || [];
   const unitById = game && typeof game.unitById === 'function' ? (id) => game.unitById(id) : () => null;
@@ -242,12 +255,15 @@ export function lookups(game) {
     // The rules turn a unit into a frog straight after the hit that did it, and say nothing. By the
     // time the frame's events are heard, the frog is there to ask about.
     frog: (id) => { const u = unit(id); return !!(u && u.status && u.status.frog > 0); },
+    // A beaten Phoenix goes home ('death') and comes straight back ('spawn') in the same step, as a
+    // new unit with u.reborn. Its spawn is the only one with a sound.
+    reborn: (id) => { const u = unit(id); return !!(u && u.reborn); },
   };
 }
 
 // Why some events make no sound.
 export const SILENT = {
-  spawn: 'A march of twelve is twelve spawns. The horn speaks for all of them.',
+  spawn: 'A march of twelve is twelve spawns. The horn speaks for all of them. Only a Phoenix coming back says so.',
   over: 'The win and lose songs take it from here.',
 };
 
@@ -261,7 +277,7 @@ export function soundsFor(ev, look = lookups(null)) {
   const one = (name, volume = 1, where = 'world') => [{ name, volume, where }];
   const mine = (name, volume, who) => [{ name, volume, where: 'ui', who }];
   switch (ev.type) {
-    case 'spawn': return [];
+    case 'spawn': return look.reborn(ev.unit) ? one('reborn', 0.8) : [];
     case 'attack': {
       const kind = ev.kind || 'melee';
       if (kind === 'melee') return one('swing', 0.6);

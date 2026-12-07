@@ -74,6 +74,13 @@ test('the four old helpers keep their names and shapes', () => {
   assert.equal(floater('no such floater'), '');
 });
 
+test('every word the pictures float up has its lines here, so these tests read them', () => {
+  const fx = readFileSync(new URL('../src/gfx/fx.js', import.meta.url), 'utf8');
+  const kinds = [...new Set([...fx.matchAll(/floatWord\('([a-z]+)'/g)].map((m) => m[1]))];
+  assert.ok(kinds.length > 10, `fx.js asks for ${kinds.length} kinds`);
+  for (const k of kinds) assert.ok(FLOATERS[k] && FLOATERS[k].length, `FLOATERS.${k}`);
+});
+
 test('no line is empty or says undefined, null, NaN, or [object Object]', () => {
   for (const [where, s] of ALL) {
     assert.equal(typeof s, 'string', where);
@@ -311,6 +318,9 @@ const STATIC_SAYS = {
   horde: (s) => ({ desc: [[s.discount, 'discount'], [s.room, 'room']], up: [[s.strongDiscount, 'strongDiscount'], [s.strongRoom, 'strongRoom']] }),
   regrow: (s) => ({ desc: [[s.calm, 'calm'], [s.rate, 'rate']], up: [[s.calm, 'calm'], [s.strongRate, 'strongRate']] }),
   unstable: (s) => ({ desc: [], up: [], upHolds: [[s.strongDmg > s.dmg && s.strongRadius > s.radius, 'harder and wider bursts']] }),
+  gnaw: (s) => ({ desc: [[s.buildings, 'buildings']], up: [[s.strongBuildings, 'strongBuildings']] }),
+  snack: (s) => ({ desc: [[s.share, 'share']], up: [[s.strongShare, 'strongShare']] }),
+  believe: (s) => ({ desc: [[s.chance, 'chance']], up: [[s.strongChance, 'strongChance']] }),
 };
 const ACTION_SAYS = {
   storm: (a) => ({ desc: [[a.duration, 'duration']], up: [[a.strongDuration, 'strongDuration']] }),
@@ -329,6 +339,15 @@ const ACTION_SAYS = {
   }),
   tangle: (a) => ({ desc: [[a.duration, 'duration']], up: [[a.strongDuration, 'strongDuration']], holds: [[a.squeeze > 0, 'a squeeze']] }),
   meteor: (a) => ({ desc: [], up: [[a.strongRadius / a.radius - 1, 'strongRadius over radius']] }),
+  swarm: (a) => ({
+    desc: [[a.count, 'count'], [a.life, 'life']], up: [[a.strongCount, 'strongCount'], [a.count, 'count']],
+    holds: [[a.radius === 0, 'anywhere at all, with no circle']],
+  }),
+  howl: (a) => ({ desc: [[a.duration, 'duration']], up: [[a.strongDuration, 'strongDuration']], holds: [[a.radius > 0, 'a circle']] }),
+  rainbow: (a) => ({
+    desc: [[a.duration, 'duration'], [a.mend, 'mend']], up: [[a.strongDuration, 'strongDuration']],
+    holds: [[a.radius > 0 && a.dazzle > 0 && RULES.status.weak < 1, 'a circle, and enemies who hit softer']],
+  }),
 };
 
 test('every always-on knack and action, and its card, says the numbers the rules use', () => {
@@ -362,6 +381,13 @@ const SUPER_SAYS = {
   // A wrapped mine still digs (game.js), so the words say so, or a child aims the vines at mines for nothing.
   overgrowth: (s) => ({ desc: [[s.duration, 'duration'], [s.keepDuration, 'keepDuration']], holds: [[s.radius > 0, 'a circle'], [/\bmines dig on\b/i.test(s.desc), 'mines dig on']] }),
   shock: (s) => ({ desc: [[s.stun, 'stun']], holds: [[s.dmg > 0 && s.radius === 0, 'a jolt, everywhere on the map']] }),
+  chew: (s) => ({ desc: [[s.duration, 'duration'], [s.mult, 'mult']] }),
+  // 'Snack twice as much': Midnight Snack, the Werewolves' gift.
+  moon: (s, f) => ({
+    desc: [[s.duration, 'duration'], [s.dmg, 'dmg'], [s.speed, 'speed'], [s.snack, 'snack']],
+    holds: [[/\bsnack\b/i.test(s.desc) && f.static.id === 'snack', 'more snack']],
+  }),
+  mom: (s) => ({ holds: [[s.speed > 0 && s.length > s.beyond && s.dmg > 0 && s.buildingDmg > 0 && s.reach > 0, 'a dragon who scorches what she flies over']] }),
 };
 
 test('every super has its words, and says the numbers the rules use', () => {
@@ -388,11 +414,19 @@ const UNIT_SAYS = {
   goblinstack: (u) => [[u.traits.coat.count, 'traits.coat.count']],
   frostling: (u) => [[u.traits.chill, 'traits.chill']],
   stormcaller: (u) => [[u.traits.chain.jumps, 'traits.chain.jumps']],
+  wrangler: (u) => [[u.traits.net, 'traits.net']],
+  mama: (u) => [[u.traits.litter.every, 'traits.litter.every'], [u.traits.litter.max, 'traits.litter.max']],
+  capybara: (u) => [[u.traits.mendAura.rate, 'traits.mendAura.rate']],
+  alpha: (u) => [[u.traits.packAura.dmg, 'traits.packAura.dmg']],
+  phoenix: (u) => [[u.traits.reborn, 'traits.reborn']],
+  dragon: (u) => [[u.traits.ignite, 'traits.ignite']],
 };
 // Numbers that count what is in the picture, not anything the rules do.
 const PICTURE = {
   'orcs ram': ['four'],             // Big Log: four goblins carry it
   'woodland catapult': ['two'],     // Beaver Flinger: two beavers work it
+  'mythical ram': ['half'],         // Minotaur: half bull
+  'mythical griffin': ['half'],     // Griffin: half eagle, half lion
 };
 
 // Words on a unit that promise something its traits must do. The check gets the unit and its faction.
@@ -410,6 +444,14 @@ const UNIT_PROMISES = [
   [/dodges/i, (u) => u.traits.dodge > 0, 'a dodge'],
   [/goes boom/i, (u) => !!u.traits.keg, 'a keg'],
   [/attack faster/i, (u) => !!u.traits.cheerAura, 'a song that hurries friends'],
+  [/is stuck for/i, (u) => u.traits.net > 0, 'a net that roots'],
+  [/hops out every/i, (u, f) => !!u.traits.litter && !!f.units[u.traits.litter.unit] && u.desc.includes(f.units[u.traits.litter.unit].name), 'the little ones it names'],
+  [/friends near it mend/i, (u) => !!u.traits.mendAura, 'friends who mend'],
+  [/hit \d+% harder/i, (u) => !!u.traits.packAura, 'friends who hit harder'],
+  [/nobody notices it/i, (u) => u.traits.sneaky === true, 'a sneaky one'],
+  [/comes straight back/i, (u) => u.traits.reborn > 0, 'a second go'],
+  [/flies over walls and buildings/i, (u) => u.traits.flies === true, 'it flies'],
+  [/burns for/i, (u) => u.traits.ignite > 0, 'fire that burns'],
 ];
 
 test('every unit card says the numbers its traits use, and does what its words promise', () => {
@@ -448,17 +490,28 @@ test('every building card says the numbers the rules use, from the first second 
     const t = b.special.traits, s = b.special.shoots;
     const says = [], holds = [];
     if (t.healAura) says.push([t.healAura.rate, 'healAura.rate']);
-    if (t.income) says.push([t.income, 'income'], [t.discount, 'discount']);
+    if (t.income) says.push([t.income, 'income']);
+    if (t.discount) says.push([t.discount, 'discount']);
     if (t.drums) says.push([[t.drums.speed, t.drums.rate], 'drums.speed and drums.rate']);
     if (t.chain) says.push([t.chain.jumps, 'chain.jumps']);
     if (t.bees) holds.push([t.bees.dps > 0 && t.bees.slow > 0, 'stings that slow']);
+    if (t.guards) {
+      says.push([t.guards.count, 'guards.count'], [t.guards.every, 'guards.every']);
+      holds.push([!!f.units[t.guards.unit] && f.units[t.guards.unit].buyable === false, 'guards nobody can buy']);
+    }
+    if (t.moonlight) {
+      says.push([t.moonlight.dmg, 'moonlight.dmg']);
+      // It does not stack with the Alpha, and says so by the Alpha's name.
+      const pack = Object.values(f.units).find((u) => u.traits.packAura);
+      holds.push([!pack || (b.special.desc.includes(pack.name) && pack.traits.packAura.dmg <= t.moonlight.dmg), 'no stacking with its pack leader']);
+    }
     if (/cannot hit what is close/.test(b.special.desc)) holds.push([s && s.minRange > 0, 'a blind spot up close']);
     if (/wide hits/.test(b.special.desc)) holds.push([s && s.splash > 0, 'a splash']);
     say('special', says, holds);
     // The second special building. A new trait needs a branch here.
     const t2 = b.special2.traits, d2 = b.special2.desc;
     const says2 = [], holds2 = [];
-    if (!['volley', 'repairAura', 'snack', 'scare', 'decoy', 'quicken'].some((k) => t2[k])) problems.push(`${f.name} ${b.special2.name} (special2) has a trait the test's table does not know`);
+    if (!['volley', 'repairAura', 'snack', 'scare', 'decoy', 'quicken', 'mire', 'groom', 'riddle'].some((k) => t2[k])) problems.push(`${f.name} ${b.special2.name} (special2) has a trait the test's table does not know`);
     if (t2.volley) says2.push([t2.volley, 'volley']);
     if (t2.repairAura) {
       says2.push([t2.repairAura.rate, 'repairAura.rate']);
@@ -468,9 +521,12 @@ test('every building card says the numbers the rules use, from the first second 
     if (t2.scare) holds2.push([t2.scare.range > 0 && t2.scare.seconds > 0 && RULES.status.weak < 1, 'enemies near it hit softer']);
     if (t2.decoy) holds2.push([t2.decoy > 0 && b.special2.hp > b.tower.hp, 'a sturdy thing enemies go for first']);
     if (t2.quicken) says2.push([t2.quicken, 'quicken']);
+    if (t2.mire) holds2.push([t2.mire.range > 0 && t2.mire.seconds > 0 && RULES.status.slow < 1, 'enemies near it walk slower']);
+    if (t2.groom) says2.push([t2.groom, 'groom']);
+    if (t2.riddle) says2.push([t2.riddle.every, 'riddle.every'], [t2.riddle.stun, 'riddle.stun']);
     // These do not stack, and say so; the rest do, and do not. A parent who builds a second
     // Snack Bar in the hope of more snacks pays for nothing.
-    const once = !!(t2.volley || t2.quicken || t2.snack);
+    const once = !!(t2.volley || t2.quicken || t2.snack || t2.groom);
     if (once !== /one is plenty/i.test(d2)) problems.push(`${f.name} ${b.special2.name} (special2) ${once ? 'does not stack, so it must say' : 'stacks, so it may not say'} "One is plenty."`);
     say('special2', says2, holds2);
   }
@@ -564,6 +620,28 @@ test('the words say four people at most, as the title page does', () => {
   assert.ok(TIPS.some((t) => t.startsWith(`Up to ${word} people`)), 'a tip says how many people can play');
 });
 
+test('the title page, the page\'s description, and package.json count the factions there are', () => {
+  const word = Object.keys(COUNTS).find((w) => COUNTS[w] === FACTION_ORDER.length);
+  assert.ok(word, `no counting word for ${FACTION_ORDER.length}`);
+  const say = new RegExp(`\\b${word} factions\\b`, 'i');
+  assert.match(W.TEASE, say);
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(/<meta name="description" content="([^"]*)"/.exec(html)[1], say);
+  assert.match(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).description, say);
+});
+
+test('every faction shouts its own lines, of every everyday kind', () => {
+  // 'family' is the Orcs' super, so only they need lines for it.
+  const kinds = Object.keys(BARKS).filter((k) => k !== 'family');
+  for (const id of FACTION_ORDER) {
+    assert.ok(FACTION_BARKS[id], `${id} has no barks of its own`);
+    for (const k of kinds) assert.ok((FACTION_BARKS[id][k] || []).length >= 2, `${id} has fewer than two '${k}' barks`);
+  }
+  assert.deepEqual(Object.keys(FACTION_BARKS).filter((id) => !FACTION_ORDER.includes(id)), [], 'barks for a faction that is not in the game');
+  // A bubble is one line over a unit's head: a long one covers the fight.
+  for (const [where, s] of strings({ BARKS, FACTION_BARKS })) assert.ok(s.length <= 40, `${where} is too long for a bubble: ${s}`);
+});
+
 test("a faction's words name only its own units, and the shared cards name nobody's", () => {
   const all = new Set(['Archer', 'Conscript', 'Cavalry', 'Mage']);   // the common keys, as words
   for (const id of FACTION_ORDER) for (const u of Object.values(FACTIONS[id].units)) all.add(u.name);
@@ -572,7 +650,8 @@ test("a faction's words name only its own units, and the shared cards name nobod
   for (const id of FACTION_ORDER) {
     const own = Object.values(FACTIONS[id].units).map((u) => u.name).sort((a, b) => b.length - a.length);
     const foreign = [...all].filter((n) => !own.includes(n));
-    for (const [where, line] of factionLines(id)) {
+    const barks = Object.entries(FACTION_BARKS[id] || {}).flatMap(([k, list]) => list.map((line) => [`${FACTIONS[id].name} bark ${k}`, line]));
+    for (const [where, line] of [...factionLines(id), ...barks]) {
       let rest = line;
       for (const n of own) rest = rest.split(n).join('');   // 'Root Ram' is not the woodland 'Ram'
       for (const n of names(rest, foreign)) problems.push(`${where} names ${n}, which is not one of the ${FACTIONS[id].name}' units. "${line}"`);
@@ -587,14 +666,20 @@ test("a faction's words name only its own units, and the shared cards name nobod
 });
 
 // American words, and nothing grim. Nobody dies in this game: they go home for a snack.
-const BRITISH = /\b(grey\w*|colour|favour|armour|honour|defence|behaviour|centre|metre|mum|jumpers?|plasters?|sweets|trousers|biscuits?|lorry|rubbish|fortnight|oi|oven gloves|all round|off bang|gone to ground|tastes of)\b/i;
+// A biscuit is a cookie to a British child. To an American one it is what a dog gets, so the
+// Werewolves may have theirs (it is their money, and they shout about it), and nobody else may say it.
+const BRITISH = /\b(grey\w*|colour|favour|armour|honour|defence|behaviour|centre|metre|mum|jumpers?|plasters?|sweets|trousers|lorry|rubbish|fortnight|oi|oven gloves|all round|off bang|gone to ground|tastes of)\b/i;
+const BISCUIT = /\bbiscuits?\b/i;
 const GRIM = /\b(dead|death|die|dies|died|dying|kill|kills|killed|killing|blood|bloody|bleed|skulls?|corpses?|graves?|murder|bones|gore|slain|slay)\b/i;
 
 test('every word a player reads is American, and kind', () => {
   const lines = [...configLines(), ...ALL.filter(([where]) => !/\.(id|get)$/.test(where))];
   const problems = [];
+  const dogs = new Set(factionLines('werewolves').map(([, line]) => line));
+  dogs.add(refusal('gold', { faction: 'werewolves' }));
+  for (const line of Object.values(FACTION_BARKS.werewolves).flat()) dogs.add(line);
   for (const [where, line] of lines) {
-    const b = BRITISH.exec(line);
+    const b = BRITISH.exec(line) || (dogs.has(line) ? null : BISCUIT.exec(line));
     if (b) problems.push(`${where} says '${b[0]}', which an American child may not know: "${line}"`);
     const g = GRIM.exec(line);
     if (g) problems.push(`${where} says '${g[0]}'. Nobody dies in this game: "${line}"`);

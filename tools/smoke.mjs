@@ -2,7 +2,7 @@
 // the game itself. It presses real keys, clicks a real mouse, and pushes fake gamepads.
 //
 //   npm run smoke
-//   node tools/smoke.mjs [--out shots] [--only title,seats,keys,pad,four,three,cards,super,couch,demos] [--speed 20] [--at-once 3]
+//   node tools/smoke.mjs [--out shots] [--only title,seats,keys,pad,four,three,cards,super,couch,newest,demos] [--speed 20] [--at-once 3]
 //
 // Each check prints one line, ok or FAIL. A screenshot of each step goes in --out (shots/ by
 // default, which git ignores). The exit code is 1 if any check failed or any page had an error.
@@ -15,7 +15,7 @@
 // What it walks:
 //   title    the title page, with a game going on behind it; the keyboard goes from the maps to
 //            the seats, sits down, readies up, waits out the count of three, and plays. Sound on.
-//   seats    the seats on Mount Kaboom at 720p, three people on one team, every faction trio:
+//   seats    the seats on Mount Kaboom at 720p, three people on one team, every faction trio (729):
 //            every word of every seat shows, and no seat runs under the footer
 //   keys     ?play=meadow&humans=1&rich=1: the keyboard builds a mine and the second special
 //            building, walls home, recruits two into party B and a Veteran and a Mage into party Y,
@@ -33,11 +33,19 @@
 //            R sets it off
 //   couch    Chrome's own sound rule, and only a gamepad (a PlayStation one): the band waits, the
 //            title page says a key or a click lets it in, and it names the pad's own buttons
-//   demos    ?demo=<map>&speed=20 on all four maps, to the ending, and then play again
+//   newest   once for each of the three newest factions (Nutria Tamers, Werewolves, Mythical
+//            Creatures): the keyboard sits down on the title page, turns its seat to that faction,
+//            readies up, and plays as it. Every card fits, a common soldier is recruited and
+//            marched, Space sets off the action and R the super (its card given by hand), and each
+//            does what it says: wild nutria, a Howl, a rainbow, The Big Chew, a Full Moon over the
+//            window, and Mom flying over some enemies
+//   demos    ?demo=<map>&speed=20 on all four maps, to the ending, and then play again; and one
+//            more on Three Cold Corners with the three newest factions in it
 import { mkdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openPage } from './browser.mjs';
+import { FACTIONS, FACTION_ORDER } from '../src/sim/config.js';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -125,19 +133,20 @@ async function openGame(path, { width = 1600, height = 900, pads = 0, ids = [], 
   return g;
 }
 
-async function section(name, fn) {
+// label: what the log calls it, when one name runs more than once (newest: nutria).
+async function section(name, fn, label = name) {
   if (ONLY.length && !ONLY.includes(name)) return;
-  console.log(`\n-- ${name}`);
+  console.log(`\n-- ${label}`);
   let g = null;
   try {
     g = await fn((...a) => openGame(...a).then((x) => { g = x; return x; }));
   } catch (err) {
-    check(false, `${name} ran to the end (${String(err && err.message || err).split('\n')[0]})`);
+    check(false, `${label} ran to the end (${String(err && err.message || err).split('\n')[0]})`);
   } finally {
     if (g) {
-      check(g.page.errors.length === 0, `${name}: no page errors${g.page.errors.length ? `:\n     ${g.page.errors.slice(0, 8).join('\n     ')}` : ''}`);
+      check(g.page.errors.length === 0, `${label}: no page errors${g.page.errors.length ? `:\n     ${g.page.errors.slice(0, 8).join('\n     ')}` : ''}`);
       const probs = await g.ev('return app.renderer.problems.join(" | ")').catch(() => '');
-      check(!probs, `${name}: the renderer skipped no layers${probs ? ` (${probs})` : ''}`);
+      check(!probs, `${label}: the renderer skipped no layers${probs ? ` (${probs})` : ''}`);
       await g.page.close();
     }
   }
@@ -196,7 +205,7 @@ async function checkLooks(g, what, opts) {
   check(r.problems.length === 0, `${what}: the screen shows it (${r.problems.length ? r.problems.join('; ') : r.seen})`);
 }
 
-// Every card of every player (sixteen for the six factions) is in their window, and none sits on
+// Every card of every player (sixteen, for every faction) is in their window, and none sits on
 // another, or on a party badge, the action, or the super.
 async function checkCards(g, what) {
   const r = await g.ev(`return import('./src/sim/config.js').then(({ FACTIONS }) => {
@@ -362,20 +371,23 @@ await section('seats', async (open) => {
   const first = await g.ev(SEATS);
   check(first.squeeze.includes('is-tight') && first.cut === 0 && first.under === 0, `three on a team: every word shows (${first.names}, ${first.squeeze}, ${first.cut} cut, ${first.under} under the footer)`);
   await g.shot('03-seats-kaboom');
-  // Every trio: the keyboard turns the first seat, and gamepads 1 and 2 the others.
-  const bad = [];
-  for (let a = 0; a < 6; a++) {
-    for (let b = 0; b < 6; b++) {
-      for (let c = 0; c < 6; c++) {
+  // Every trio: the keyboard turns the first seat, and gamepads 1 and 2 the others. A tap waits
+  // out its frames, so no press is lost under the next.
+  const bad = [], seen = new Set();
+  const n = FACTION_ORDER.length;
+  for (let a = 0; a < n; a++) {
+    for (let b = 0; b < n; b++) {
+      for (let c = 0; c < n; c++) {
         const r = await g.ev(SEATS);
+        seen.add(r.names);
         if (r.cut || r.under) bad.push(`${r.names} (${r.cut} cut, ${r.under} under)`);
-        await g.ev('lv.tap(1, "right")'); await g.page.wait(25);
+        await g.ev('return lv.tap(1, "right")');
       }
-      await g.ev('lv.tap(0, "right")'); await g.page.wait(25);
+      await g.ev('return lv.tap(0, "right")');
     }
     await g.page.key('ArrowRight'); await g.page.wait(25);
   }
-  check(bad.length === 0, `and for every trio of factions${bad.length ? `: ${bad.slice(0, 4).join('; ')}` : ''}`);
+  check(bad.length === 0 && seen.size === n ** 3, `and for every trio of factions (${seen.size} of ${n ** 3})${bad.length ? `: ${bad.slice(0, 4).join('; ')}` : ''}`);
   return g;
 });
 
@@ -708,20 +720,140 @@ await section('couch', async (open) => {
   return g;
 });
 
+// ---- the three newest factions, each picked on the title page ----------------------------------------
+
+// What each one's action and super leave behind, for the rules to show. me is the player.
+const NEWEST = {
+  nutria: {
+    action: (me) => `return app.game.units.filter((u) => u.owner === ${me} && u.type === 'nutria' && u.wild && !u.dead).length >= ${FACTIONS.nutria.action.count}`,
+    actionSays: `and ${FACTIONS.nutria.action.count} wild nutria pop up`,
+    super: (me) => `return app.game.players[${me}].super.active > 0`,
+    superSays: 'and it is on',
+  },
+  werewolves: {
+    action: (me) => `return app.game.players[${me}].action.cooldown > 30`,
+    actionSays: 'and it starts to come back',
+    super: (me) => `return app.game.players[${me}].super.active > 0 && app.renderer.stats.night > 0.5`,
+    superSays: 'and night falls over the window',
+  },
+  mythical: {
+    action: (me) => `return app.game.areas.some((a) => a.kind === 'rainbow' && a.owner === ${me})`,
+    actionSays: 'and a rainbow lands',
+    super: (me) => `return app.game.areas.some((a) => a.kind === 'dragon' && a.owner === ${me}) && app.renderer.stats.flights > 0`,
+    superSays: 'and Mom flies',
+  },
+};
+
+// Somewhere for Call Mom to fly over: a point between home and the nearest enemy she can reach,
+// close enough that her way runs on past it. Null while nobody is in reach.
+const momAim = (g, me) => g.ev(`const G = app.game, p = G.players[${me}], home = G.buildingById(p.home);
+  const s = ${JSON.stringify(FACTIONS.mythical.super)};
+  let best = null;
+  for (const t of [...G.units, ...G.buildings]) {
+    if (!t || t.dead || t.team === p.team) continue;
+    const d = Math.hypot(t.x - home.x, t.y - home.y);
+    if (d < 1 || d - (t.radius || 0) - s.reach > s.length) continue;
+    if (!best || d < best.d) best = { d, x: t.x, y: t.y };
+  }
+  if (!best) return null;
+  const at = Math.max(200, best.d - 300);
+  return { x: home.x + (best.x - home.x) / best.d * at, y: home.y + (best.y - home.y) / best.d * at };`);
+
+for (const [k, faction] of ['nutria', 'werewolves', 'mythical'].entries()) {
+  const F = FACTIONS[faction], want = NEWEST[faction];
+  await section('newest', async (open) => {
+    const g = await open('/index.html?mute=1');
+    await g.until('return window.app && app.frames > 20 && app.state === "title"');
+    await g.key('Enter');
+    await g.key('Space');
+    const seat = () => g.ev('const s = app.lobby.state().seats.find((s) => s.device === "kbm"); return s ? s.faction : null');
+    check(!!(await seat()), 'Enter and Space sit the keyboard down');
+    for (let i = 0; i < FACTION_ORDER.length && (await seat()) !== faction; i++) await g.key('ArrowRight');
+    check(await seat() === faction, `the right arrow turns its seat to the ${F.name}`);
+    await g.page.wait(300);
+    await g.shot(`8${k}-${faction}-seat`);
+    await checkShown(g, '.lobby', null, 'the seats page');
+    await g.key('Space');
+    check(await g.until('return app.state === "play"', 7000), 'Space readies up, and the count ends in a game');
+    const me = await g.ev('return app.controllers.length === 1 ? app.controllers[0].view.player : null');
+    check(me !== null && await g.ev(`return app.game.players[${me}].faction`) === faction, `the keyboard plays as the ${F.name}`);
+    await checkCards(g, `the ${F.name}' cards`);
+    // A common soldier, recruited into party B and marched.
+    const conscript = F.units.conscript.name;
+    check(await stepTo(g, 0, 'conscript', () => g.key('KeyE')), `E steps to the ${conscript}`);
+    await g.key('Digit1');
+    check(await g.ev(`return app.game.players[${me}].parties[0].reserve.join(" ")`) === 'conscript', `1 puts a ${conscript} in party B`);
+    await g.key('Backspace');
+    await g.key('Digit1');
+    await g.key('Digit1');
+    check(await g.ev(`return app.game.players[${me}].parties[0].state`) === 'marching', 'and 1 twice marches it');
+    check(await g.until(`return app.game.units.some((u) => u.owner === ${me} && u.party === 0 && u.type === 'conscript' && !u.dead)`, 4000), `and the ${conscript} walks out`);
+    // The action, on Space, at the cursor.
+    const keep = await g.ev(`const b = app.game.buildingById(app.game.players[${me}].keep); return { x: b.x, y: b.y };`);
+    await g.ev(`app.controllers[0].jumpTo(${keep.x + 120}, ${keep.y - 160});`);
+    await g.frames(3);
+    let p = await g.screenOf(0, keep.x + 120, keep.y - 160);
+    await g.move(p.x, p.y);
+    await g.ev(`app.game.players[${me}].action.cooldown = 0;`);
+    await g.key('Space');
+    check(await g.ev(`return app.game.players[${me}].stats.actions`) === 1, `Space uses ${F.action.name}`);
+    check(await g.until(want.action(me), 2000), want.actionSays);
+    await g.page.wait(600);
+    await g.shot(`8${k}-${faction}-action`);
+    await checkLooks(g, F.action.name);
+    // The super, on R. Its card is given by hand: this game started on the title page.
+    await g.ev(`app.game.unlock(${me}, 'super');`);
+    if (F.super.beyond > 0) {
+      // Mom wants enemies under her way, and no keep is near enough at the start. Play on till the
+      // bots march some near (in round 2 or so), taking the first card between rounds.
+      const t0 = await g.ev('return app.game.time');
+      let aim = await momAim(g, me);
+      for (let i = 0; i < 50 && !aim; i++) {
+        await g.ev('if (app.game.phase === "intermission") app.game.skipTo("fight"); app.advance(10);');
+        aim = await momAim(g, me);
+      }
+      await g.ev('if (app.game.phase === "intermission") app.game.skipTo("fight");');
+      check(!!aim, `some enemies come near enough for Mom (${Math.round(await g.ev('return app.game.time') - t0)} s on)`);
+      if (aim) {
+        await g.ev(`app.controllers[0].jumpTo(${aim.x}, ${aim.y});`);
+        await g.frames(3);
+        p = await g.screenOf(0, aim.x, aim.y);
+        await g.move(p.x, p.y);
+      }
+    }
+    await g.ev(`app.game.players[${me}].super.cooldown = 0;`);
+    await g.key('KeyR');
+    check(await g.ev(`const q = app.game.players[${me}]; return q.stats.supers === 1 && q.super.cooldown > 30`), `R sets off ${F.super.name}, and it starts to come back`);
+    check(await g.until(want.super(me), 3000), want.superSays);
+    await g.page.wait(900);
+    await g.shot(`8${k}-${faction}-super`);
+    await checkLooks(g, F.super.name);
+    return g;
+  }, `newest: ${faction}`);
+}
+
 // ---- bots on their own, to the end, on every map ---------------------------------------------------
 
 if (!ONLY.length || ONLY.includes('demos')) {
   console.log(`\n-- demos (${AT_ONCE} at once; this takes a minute or two)`);
-  const maps = ['meadow', 'desert', 'snow', 'volcano'];
+  // Every map, and then the three newest factions each for themselves on Three Cold Corners.
+  const maps = [...['meadow', 'desert', 'snow', 'volcano'].map((map) => ({ map, name: map, factions: [] })),
+    { map: 'snow', name: 'snow-newest', factions: ['nutria', 'werewolves', 'mythical'] }];
   // A few at a time: each worker takes the next map until none are left.
   const results = [];
   let nextMap = 0;
-  const demo = async (map, k) => {
+  const demo = async ({ map: id, name: map, factions }, k) => {
     const lines = [];
     const note = (ok, what) => lines.push([ok, what]);
     let g = null;
     try {
-      g = await openGame(`/index.html?demo=${map}&speed=${SPEED}&mute=1&difficulty=normal&seed=${11 + k}`, { width: 960, height: 540 });
+      const asked = factions.length ? `&factions=${factions.join(',')}` : '';
+      g = await openGame(`/index.html?demo=${id}${asked}&speed=${SPEED}&mute=1&difficulty=normal&seed=${11 + k}`, { width: 960, height: 540 });
+      if (factions.length) {
+        await g.until('return window.app && !!app.game');
+        const seated = await g.ev('return app.game.players.map((p) => p.faction)');
+        note(factions.every((f) => seated.includes(f)), `${map}: the bots play as ${seated.join(', ')}`);
+      }
       const started = Date.now();
       const done = await g.until('return app.state === "ending"', 420000);
       const end = await g.ev('const g = app.game; return { outcome: g.outcome, round: g.round, time: g.time, winners: g.players.filter((p) => p.team === g.winner).map((p) => p.faction) }');

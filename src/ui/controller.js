@@ -23,8 +23,9 @@
 // The super goes off at the cursor the moment its button is pressed, like the action with A. While
 // its card is not taken, the button does nothing and says nothing. Its badge in the dock can be
 // picked up with RT too, like the action's; one that works wherever the cursor is goes off at once.
-// One that lands where you point (Overgrowth, Gerald) is never spent where it would catch nothing
-// (superCatches): the button says why instead, and the hint line says where to point it.
+// One that lands where you point (Overgrowth, Gerald), or flies over it (Call Mom), is never spent
+// where it would catch nothing (superCatches): the button says why instead, and the hint line says
+// where to point it.
 //
 // Extra view fields, beyond SPEC 7.1:
 //   time        seconds this view has been running
@@ -83,8 +84,8 @@ const MAX_ALERTS = 6;
 const RECENT = { march: 5, jump: 6, couch: 20 };   // seconds a hint stays changed after these
 export const PARTY_BUTTONS = ['b', 'y', 'x'];
 
-// 'a Hedgehog', but 'an Acorn Hoard'.
-const aOrAn = (name) => `${/^[aeiou]/i.test(String(name)) ? 'an' : 'a'} ${name}`;
+// 'a Hedgehog', but 'an Acorn Hoard', and 'a Unicorn': it starts with a "you", not a vowel.
+const aOrAn = (name) => `${/^[aeiou]/i.test(String(name)) && !/^(uni|use|usu|eu|one\b)/i.test(String(name)) ? 'an' : 'a'} ${name}`;
 
 // Lines this file says that are not in src/words.js. Short, plain, and kind. Button names come
 // from buttonWord(), so a keyboard player reads "Press 1" and a gamepad player "Press B".
@@ -99,6 +100,8 @@ export const UI_WORDS = {
   ourWall: 'You walled that one already. Point inside another zone you own.',
   // A super that lands where you point, pointed where it would catch nothing: it is not spent.
   superMisses: (name) => `Nothing for ${name} here. Point at enemy buildings first.`,
+  // The same, for one that flies from home over the cursor (Call Mom). She only flies so far.
+  superMissesWay: (name) => `Nothing for ${name} that way. Point it over some enemies, not too far off.`,
   // The super's card was taken between rounds: what it is called, and how to set it off.
   superUnlocked: (name, btn) => `${name} is unlocked. Press ${btn} when it is ready.`,
   noRoads: 'Nobody left to march at.',
@@ -108,7 +111,8 @@ export const UI_WORDS = {
   unitCard: (btns) => `Press ${btns} to add it to a party.`,
   // Barracks troops do not answer orders, so "all" is all of the parties, and says so.
   stopped: (names, all) => `${names.length > 1 ? 'Parties' : 'Party'} ${listOf(names)} stopped marching. ${all ? 'All your parties are' : 'They are'} coming here.`,
-  caught: (name) => `${name} caught nobody. Aim it at the other side.`,
+  // mends: it mends friends too (Rainbow), so a fight of any sort is where it goes.
+  caught: (name, mends = false) => `${name} caught nobody. Aim it at ${mends ? 'a fight' : 'the other side'}.`,
   barracksAt: (name, who) => `Your ${name} sends its troops at ${who}.`,
   barracksDown: (name, road, who) => `Your ${name} sends its troops down ${road}, to ${who}.`,
   // B, Y, or X in a barracks' picker: its troops stay home in that party's reserve, and go when it marches.
@@ -172,6 +176,8 @@ export const HINT_WORDS = {
   fire: (name) => `${name} here`,
   // A super that lands where you point, with nothing for it where the cursor is.
   fireAt: (name) => `${name}, at enemy buildings`,
+  // A flier's (Call Mom's), with nobody under her way.
+  fireOver: (name) => `${name}, over some enemies`,
   soon: (name) => `${name} soon`,
   look: 'Look there',
   pointBarracks: (name) => `Pick a road for this ${name}`,
@@ -204,22 +210,50 @@ const isWallCard = (armed) => !!armed && armed.kind === 'building' && armed.key 
 // A player's super, from their faction, and whether its card is taken.
 const superOf = (p) => (p && FACTIONS[p.faction] ? FACTIONS[p.faction].super : null);
 const superOn = (p) => !!(p && p.super && p.super.unlocked);
-// A super lands where you point when it has a circle (Overgrowth), or when it brings up one big
-// friend there (Gerald). The rest work wherever the cursor is, so their words do not say "here",
+// A super lands where you point when it has a circle (Overgrowth), when it brings up one big
+// friend there (Gerald), or when it flies from home over the cursor and on past it (Call Mom: the
+// cursor is her way). The rest work wherever the cursor is, so their words do not say "here",
 // and RT on their badge sets them off at once: there is nothing to aim.
 export const superHere = (p) => {
   const s = superOf(p);
-  return finite(p && p.super && p.super.radius) > 0 || !!(s && s.unit && !s.count);
+  return finite(p && p.super && p.super.radius) > 0 || !!(s && s.unit && !s.count) || flier(s);
 };
+// A super that flies from home over the cursor and `beyond` it.
+const flier = (s) => finite(s && s.beyond) > 0;
 // Whether a super that lands where you point would catch anything at (x, y): an enemy building in
-// its circle, or near enough for its big friend to notice (a fighter's notice, past its edge). It
-// comes back so slowly that one spent on nothing (at home, say) is not spent: the controller asks first.
+// its circle, or near enough for its big friend to notice (a fighter's notice, past its edge), or
+// anything of the enemy's under a flier's way. It comes back so slowly that one spent on nothing
+// (at home, say) is not spent: the controller asks first.
 export function superCatches(game, p, x, y) {
   const s = superOf(p);
   if (!s || !superHere(p)) return true;
+  if (flier(s)) return flightCatches(game, p, s, x, y);
   const friend = s.unit && FACTIONS[p.faction].units[s.unit];
   const reach = finite(p.super.radius) > 0 ? p.super.radius : RULES.noticeMelee + finite(friend && friend.radius);
   return game.buildings.some((b) => b && !b.dead && b.team !== p.team && Math.hypot(b.x - x, b.y - y) - finite(b.radius) <= reach);
+}
+
+// A flier's way, as the rules fly it: from home (a host's keep, on a friend's couch) over (x, y)
+// and `beyond` past it, no farther than `length` in all, and no farther than the map's edge.
+// Whether an enemy unit or building is within her reach of the way. A cursor right on home sends
+// her over the middle of the map; that one is let through.
+function flightCatches(game, p, s, x, y) {
+  const home = game.buildingById(p.home);
+  if (!home) return true;
+  const d = Math.hypot(x - home.x, y - home.y);
+  if (d < 1) return true;
+  const ux = (x - home.x) / d, uy = (y - home.y) / d;
+  const W = game.map.width, H = game.map.height;
+  let edge = Infinity;
+  if (ux > 1e-9) edge = Math.min(edge, (W - home.x) / ux); else if (ux < -1e-9) edge = Math.min(edge, -home.x / ux);
+  if (uy > 1e-9) edge = Math.min(edge, (H - home.y) / uy); else if (uy < -1e-9) edge = Math.min(edge, -home.y / uy);
+  const len = Math.max(1, Math.min(finite(s.length, Infinity), d + finite(s.beyond), edge));
+  const under = (t) => {
+    if (!t || t.dead || t.team === p.team) return false;
+    const along = clamp((t.x - home.x) * ux + (t.y - home.y) * uy, 0, len);
+    return Math.hypot(home.x + ux * along - t.x, home.y + uy * along - t.y) - finite(t.radius) <= finite(s.reach);
+  };
+  return game.units.some(under) || game.buildings.some(under);
 }
 
 // The zone whose wall's ring holds a world point, or null. A wall's ring is RULES.wall.pad past the
@@ -645,7 +679,8 @@ function superWords(view, game, p) {
   const sup = superOf(p);
   if (!sup) return '';
   if (!superHere(p)) return sup.name;
-  return superCatches(game, p, view.cursor.x, view.cursor.y) ? HINT_WORDS.fire(sup.name) : HINT_WORDS.fireAt(sup.name);
+  if (superCatches(game, p, view.cursor.x, view.cursor.y)) return HINT_WORDS.fire(sup.name);
+  return flier(sup) ? HINT_WORDS.fireOver(sup.name) : HINT_WORDS.fireAt(sup.name);
 }
 
 function rtText(m, view, game, actName) {
@@ -1046,17 +1081,20 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
   function fireAction() {
     const c = view.cursor;
     const p = me();
-    const name = FACTIONS[p.faction].action.name;
-    // An action with a ring that has nobody in it is spent for nothing. Say so, kindly.
+    const act = FACTIONS[p.faction].action;
+    const name = act.name;
+    // An action with a ring that has nobody in it is spent for nothing. Say so, kindly. One that
+    // mends friends under it (Rainbow) catches them too.
     const r = finite(p.action.radius);
-    const someone = !(r > 0) || game.units.some((u) => u && !u.dead && u.team !== p.team && Math.hypot(u.x - c.x, u.y - c.y) <= r + finite(u.radius));
+    const mends = finite(act.mend) > 0;
+    const someone = !(r > 0) || game.units.some((u) => u && !u.dead && (mends || u.team !== p.team) && Math.hypot(u.x - c.x, u.y - c.y) <= r + finite(u.radius));
     if (send({ type: 'action', x: c.x, y: c.y })) {
       // The action was in hand, so it is spent. A super in hand stays there.
       if (!view.aimingSuper) view.aiming = false;
       // "It is ready" is old news now.
       const ready = toast('ready', { name });
       view.toasts = view.toasts.filter((t) => t.text !== ready);
-      if (!someone) addToast(UI_WORDS.caught(name));
+      if (!someone) addToast(UI_WORDS.caught(name, mends));
     }
   }
 
@@ -1067,7 +1105,8 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     const p = me();
     if (!superOn(p)) return;
     const c = view.cursor;
-    if (p.super.cooldown <= 0 && !superCatches(game, p, c.x, c.y)) { refuse(UI_WORDS.superMisses(superOf(p).name)); return; }
+    const s = superOf(p);
+    if (p.super.cooldown <= 0 && !superCatches(game, p, c.x, c.y)) { refuse(flier(s) ? UI_WORDS.superMissesWay(s.name) : UI_WORDS.superMisses(s.name)); return; }
     if (send({ type: 'super', x: c.x, y: c.y })) {
       if (view.aimingSuper) { view.aiming = false; view.aimingSuper = false; }
       const ready = toast('ready', { name: superOf(p).name });

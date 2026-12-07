@@ -14,7 +14,7 @@
 //                 status effects, alerts, events, and the "who is near" helpers.
 //   mods.js       a player's numbers (player.mods), made from upgrades and the special rules.
 //   grid.js       the spatial grids that keep "who is near" quick.
-//   specials.js   everything that makes the six factions different: special unit traits, special
+//   specials.js   everything that makes the nine factions different: special unit traits, special
 //                 buildings, static abilities, actions, and supers. ACTIONS[id].check/run,
 //                 SUPERS[id].check/run, AREAS[kind].tick/end, and hooks.mods / building / unit /
 //                 act / outgoing / incoming / hit / land / death / razed. Each one says when it
@@ -26,7 +26,9 @@
 // and once the game is over, the world stands still.
 //
 // Every unit is on a path or holding a post (see units.js). Party units have `party` 0, 1, or 2.
-// Barracks troops have `source` (the barracks id). Summoned units have `life` > 0.
+// Barracks troops have `source` (the barracks id). Summoned units have `life` > 0. A zone is taken
+// by the team that stands in it alone for RULES.captureTime, but wild units (u.wild, the Nutria
+// Swarm's) count for nothing there: they do not take it, hold it, or stand in anyone's way.
 //
 // WALLS. A player may wall a zone they own ({ type: 'wall', zone }). The wall is a ring round the
 // zone, RULES.wall.pad past its edge, with a gate where each road crosses the ring (nav.js,
@@ -219,6 +221,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       // For the rules.
       def, dead: false, tgt: null, think: 0, slot: null, door: null,
       auraT: 0, aura: null,   // for special buildings with an aura (specials.js)
+      guards: null,           // a Nutria Hutch: its posts, who stands on each, and seconds till a new one ([{ x, y, unit, wait }]), once it is up
       wall: null, dir: null,  // a gate: its wall's id, and which way its road runs ({ x, y })
       wrapT: 0,               // seconds left wrapped in vines (Overgrowth), doing nothing
     };
@@ -412,12 +415,12 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
     return lv && lv.keepDmg > 0 ? lv.keepDmg : 1;
   }
 
-  // The nearest enemy unit a building can shoot.
+  // The nearest enemy unit a building can shoot. Not one that is hidden (see units.js).
   function nearestFoe(b, range, minRange) {
     let best = null, bestD = Infinity;
     const reach = range + RULES.maxUnitRadius;
     forUnitsNear(game, b.x, b.y, reach, (u) => {
-      if (u.team === b.team) return;
+      if (u.team === b.team || u.hidden) return;
       const gap = Math.hypot(u.x - b.x, u.y - b.y) - u.radius;
       if (gap > range || (minRange && gap < minRange)) return;
       if (gap < bestD) { bestD = gap; best = u; }
@@ -545,6 +548,7 @@ export function createGame({ map, seed = 1, difficulty = 'normal', players: seat
       for (let i = 0; i < game.players.length; i++) zoneCount[i] = 0;
       let mask = 0;
       forUnitsNear(game, z.x, z.y, z.r, (u) => {
+        if (u.wild) return;
         zoneCount[u.owner]++;
         mask |= 1 << u.team;
       });

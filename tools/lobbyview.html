@@ -24,6 +24,8 @@
 //   &map=volcano       the map for who, pause, and ending (meadow, or the last one chosen)
 //   &humans=N          sit N devices down at once: the keyboard, then fake gamepads. For the ending,
 //                      the first N seats are people.
+//   &factions=nutria,mythical   the factions those devices sit down as, in seat order. For the ending,
+//                      the factions in slot order (the rest are shuffled in)
 //   &pads=N            plug in N fake gamepads (humans - 1 by default)
 //   &style=ps          what the fake gamepads are: xbox (the default), ps, or switch. The menus
 //                      name each pad's buttons its own way. A list sets them one by one: ps,switch
@@ -43,7 +45,7 @@
 import { Input } from '../src/input.js';
 import { GameAudio } from '../src/audio/audio.js';
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
-import { FACTION_ORDER } from '../src/sim/config.js';
+import { FACTION_ORDER, FACTIONS } from '../src/sim/config.js';
 import { makeRng } from '../src/sim/rng.js';
 import { createLobby } from '../src/ui/lobby.js';
 import { createOverlays } from '../src/ui/overlays.js';
@@ -54,6 +56,7 @@ const mapId = MAPS[q.get('map')] ? q.get('map') : 'meadow';
 const humans = Math.max(0, Math.min(6, Number(q.get('humans') ?? (screen === 'ending' ? 1 : 0)) || 0));
 const seed = Number(q.get('seed') || 7);
 const mute = q.get('mute') === '1';
+const wanted = (q.get('factions') || '').split(',').map((s) => s.trim()).filter((f) => FACTIONS[f]);
 const out = document.getElementById('out');
 // What the screens call back with goes to the console. Only onStart's config is printed on the page,
 // so the box does not cover the screens until there is a config to read.
@@ -83,6 +86,8 @@ const fakes = {
 // ---- Sound
 const audio = new GameAudio();
 const settings = { music: !mute, sfx: !mute, last: { map: mapId, difficulty: 'normal', factions: {} } };
+// A device sits down as the faction it picked last, so the factions asked for become their last picks.
+['kbm', ...wanted.slice(1).map((_, i) => `pad${i}`)].forEach((d, i) => { if (wanted[i]) settings.last.factions[d] = wanted[i]; });
 audio.setOptions({ music: settings.music, sfx: settings.sfx });
 const input = new Input();
 input.onGesture = () => audio.resume();
@@ -140,7 +145,7 @@ async function playAGame() {
   try { ({ createBots } = await import('../src/sim/bots.js')); } catch (err) { console.warn('No bots yet. Random commands it is.', err.message); }
   const map = MAPS[mapId];
   const rng = makeRng(seed);
-  const order = rng.shuffle([...FACTION_ORDER]);
+  const order = [...wanted, ...rng.shuffle(FACTION_ORDER.filter((f) => !wanted.includes(f)))];
   const players = map.slots.map((s, i) => ({ slot: i, faction: order[i % order.length], kind: i < humans ? 'human' : 'bot' }));
   const game = createGame({ map, seed, difficulty: 'normal', players, options: { rounds: Number(q.get('rounds') || 4), roundTime: 90, pickTime: 2 } });
   let bots = null;

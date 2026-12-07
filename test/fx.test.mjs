@@ -9,6 +9,9 @@ import assert from 'node:assert/strict';
 
 const MAP_IDS = ['meadow', 'desert', 'snow', 'volcano'];
 const DT = 1 / 30;
+// Which faction sits in each seat of a map's bots-only game: seat i gets FACTION_ORDER[i + this].
+// Across the four maps every faction plays, and the three newest play on two maps each at least.
+const SEAT_SHIFT = { meadow: 6, desert: 1, snow: 2, volcano: 4 };
 
 // A pretend 2D context. Every method is fine, but a number that is not finite is written down,
 // and so is the font of every word drawn.
@@ -46,15 +49,16 @@ async function load() {
   ]);
   return {
     ...fx, ...minimap, ...renderer, MAPS: maps.MAPS, createGame: game.createGame, createBots: bots.createBots, FACTION_ORDER: config.FACTION_ORDER,
-    spawnUnit: game.spawnUnit, raze: game.raze,
+    PROJECTILES: config.PROJECTILES, spawnUnit: game.spawnUnit, raze: game.raze, kill: game.kill, damage: game.damage, launch: game.launch,
   };
 }
 
 function botsGame(L, id, rounds = 3) {
   const map = L.MAPS[id];
+  const shift = SEAT_SHIFT[id] ?? 1;
   const g = L.createGame({
     map, seed: 11,
-    players: map.slots.map((s, i) => ({ slot: i, faction: L.FACTION_ORDER[(i + 1) % L.FACTION_ORDER.length], kind: 'bot' })),
+    players: map.slots.map((s, i) => ({ slot: i, faction: L.FACTION_ORDER[(i + shift) % L.FACTION_ORDER.length], kind: 'bot' })),
     options: { rounds, roundTime: 120, pickTime: 1 },
   });
   for (const p of g.players) { g.unlock(p.id, 'all'); g.grant(p.id, 2000); }
@@ -76,6 +80,16 @@ test('fx.js, minimap.js, and renderer.js import in Node, with nothing drawn', as
   const lv = L.layoutViews(3, 1280, 720);
   assert.equal(lv.rects.length, 3);
   assert.ok(lv.overview);
+});
+
+test('the bots-only games below seat every faction, the three newest on more than one map', async () => {
+  const L = await load();
+  const seen = new Map();   // faction -> the maps it plays on
+  for (const id of MAP_IDS) {
+    for (const p of botsGame(L, id).g.players) { if (!seen.has(p.faction)) seen.set(p.faction, new Set()); seen.get(p.faction).add(id); }
+  }
+  assert.deepEqual([...seen.keys()].sort(), [...L.FACTION_ORDER].sort());
+  for (const f of ['nutria', 'werewolves', 'mythical']) assert.ok(seen.get(f).size >= 2, `${f} plays on ${[...seen.get(f)].join(', ')}`);
 });
 
 for (const id of MAP_IDS) {
@@ -262,6 +276,164 @@ test('walls, a breach, frogs, vines, lunch, and every super, drawn with the Wall
   assert.ok(seen.pieces > 20, `wall pieces were drawn (${seen.pieces})`);
   const small = pc.fonts.filter((f) => !(f.px >= 11));
   assert.deepEqual(small.slice(0, 5), [], 'no word on the world under 11 px');
+});
+
+// Nor do bots line up the three newest factions' things to be looked at. Here they are staged on
+// the six-seat map, the three newest against three older ones: each new shot in the air and each
+// landing, a Nutria Hutch and its guards, a Mud Wallow with enemies in its mud, Mama Nutria and her
+// pups, a Capybara, a Wrangler's net, a Wolf in Sheep's Clothing nobody has noticed (then found
+// out), a Sphinx asking its riddle, a Phoenix coming back, Big Bad's puff, the three actions, and
+// the three supers (Call Mom's way shown first, with her super in hand). Four windows (each newest
+// faction's, and one that is nobody's) and the overview look at each thing in turn.
+test('the three newest factions: their shots, marks, actions, supers, and special things, drawn', async () => {
+  const L = await load();
+  const map = L.MAPS.volcano;
+  const order = ['nutria', 'werewolves', 'mythical', 'elves', 'dwarves', 'men'];
+  const g = L.createGame({
+    map, seed: 9,
+    players: map.slots.map((s, i) => ({ slot: i, faction: order[i % order.length], kind: 'bot' })),
+    options: { rounds: 3, roundTime: 200, pickTime: 1 },
+  });
+  for (const p of g.players) { g.unlock(p.id, 'all'); g.grant(p.id, 8000); }
+  if (g.phase !== 'fight') g.skipTo('fight');
+  const [nut, wolf, myth, elf, dwarf, man] = g.players;
+  assert.deepEqual([nut, wolf, myth].map((p) => p.faction), ['nutria', 'werewolves', 'mythical']);
+  const pc = pretendCanvas();
+  const canvas = { width: 1280, height: 720, getContext: () => pc.ctx, getBoundingClientRect: () => ({ width: 1280, height: 720 }) };
+  const renderer = L.createRenderer(canvas);
+  renderer.setGame(g, { seed: 9, warm: false });
+  renderer.skip.add('ground');
+  const fx = renderer.fx;
+  const said = [];
+  const warn = console.warn;
+  console.warn = (...args) => { if (!(args[0] === '[renderer]' && /^prop /.test(String(args[1])))) said.push(args.map(String).join(' ')); };
+
+  // Staging. A special building, up at once on the free spot nearest the keep.
+  const keepOf = (p) => g.buildingById(p.keep);
+  const build = (p, kind) => {
+    const k = keepOf(p);
+    const spots = g.spots.filter((s) => g.canBuild(p.id, s.index)).sort((a, b) => Math.hypot(a.x - k.x, a.y - k.y) - Math.hypot(b.x - k.x, b.y - k.y));
+    assert.ok(spots.length, `${p.faction} has a spot for its ${kind}`);
+    const res = g.command(p.id, { type: 'build', kind, spot: spots[0].index });
+    assert.ok(res.ok, `${p.faction} builds its ${kind}: ${res.reason}`);
+    const b = g.buildings.find((x) => !x.dead && x.owner === p.id && x.kind === kind);
+    b.built = 0.999; b.hp = b.maxHp * 0.999;
+    return b;
+  };
+  const hutch = build(nut, 'special'), wallow = build(nut, 'special2'), sphinx = build(myth, 'special2');
+  const nk = keepOf(nut), wk = keepOf(wolf), mk = keepOf(myth), ek = keepOf(elf);
+  const mud = [], thinkers = [];
+  for (let i = 0; i < 3; i++) mud.push(L.spawnUnit(g, elf.id, 'conscript', wallow.x + 70 + i * 24, wallow.y + 60));
+  for (let i = 0; i < 3; i++) thinkers.push(L.spawnUnit(g, dwarf.id, 'conscript', sphinx.x + 70 + i * 24, sphinx.y + 60));
+  const mama = L.spawnUnit(g, nut.id, 'mama', nk.x + 150, nk.y + 120);
+  mama.litterT = 7.5;   // her first pup is nearly due
+  L.spawnUnit(g, nut.id, 'capybara', nk.x + 200, nk.y + 150);
+  L.spawnUnit(g, nut.id, 'wrangler', wallow.x - 30, wallow.y + 70);
+  const sheep = L.spawnUnit(g, wolf.id, 'sheep', wk.x + 160, wk.y + 140);
+  L.spawnUnit(g, wolf.id, 'alpha', wk.x + 210, wk.y + 160);
+  const scared = [];
+  for (let i = 0; i < 4; i++) scared.push(L.spawnUnit(g, man.id, 'conscript', wk.x + 320 + i * 22, wk.y + 40));
+  const phoenix = L.spawnUnit(g, myth.id, 'phoenix', mk.x + 160, mk.y + 140);
+  // Nutria at the elves' door, for The Big Chew to show on.
+  for (let i = 0; i < 6; i++) L.spawnUnit(g, nut.id, 'conscript', ek.x + Math.cos(i) * (ek.radius + 16), ek.y + Math.sin(i) * (ek.radius + 16));
+  assert.ok(sheep && sheep.hidden, 'a Wolf in Sheep\'s Clothing, unnoticed');
+
+  const views = [
+    { player: nut.id, rect: { x: 0, y: 0, w: 638, h: 358 }, cam: { x: 0, y: 0, zoom: 0.8 }, cursor: { sx: 0, sy: 0, x: 0, y: 0 }, flags: [], alerts: [], toasts: [], picker: null, party: null },
+    { player: wolf.id, rect: { x: 642, y: 0, w: 638, h: 358 }, cam: { x: 0, y: 0, zoom: 1 }, cursor: { sx: 0, sy: 0, x: 0, y: 0 }, flags: [], alerts: [], toasts: [], picker: null, party: null },
+    { player: myth.id, rect: { x: 0, y: 362, w: 638, h: 358 }, cam: { x: 0, y: 0, zoom: 0.6 }, cursor: { sx: 0, sy: 0, x: 0, y: 0 }, flags: [], alerts: [], toasts: [], picker: null, party: null,
+      aiming: true, aimingSuper: true },
+    { player: null, rect: { x: 642, y: 362, w: 638, h: 358 }, cam: { x: 0, y: 0, zoom: 0.5 }, flags: [], alerts: [] },
+  ];
+  // What each window looks at, in turn.
+  const areaOf = (kind) => g.areas.find((a) => a.kind === kind) || null;
+  const look = [
+    () => hutch, () => wallow, () => sphinx, () => sheep, () => g.units.find((u) => !u.dead && u.type === 'phoenix'),
+    () => g.units.find((u) => !u.dead && u.type === 'mama'), () => g.units.find((u) => !u.dead && u.type === 'capybara'),
+    () => areaOf('swarm'), () => areaOf('rainbow'), () => areaOf('dragon'), () => scared[0], () => ek, () => mk,
+  ];
+  const seen = { night: 0, flights: 0, nets: 0, fear: 0, pups: 0, guards: 0, mud: 0, thinking: 0, reborn: 0, unmasked: false, areas: new Set() };
+  let frame = 0;
+  const draw = () => {
+    views.forEach((v, j) => {
+      const at = look[(frame + j * 4) % look.length]() || mk;
+      v.cam.x = at.x; v.cam.y = at.y - 40;
+      if (v.cursor) { v.cursor.x = at.x + 40; v.cursor.y = at.y + 30; }
+    });
+    renderer.begin(frame * DT, DT);
+    for (const w of views) renderer.drawWorld(w, g, views);
+    renderer.drawOverview({ x: 642, y: 362, w: 638, h: 358 }, g, views);
+    renderer.end();
+    renderer.minimap.draw(pc.ctx, { x: 500, y: 10, w: 120, h: 100 }, g, views[1], { views, time: frame * DT });
+    const d = fx.debug(), s = renderer.stats;
+    seen.night = Math.max(seen.night, s.night); seen.flights = Math.max(seen.flights, s.flights); seen.nets = Math.max(seen.nets, d.nets);
+    for (const a of g.areas) seen.areas.add(a.kind);
+    for (const u of g.units) {
+      if (u.dead) continue;
+      if (u.status.fear > 0) seen.fear++;
+      if (u.type === 'pup') seen.pups++;
+      if (u.reborn) seen.reborn++;
+      if (u.status.slow > 0 && mud.includes(u)) seen.mud++;
+      if (u.status.stun > 0 && thinkers.includes(u)) seen.thinking++;
+    }
+    seen.guards = Math.max(seen.guards, (hutch.guards || []).filter((p) => p.unit && !p.unit.dead).length);
+    frame++;
+  };
+  const run = (seconds) => { for (let t = 0; t < seconds; t += DT) { g.step(DT); renderer.addEvents(g.takeEvents()); draw(); } };
+  const ready = (p) => { p.action.cooldown = 0; p.super.cooldown = 0; };
+  try {
+    run(0.6);   // the buildings finish: guards come out, the Sphinx asks, the Wallow muddies
+    // Each new shot in the air, Big Bad's puff, and each new kind of hit landing.
+    ['mud', 'turnip', 'net', 'stick', 'puff', 'glitter'].forEach((kind, i) => {
+      assert.ok(L.PROJECTILES[kind], `${kind} flies`);
+      L.launch(g, { kind, owner: myth.id, team: 99, x: mk.x - 200 + i * 60, y: mk.y + 220, toX: mk.x - 60 + i * 60, toY: mk.y + 250, dmg: 0 });
+    });
+    const target = mud[0];
+    renderer.addEvents([
+      { type: 'boom', kind: 'puff', x: wk.x + 300, y: wk.y + 60, r: 55 },
+      ...['mud', 'turnip', 'net', 'stick', 'puff', 'glitter', 'dragon'].map((kind) => ({ type: 'hit', kind, x: target.x, y: target.y, target: target.id, building: false, dmg: 1 })),
+      { type: 'hit', kind: 'dragon', x: ek.x, y: ek.y, target: ek.id, building: true, dmg: 1 },
+    ]);
+    target.status.root = 1.5;   // what the net does, in the rules
+    run(0.3);
+    // A Phoenix beaten, and back.
+    L.kill(g, phoenix, elf.id);
+    // The actions: a swarm beside the mud, a howl at the men, a rainbow over the Mythical's own.
+    for (const p of [nut, wolf, myth]) ready(p);
+    assert.ok(g.command(nut.id, { type: 'action', x: wallow.x + 160, y: wallow.y + 160 }).ok, 'Nutria Swarm');
+    assert.ok(g.command(wolf.id, { type: 'action', x: scared[1].x, y: scared[1].y }).ok, 'Howl');
+    assert.ok(g.command(myth.id, { type: 'action', x: mk.x + 160, y: mk.y + 140 }).ok, 'Rainbow');
+    run(1.2);
+    // Mom's way, with her super in hand, is drawn above. Now the supers.
+    assert.ok(g.command(nut.id, { type: 'super', x: ek.x, y: ek.y }).ok, 'The Big Chew');
+    assert.ok(g.command(wolf.id, { type: 'super', x: wk.x, y: wk.y }).ok, 'Full Moon');
+    assert.ok(g.command(myth.id, { type: 'super', x: ek.x, y: ek.y }).ok, 'Call Mom');
+    run(2);
+    // Somebody notices the sheep.
+    L.damage(g, sheep, 1, { from: null, owner: elf.id, team: elf.team, kind: 'melee', via: 'blast', x: sheep.x, y: sheep.y });
+    seen.unmasked = !sheep.hidden;
+    run(3.5);   // Mom flies on and goes, the strip she scorched fades, and the moon is still up
+  } finally {
+    console.warn = warn;
+  }
+  const problems = renderer.problems.filter((p) => !/^prop /.test(p));
+  assert.deepEqual(problems, [], 'every layer drew');
+  assert.deepEqual(said.filter((s) => /\[fx\]|\[renderer\]/.test(s)), [], 'no event or picture complained');
+  assert.deepEqual(pc.bad.slice(0, 10), [], `${pc.bad.length} numbers a canvas would choke on`);
+  const small = pc.fonts.filter((f) => !(f.px >= 11));
+  assert.deepEqual(small.slice(0, 5), [], 'no word on the world under 11 px');
+  // And the staging staged what it meant to.
+  for (const kind of ['swarm', 'rainbow', 'dragon']) assert.ok(seen.areas.has(kind), `a ${kind} area was drawn`);
+  assert.ok(seen.night > 0.9, `Full Moon brought the night (${seen.night})`);
+  assert.ok(seen.flights >= 1, 'Mom flew');
+  assert.ok(seen.nets >= 1, 'a net was remembered');
+  assert.ok(seen.fear > 0, 'the howled-at ran');
+  assert.ok(seen.pups > 0, 'Mama Nutria had pups');
+  assert.ok(seen.guards >= 4, `the Hutch kept its guards (${seen.guards})`);
+  assert.ok(seen.mud > 0, 'enemies stuck in the mud');
+  assert.ok(seen.thinking > 0, 'enemies stopped to think');
+  assert.ok(seen.reborn > 0, 'the Phoenix came back');
+  assert.ok(seen.unmasked, 'the sheep was found out');
 });
 
 test('words on the world are at least 13 px in a 960-wide window, and bubbles grow with the window', async () => {

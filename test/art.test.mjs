@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { artFrame } from '../src/gfx/draw.js';
 
-const FACTIONS = ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals'];
+const FACTIONS = ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals', 'nutria', 'werewolves', 'mythical'];
 const ANIMS = ['idle', 'walk', 'attack'];
 const FRAMES = 8;
 // Blue, and pink: a dark player color and a light one.

@@ -6,7 +6,8 @@
 //   node tools/match.mjs --map volcano --difficulty easy --seed 9 --log
 //
 //   --map         meadow | desert | snow | volcano (default desert)
-//   --factions    one per seat, in seat order. Short lists go round again. (default men)
+//   --factions    one per seat, in seat order. Short lists go round again. (default men) Any of
+//                 elves, dwarves, men, orcs, woodland, elementals, nutria, werewolves, mythical
 //   --difficulty  easy | normal | hard, one for every seat or one per seat (default normal)
 //   --seed        the game's seed (default 1)
 //   --dt          the step, in seconds (default 1/30)
@@ -274,7 +275,7 @@ const isMain = process.argv[1] && import.meta.url === new URL(`file://${process.
 if (isMain) {
   const a = parseArgs(process.argv.slice(2));
   const factions = typeof a.factions === 'string' ? a.factions.split(',') : ['men'];
-  for (const f of factions) if (!FACTION_ORDER.includes(f)) { console.error(`There is no faction called ${f}.`); process.exit(1); }
+  for (const f of factions) if (!FACTION_ORDER.includes(f)) { console.error(`There is no faction called ${f}. Try ${FACTION_ORDER.join(', ')}.`); process.exit(1); }
   const difficulty = typeof a.difficulty === 'string' ? a.difficulty.split(',') : 'normal';
   // The step may be written as a fraction, the way this header writes it: --dt 1/60.
   const [top, bottom = '1'] = typeof a.dt === 'string' ? a.dt.split('/') : ['1', '30'];

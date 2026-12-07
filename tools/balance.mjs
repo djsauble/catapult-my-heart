@@ -7,8 +7,9 @@
 //   npm run balance -- factions --games 20
 //
 // Probes:
-//   factions  Every faction against every other, 1 against 1 on the desert, both seats. The win
-//             matrix, each faction's win share with a rough 95% interval, and the most lopsided pairings.
+//   factions  Every faction against every other, 1 against 1 on the desert, both seats: 36 pairings
+//             of the nine. The win matrix, each faction's win share with a rough 95% interval, and the
+//             most lopsided pairings.
 //   mirror    The same faction in every seat, on each map: is a seat or a side favored?
 //   teams     The 2 against 2, three-way, and 3 against 3 maps with random factions. Win share per
 //             faction when present, per seat, and per side.
@@ -203,7 +204,9 @@ function grid(head, rows, left = 1) {
   return all.map((r) => r.map((cell, c) => (c < left ? (cell || '').padEnd(w[c]) : (cell || '').padStart(w[c]))).join('  ').trimEnd()).join('\n');
 }
 
-const SHORT = { elves: 'elv', dwarves: 'dwa', men: 'men', orcs: 'orc', woodland: 'woo', elementals: 'ele' };
+const SHORT = {
+  elves: 'elv', dwarves: 'dwa', men: 'men', orcs: 'orc', woodland: 'woo', elementals: 'ele', nutria: 'nut', werewolves: 'wer', mythical: 'myt',
+};
 const unitLabel = (faction, key) => `${SHORT[faction] || faction}:${key}`;
 // Every kind a player puts up, in the order the build cards show them (a wall counts once).
 const KINDS = FACTIONS[FACTION_ORDER[0]].buildingOrder;
@@ -259,8 +262,10 @@ function endsOf(games, team = 0) {
 // The context every probe gets
 // ------------------------------------------------------------------------------------------------
 
+// factions was [20, 6] with six factions, 15 pairings. With nine there are 36, so a cell has fewer
+// games, and each faction about as many as before: 192 at full size, in 864 games.
 const SIZES = {   // [full, modest]: games per cell, unless --games says otherwise
-  factions: [20, 6], mirror: [20, 4], teams: [60, 20], ladder: [6, 2], styles: [24, 6], vs: [12, 3], couch: [24, 4], pacing: [30, 8], units: [1, 1], cards: [10, 1],
+  factions: [12, 4], mirror: [20, 4], teams: [60, 20], ladder: [6, 2], styles: [24, 6], vs: [12, 3], couch: [24, 4], pacing: [30, 8], units: [1, 1], cards: [10, 1],
 };
 
 // --games 12 sets every probe's size. --games styles=24,vs=12 sets just those.
@@ -970,13 +975,14 @@ const MARGIN = 0.05;   // a fight closer than this (in share of money's worth le
 // Each matchup is fought the way those units are used. Two front-line units meet bare. A matchup
 // with a shooter or a thrower in it is fought with a front line on both sides (runDuel's screen):
 // nobody sends archers down the road alone. A matchup with a helper in it (a healer, the Bard, the
-// Skunk, whose help does not add up when there are many) is fought as a few of them in a big
-// party: each side brings a full budget of conscripts and a quarter budget of the unit being
-// tried. Rams only knock on buildings, and sit out.
+// Skunk, the Wrangler, whose help does not add up when there are many) is fought as a few of them in
+// a big party: each side brings a full budget of conscripts and a quarter budget of the unit being
+// tried. The bots buy them that way too, one a party (bots.js, roleOf). Rams only knock on
+// buildings, and sit out.
 const SCREEN = 0.5;
 const HELPER = { screen: 1, part: 0.25 };
 const fronty = (d) => { const role = roleOf(d); return role === 'front' || role === 'keg'; };
-const helper = (d) => roleOf(d) === 'support' || !!d.traits.stink;
+const helper = (d) => roleOf(d) === 'support' || !!d.traits.stink || !!d.traits.net;
 
 async function unitsProbe(ctx) {
   const N = ctx.size('units');
@@ -1382,6 +1388,8 @@ function parseArgs(argv) {
 
 const USAGE = `Usage: node tools/balance.mjs <probe>[,<probe>...] [options]
 Probes: ${PROBE_ORDER.join(', ')}, all
+Factions: ${FACTION_ORDER.join(', ')}
+Maps: ${MAP_ORDER.join(', ')}
 Options: --games N  --maps a,b  --factions a,b  --difficulty normal  --strategies a,b  --cards a,b  --budget 800  --screen 0.5  --formation march  --dt 0.0333  --seed 1
          --workers N  --json FILE  --out DIR  --minutes M  --rounds R  --round-time S
          --patch FILE.mjs  --tune '{"normal":{"waveGap":40}}'

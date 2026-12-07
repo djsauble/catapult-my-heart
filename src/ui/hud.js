@@ -612,6 +612,15 @@ export function unitNote(def) {
   if (t.bonus && t.bonus.mounted) return 'Strong against riders.';
   if (t.bonus && (t.bonus.archer || t.bonus.siege)) return 'Strong against archers and siege.';
   if (t.hex) return t.hex.frogChance > 0 ? 'Casts from afar. Sometimes makes a frog.' : 'Casts from afar.';
+  // What the newest factions' specials do that their numbers do not show.
+  if (t.net) return 'Its net holds them still.';
+  if (t.litter) return 'Little ones hop out.';
+  if (t.mendAura) return 'Mends friends near it.';
+  if (t.packAura) return 'Friends near it hit harder.';
+  if (t.sneaky) return 'Unnoticed till it bites.';
+  if (t.reborn) return 'Comes back once.';
+  if (t.flies) return 'Flies over walls.';
+  if (t.ignite) return 'Sets things on fire.';
   if (def.base === 'veteran') return 'Tough, and hits hard.';
   if (def.vsBuildings >= 1.5) return 'Great against buildings.';
   if (def.range >= 250) return 'Shoots very far.';

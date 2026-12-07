@@ -32,6 +32,9 @@ export function makeMods(game, p) {
     income: 0,        // extra money a second, flat
     regrow: null,     // Regrowth: { calm, rate }, or null
     burst: null,      // Unstable: { dmg, radius }, or null
+    buildingDmg: 1,   // harm units do to buildings, on top of the rest (Orange Teeth)
+    biteBack: 0,      // the share of the harm a blow does up close that its unit gets back as health (Midnight Snack)
+    believe: 0,       // the odds a blow or shot goes right through a unit (Hard to Believe)
   };
   hooks.mods(game, p, mods);
   return mods;

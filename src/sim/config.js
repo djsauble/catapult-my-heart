@@ -6,10 +6,10 @@
 //   PLAYER_COLORS   the six player colors
 //   PARTIES         the three war parties, B, Y, and X
 //   PROJECTILES     how fast each kind of shot flies, and how high it arcs
-//   FACTIONS        the six factions, with every unit and building, final numbers included, and each
+//   FACTIONS        the nine factions, with every unit and building, final numbers included, and each
 //                   one's static (always on), action (a button), and super (a bigger button, unlocked
 //                   by a card)
-//   FACTION_ORDER   the six faction ids, in menu order
+//   FACTION_ORDER   the nine faction ids, in menu order
 //   UNIT_KEYS       the seven common unit keys
 //   BUILDING_KINDS  every kind of building; BUILD_KINDS, the ones that go on a spot; WALL_MATERIALS
 //   UPGRADES        the upgrade cards, and UPGRADE_ORDER, the order to list them in
@@ -114,7 +114,8 @@ export const PARTIES = [
 ];
 
 // How each kind of shot flies. speed is world units a second. arc is how high it goes, as a share
-// of the distance. Sparks do not arc: lightning is in a hurry.
+// of the distance. Sparks do not arc: lightning is in a hurry. A puff is air, howled or huffed: it
+// is slow, and it floats.
 export const PROJECTILES = {
   arrow: { speed: 640, arc: 0.12 },
   bolt: { speed: 720, arc: 0.06 },
@@ -130,9 +131,15 @@ export const PROJECTILES = {
   pod: { speed: 380, arc: 0.4 },
   goblin: { speed: 340, arc: 0.45 },
   hex: { speed: 500, arc: 0.1 },
+  mud: { speed: 440, arc: 0.25 },
+  turnip: { speed: 400, arc: 0.4 },
+  net: { speed: 460, arc: 0.2 },
+  stick: { speed: 560, arc: 0.18 },
+  puff: { speed: 340, arc: 0.3 },
+  glitter: { speed: 600, arc: 0.12 },
 };
 
-export const FACTION_ORDER = ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals'];
+export const FACTION_ORDER = ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals', 'nutria', 'werewolves', 'mythical'];
 export const UNIT_KEYS = ['conscript', 'archer', 'veteran', 'mage', 'cavalry', 'ram', 'catapult'];
 export const BUILDING_KINDS = ['keep', 'barracks', 'tower', 'mine', 'wall', 'special', 'special2'];
 export const BUILD_KINDS = ['barracks', 'tower', 'mine', 'special', 'special2'];   // the ones a player can put on a spot
@@ -153,7 +160,8 @@ export const BUILD_KINDS = ['barracks', 'tower', 'mine', 'special', 'special2'];
 //
 // Traits the core rules already understand:
 //   splash: 60              harm everything within 60 of where the blow or shot lands
-//   boom: 'hex'             the blast a splash shot makes, for the pictures (else 'rock')
+//   boom: 'hex'             the blast a splash shot makes, for the pictures (else 'rock'). A common
+//                           unit's skin may name one too, beside its projectile (the Howlitzer's puff)
 //   minRange: 90            cannot hit anything closer than this
 //   prefersBuildings: true  picks a building over a unit whenever it can see one
 //   buildingsOnly: true     ignores units altogether
@@ -161,7 +169,8 @@ export const BUILD_KINDS = ['barracks', 'tower', 'mine', 'special', 'special2'];
 //                           'sting' (bees), or 'root' (Tangle's squeeze)
 //   bonus: { mounted: 2.2 } does this many times the harm to units with that tag
 //   reach: 12               melee reach, on top of the usual
-//   flies: true             goes over walls, and over buildings, as if they were not there (no unit has it yet)
+//   flies: true             goes over walls, and over buildings, as if they were not there, but does
+//                           not stop on a building: one standing still is pushed off it (the Griffin)
 // Traits the special rules (src/sim/specials.js) understand:
 //   dodge: 0.35             dodges this share of blows and shots (RULES.dodgeable)
 //   healer: { range, rate, stay }      mends the most hurt friend in range, rate a second, and
@@ -180,14 +189,30 @@ export const BUILD_KINDS = ['barracks', 'tower', 'mine', 'special', 'special2'];
 //   hex: { burn, slow, weak, frogChance, frog }   every enemy unit its shot harms gets one of these:
 //                                      a frog (frogChance of the time) for `frog` seconds, or else
 //                                      burn, slow, or weak, even odds, for the seconds given
+//   net: 1.5                           what its shot hits is `root` for this long (never a building)
+//   litter: { unit, every, max }       one `unit` hops out every `every` seconds while fewer than
+//                                      `max` of hers are about. They are in her party, take no room,
+//                                      and carry on when she goes home, like a Coat's goblins
+//   mendAura: { range, rate }          friends near it, but not itself, mend `rate` a second
+//   packAura: { range, dmg }           its owner's other units near it hit `dmg` harder. Auras that
+//                                      make units hit harder (this, and the Moon Dial) do not stack
+//   sneaky: true                       nobody picks it as a target till it lands a blow or is hurt
+//   reborn: 0.6                        the first time it is beaten it comes straight back, with this
+//                                      share of its health, on the same errand. Once only
+//   ignite: 2                          what its shot harms `burn`s for this long
 // Special buildings: healAura { range, rate }, income, discount, drums { range, speed, rate },
-// bees { range, dps, slow, tick }, and chain (as above, for the Storm Spire's spark).
+// bees { range, dps, slow, tick }, chain (as above, for the Storm Spire's spark), guards { unit,
+// count, every, range } (keeps `count` of `unit` on posts round it, who chase no farther than
+// `range`; `every` seconds after one goes home, a new one hops out onto its post; they go home
+// when it falls), and moonlight { range, dmg } (its owner's units near it hit `dmg` harder; see packAura).
 // Second special buildings (kind 'special2'): volley (shooters, towers, and the keep do this share
 // more harm), repairAura { range, rate } (mends its owner's other buildings, but never a keep),
 // snack (the odds a beaten party unit goes straight back to its reserve), scare { range, seconds }
 // (enemies near it are weak), decoy (enemies that fight, this near it, go for it first, unless an
-// enemy unit is in reach already: see units.js), and quicken
-// (the action and the super come back this share sooner). Of volley, snack, and quicken, one is enough.
+// enemy unit is in reach already: see units.js), quicken (the action and the super come back this
+// share sooner), mire { range, seconds } (enemies near it are slow), groom (its owner's units walk
+// this share faster), and riddle { range, every, stun } (every `every` seconds, enemy units near it
+// are stunned). Of volley, snack, quicken, and groom, one is enough.
 // Special buildings stand about as long as a tower now (they had 380 to 500 health, and a tower 1000),
 // and each does a little more: a bot that took the card did worse than one that passed it over.
 //
@@ -224,6 +249,9 @@ export const LEANINGS = {
   orcs: { dmg: 1.05, by: { archer: { dmg: 0.95 }, catapult: { dmg: 0.85 } } },   // dmg was 1.1, archer 0.85, catapult 1
   woodland: { speed: 1.05, dmg: 1.05 },   // was hp 0.95 too: they lost nearly every scripted game. dmg was 1.
   elementals: { dmg: 1.05, hp: 0.95 },
+  nutria: { hp: 0.95, speed: 1.05 },
+  werewolves: { speed: 1.08, hp: 0.95 },
+  mythical: { hp: 1.05 },
 };
 
 // What a special unit has when its own entry does not say.
@@ -237,8 +265,9 @@ const COMMON_BUILDINGS = {
   // A wall: cost is for the whole ring, hp for each of its gates.
   wall: { cost: 140, hp: 1100, unlock: null },
 };
-// What each faction's wall is made of, for the pictures: 'hedge', 'stone', 'wood', or 'rock'.
-export const WALL_MATERIALS = ['hedge', 'stone', 'wood', 'rock'];
+// What each faction's wall is made of, for the pictures: 'hedge', 'stone', 'wood', 'rock', 'reed',
+// 'picket', or 'storybook'.
+export const WALL_MATERIALS = ['hedge', 'stone', 'wood', 'rock', 'reed', 'picket', 'storybook'];
 
 // ------------------------------------------------------------------------------------------------
 // The factions, as written. makeFaction below fills in the numbers.
@@ -623,6 +652,196 @@ const SPECS = {
       dmg: 30, stun: 2,
     },
   },
+
+  // The first pass of the three newest factions' numbers, for a balance pass to look at.
+  nutria: {
+    name: 'Nutria Tamers', blurb: 'Swampy, toothy, and there are always more of them.',
+    currency: { name: 'Carrots', one: 'Carrot' },
+    palette: { primary: '#8a5b3b', secondary: '#5b9ca3', accent: '#ff8b1f', dark: '#5e4129', light: '#c09a72' },
+    static: {
+      id: 'gnaw', name: 'Orange Teeth', desc: 'Your units do 25% more harm to buildings.',
+      buildings: 0.25, strongBuildings: 0.45,
+      upgrade: { name: 'Oranger Teeth', desc: 'Your units do 45% more harm to buildings.', flavor: 'Nobody brushes them. Nobody dares.' },
+    },
+    action: {
+      id: 'swarm', name: 'Nutria Swarm', desc: 'Eight wild nutria pop up at the cursor, bite for 10 seconds, and wander off.',
+      cooldown: 45, radius: 0,
+      count: 8, strongCount: 12, life: 10, unit: 'nutria',
+      upgrade: { name: 'Bigger Swarm', desc: 'Nutria Swarm brings twelve wild nutria, not eight.', flavor: 'Somebody left the pond gate open again.' },
+    },
+    skins: {
+      conscript: { name: 'Swamp Hand', desc: 'A pole, a pair of waders, and a nutria that follows him home.' },
+      archer: { name: 'Mud Slinger', desc: 'Flings mud. Never runs out.', projectile: 'mud' },
+      veteran: { name: 'Head Tamer', desc: 'Tames the biggest nutria in the pond. Hits hard, and takes a lot of hitting.',
+        flavor: 'Has a whistle for every nutria. They ignore all of them.' },
+      mage: { name: 'Bog Witch', desc: 'Throws hexes from the bog. Anyone hit may burn, slow down, hit softer, or turn into a frog.',
+        flavor: 'She says the frogs were always frogs. The frogs say otherwise.' },
+      cavalry: { name: 'Nutria Rider', desc: 'Rides a very large nutria. Hard on archers and siege.', flavor: 'The saddle has teeth marks. So does the rider.' },
+      ram: { name: 'Gnaw Gang', desc: 'A gang of nutria who chew through doors. Only hits buildings.', flavor: 'They are not in it for the door. They are in it for the chewing.' },
+      catapult: { name: 'Turnip Tosser', desc: 'A big spoon on a stump. Tosses turnips, mostly at buildings.', projectile: 'turnip', flavor: 'Nobody wanted the turnips anyway.' },
+    },
+    specials: [
+      { key: 'wrangler', name: 'Wrangler', desc: 'Throws a net. What it hits is stuck for 1.5 seconds.',
+        flavor: 'Can rope a nutria in the dark. Has done it twice by mistake.',
+        cost: 60, hp: 90, dmg: 8, cd: 2.4, range: 160, speed: 58, tags: ['ranged'], projectile: 'net', vsBuildings: 0.3, traits: { net: 1.5 } },
+      { key: 'mama', name: 'Mama Nutria', desc: 'A big mother nutria. A Pup hops out every 8 seconds, up to three at a time.',
+        flavor: 'She has told them to stay close. They have not listened once.',
+        cost: 110, hp: 300, dmg: 14, cd: 1.2, speed: 50, radius: 17, pop: 2, tags: ['melee'],
+        traits: { litter: { unit: 'pup', every: 8, max: 3 } } },
+      { key: 'capybara', name: 'Capybara', desc: 'Very calm. Friends near it mend 6 health a second.',
+        flavor: 'Everyone likes the capybara. The capybara likes everyone.',
+        cost: 140, hp: 520, dmg: 16, cd: 1.6, speed: 44, radius: 20, pop: 3, tags: ['melee'], traits: { mendAura: { range: 120, rate: 6 } } },
+    ],
+    extras: [
+      // The swarm's nutria, and the Nutria Hutch's guards.
+      { key: 'nutria', name: 'Wild Nutria', desc: 'Bites whatever comes near. Wanders off when it gets bored.',
+        cost: 0, hp: 40, dmg: 7, cd: 0.6, speed: 90, radius: 9, pop: 0, tags: ['melee', 'summon'], vsBuildings: 0.2, buyable: false },
+      // Mama's.
+      { key: 'pup', name: 'Pup', desc: 'Small, quick, and fresh out of the pond.',
+        cost: 0, hp: 30, dmg: 5, cd: 0.6, speed: 85, radius: 8, pop: 0, tags: ['melee', 'summon'], buyable: false },
+    ],
+    buildings: {
+      keep: { name: 'the Big Lodge', desc: 'Your home. Sticks, mud, and a back door to the pond. It throws mud.', projectile: 'mud' },
+      barracks: { name: 'Bait Shack', desc: 'Sends out a Swamp Hand every 9 seconds, free.' },
+      tower: { name: 'Mud Tower', desc: 'A tall heap of mud. Flings mud at anyone who comes near.', projectile: 'mud' },
+      mine: { name: 'Carrot Patch', desc: 'Grows 2 more Carrots a second. Some get eaten on the way.' },
+      wall: { name: 'Reed Fence', material: 'reed', desc: 'Bundled reeds around a zone you own. Enemies must break a gate to get in, and then the whole wall falls.',
+        flavor: 'The nutria have been asked not to eat it. Break one gate and the rest flop over.' },
+      special: { name: 'Nutria Hutch', desc: 'Keeps four nutria on guard round it. A new one hops out 6 seconds after one goes home.',
+        flavor: 'Room and board for nutria. Mostly board.',
+        cost: 160, hp: 850, traits: { guards: { unit: 'nutria', count: 4, every: 6, range: 200 } } },
+      special2: { name: 'Mud Wallow', desc: 'Enemies near it get stuck in the mud and walk slower.',
+        flavor: 'The finest mud in the swamp. Please wipe your feet.',
+        cost: 140, hp: 800, traits: { mire: { range: 280, seconds: 0.6 } } },
+    },
+    super: {
+      id: 'chew', name: 'The Big Chew', desc: 'For 12 seconds, your units do three times the harm to buildings.',
+      flavor: 'Every tooth in the swamp, all at once.', cooldown: 150, radius: 0,
+      duration: 12, mult: 3,
+    },
+  },
+
+  werewolves: {
+    name: 'Werewolves', blurb: 'Polite by day. Hungry by night. Good dogs, mostly.',
+    currency: { name: 'Biscuits', one: 'Biscuit' },
+    palette: { primary: '#6b7a8f', secondary: '#efe6d2', accent: '#f2d15c', dark: '#3e4756', light: '#b4bfcd' },
+    static: {
+      id: 'snack', name: 'Midnight Snack', desc: 'Your units heal by 15% of the harm their blows do.',
+      share: 0.15, strongShare: 0.25,
+      upgrade: { name: 'Second Helpings', desc: 'Your units heal by 25% of the harm their blows do.', flavor: 'There is always room for more. That is the rule.' },
+    },
+    action: {
+      id: 'howl', name: 'Howl', desc: 'A great howl. Enemies in a circle run away from it for 3 seconds.', cooldown: 45, radius: 150,
+      duration: 3, strongDuration: 4.5,
+      upgrade: { name: 'Louder Howl', desc: 'Howl sends enemies running for 4.5 seconds.', flavor: 'The neighbors wrote a letter. It was very polite.' },
+    },
+    skins: {
+      conscript: { name: 'Scruff', desc: 'Scruffy, eager, and very good at fetching.' },
+      archer: { name: 'Stick Flinger', desc: 'Throws sticks. Hopes you throw them back.', projectile: 'stick' },
+      veteran: { name: 'Graymuzzle', desc: 'An old wolf with a gray muzzle. Hits hard, and takes a lot of hitting.',
+        flavor: 'Has chased every cart in the county. Caught one, once.' },
+      mage: { name: 'Moon Gazer', desc: 'Howls hexes at the moon. Anyone hit may burn, slow down, hit softer, or turn into a frog.',
+        flavor: 'Stares at the moon all night. Says it stares back.' },
+      cavalry: { name: 'Night Runner', desc: 'Runs on all fours, very fast. Hard on archers and siege.', flavor: 'Chases anything with wheels. Brings back the wheels.' },
+      ram: { name: 'Door Knocker', desc: 'Knocks very politely, with its whole head. Only hits buildings.', flavor: 'It knocks, it waits a moment, and then it lets itself in.' },
+      catapult: { name: 'Howlitzer', desc: 'A howl in a barrel. Blows great puffs of air, mostly at buildings.', projectile: 'puff', boom: 'puff', flavor: 'Do not stand in front of it. Do not stand behind it either.' },
+    },
+    specials: [
+      { key: 'alpha', name: 'Alpha', desc: 'Leads the pack. Your other units near it hit 20% harder.',
+        flavor: 'Gets the best spot on the couch. Nobody argues.',
+        cost: 120, hp: 360, dmg: 22, cd: 1.1, speed: 62, radius: 16, pop: 2, tags: ['melee'], traits: { packAura: { range: 150, dmg: 0.2 } } },
+      { key: 'sheep', name: 'Wolf in Sheep\'s Clothing', desc: 'Nobody notices it till its first bite, or till it gets hurt.',
+        flavor: 'Says baa. Says it a little too loud.',
+        cost: 70, hp: 150, dmg: 26, cd: 1.0, speed: 70, tags: ['melee'], traits: { sneaky: true } },
+      { key: 'bigbad', name: 'Big Bad', desc: 'Huffs, puffs, and blows over everything near what it hits. Hard on buildings.',
+        flavor: 'Has never met a house it liked. Straw, sticks, or bricks.',
+        cost: 150, hp: 420, dmg: 22, cd: 2.2, range: 120, speed: 46, radius: 20, pop: 3, tags: ['ranged'], projectile: 'puff', vsBuildings: 1.5,
+        traits: { splash: 55, boom: 'puff' } },
+    ],
+    buildings: {
+      keep: { name: 'the Creaky Manor', desc: 'Your home. It creaks, it howls, and it throws sticks.', projectile: 'stick' },
+      barracks: { name: 'Kennel Club', desc: 'Sends out a Scruff every 9 seconds, free.' },
+      tower: { name: 'Howling Post', desc: 'A wolf on a post, throwing sticks at anyone who comes near.', projectile: 'stick' },
+      mine: { name: 'Biscuit Bakery', desc: 'Bakes 2 more Biscuits a second. It smells wonderful.' },
+      wall: { name: 'Picket Fence', material: 'picket', desc: 'A white picket fence around a zone you own. Enemies must break a gate to get in, and then the whole wall falls.',
+        flavor: 'Very neat, and only a little chewed. Break one gate and the rest lie down for a nap.' },
+      special: { name: 'Moon Dial', desc: 'Your units near it hit 20% harder. It does not add to an Alpha, or to another dial.',
+        flavor: 'It tells the time by the moon. It is always night o\'clock.',
+        cost: 170, hp: 850, traits: { moonlight: { range: 300, dmg: 0.2 } } },
+      special2: { name: 'Dog Groomer', desc: 'Your units walk 12% faster, fresh from a bath. One is plenty.',
+        flavor: 'A shampoo, a blow-dry, and a little bow. Nobody mentions the bow.',
+        cost: 150, hp: 800, traits: { groom: 0.12 } },
+    },
+    super: {
+      id: 'moon', name: 'Full Moon', desc: 'For 15 seconds, all your units hit 50% harder, walk 30% faster, and snack twice as much.',
+      flavor: 'Everybody out. Nobody is sleeping tonight.', cooldown: 160, radius: 0,
+      duration: 15, dmg: 0.5, speed: 0.3, snack: 2,
+    },
+  },
+
+  mythical: {
+    name: 'Mythical Creatures', blurb: 'Rare, shiny, and not supposed to exist.',
+    currency: { name: 'Wishes', one: 'Wish' },
+    palette: { primary: '#bea9e3', secondary: '#fdfbff', accent: '#f2c94c', dark: '#5f4f8c', light: '#ddd0f2' },
+    static: {
+      id: 'believe', name: 'Hard to Believe', desc: '12% of blows and shots go right through your units.',
+      chance: 0.12, strongChance: 0.2,
+      upgrade: { name: 'Even Harder to Believe', desc: '20% of blows and shots go right through your units.', flavor: 'Some people say they saw nothing at all.' },
+    },
+    action: {
+      id: 'rainbow', name: 'Rainbow', desc: 'For 5 seconds, friends under it mend 14 a second, and enemies under it hit softer.',
+      cooldown: 50, radius: 140,
+      duration: 5, strongDuration: 8, mend: 14, dazzle: 0.6,   // dazzle: how long enemies stay dazzled (weak) once out from under it
+      upgrade: { name: 'Double Rainbow', desc: 'Rainbow lasts 8 seconds.', flavor: 'All the way across the sky. Nobody knows what it means.' },
+    },
+    skins: {
+      conscript: { name: 'Gnome', desc: 'A tall hat, a short temper, and a little spade.' },
+      archer: { name: 'Pixie', desc: 'Throws glitter. It gets everywhere.', projectile: 'glitter' },
+      veteran: { name: 'Bigfoot', desc: 'Very big feet, and nobody has a clear picture of him. Hits hard, and takes a lot of hitting.',
+        flavor: 'Every photo of him is blurry. He is a little hurt by it.' },
+      mage: { name: 'Fairy Godmother', desc: 'Waves a wand. Anyone hit may burn, slow down, hit softer, or turn into a frog.',
+        flavor: 'She meant to make a coach. It is a frog again.' },
+      cavalry: { name: 'Unicorn', desc: 'Sparkly, proud, and pointy. Hard on archers and siege.', flavor: 'The horn is for show. The kicking is not.' },
+      ram: { name: 'Minotaur', desc: 'Half bull, and all headache. Only hits buildings.', flavor: 'Got lost in a maze once. Now he goes through the walls.' },
+      catapult: { name: 'Cyclops', desc: 'One eye, and big rocks. Throws them mostly at buildings.', projectile: 'rock', flavor: 'His aim is fine. His depth perception is not.' },
+    },
+    specials: [
+      // At 110 health and 13 harm it won 4% of its staged fights (balance.mjs units), and bots never
+      // bought it, second go and all. Now it wins about half, and the bots rate it as a Pixie.
+      { key: 'phoenix', name: 'Phoenix', desc: 'Throws fire. The first time it is beaten, it comes straight back with 60% of its health.',
+        flavor: 'It finds the whole thing very dramatic. So does everyone else.',
+        cost: 90, hp: 150, dmg: 20, cd: 1.3, range: 170, speed: 58, tags: ['ranged'], projectile: 'fire', vsBuildings: 0.3, traits: { reborn: 0.6 } },
+      { key: 'griffin', name: 'Griffin', desc: 'Half eagle, half lion. Flies over walls and buildings.',
+        flavor: 'Will not say which half is in charge.',
+        cost: 110, hp: 240, dmg: 20, cd: 1.0, speed: 95, radius: 15, pop: 2, tags: ['melee'], traits: { flies: true } },
+      { key: 'dragon', name: 'Baby Dragon', desc: 'Breathes fire on everything near what it hits. What it hits burns for 2 seconds.',
+        flavor: 'Still learning. Mostly it sneezes.',
+        cost: 130, hp: 300, dmg: 16, cd: 1.6, range: 110, speed: 54, radius: 16, pop: 2, tags: ['ranged'], projectile: 'fire', vsBuildings: 0.8,
+        traits: { splash: 40, ignite: 2 } },
+    ],
+    buildings: {
+      keep: { name: 'the Storybook Castle', desc: 'Your home. Turrets, a moat full of swans, and it throws glitter.', projectile: 'glitter' },
+      barracks: { name: 'Fairy Ring', desc: 'Sends out a Gnome every 9 seconds, free.' },
+      tower: { name: 'Cloud Perch', desc: 'A pixie on a cloud, throwing glitter at anyone who comes near.', projectile: 'glitter' },
+      mine: { name: 'Rainbow\'s End', desc: 'Finds 2 more Wishes a second, in a pot.' },
+      wall: { name: 'Storybook Wall', material: 'storybook', desc: 'A wall out of a storybook, around a zone you own. Enemies must break a gate to get in, and then the whole wall falls.',
+        flavor: 'Break one gate and the whole wall closes like a book.' },
+      special: { name: 'Wishing Well', desc: 'Friends near it mend 6 health a second. It also earns 2 Wishes a second.',
+        flavor: 'Toss in a coin. It keeps the coin.',
+        cost: 180, hp: 800, traits: { income: 2, healAura: { range: 180, rate: 6 } } },
+      special2: { name: 'Sphinx', desc: 'Every 8 seconds it asks a riddle, and enemies near it stop to think for 1.5 seconds.',
+        flavor: 'Nobody has ever got one right. It does not mind.',
+        cost: 160, hp: 900, traits: { riddle: { range: 200, every: 8, stun: 1.5 } } },
+    },
+    super: {
+      id: 'mom', name: 'Call Mom', desc: 'A very large dragon flies from your keep over the cursor, scorching every enemy below.',
+      flavor: 'She was only passing by. She brought snacks.', cooldown: 170, radius: 0,
+      // She flies `beyond` past the cursor, but no farther than `length` in all, at `speed` a second.
+      // Every enemy unit within `reach` of her is scorched once (dmg, as a blast, and it burns for
+      // `burn` seconds), and every enemy building takes buildingDmg (a keep, keepShare of it).
+      speed: 450, beyond: 500, length: 1800, reach: 90, dmg: 80, burn: 3, buildingDmg: 140, keepShare: 0.5,
+    },
+  },
 };
 
 // ------------------------------------------------------------------------------------------------
@@ -651,6 +870,7 @@ function makeFaction(id, spec) {
       unlock: base.unlock || null, buyable: true,
       vsBuildings: base.vsBuildings, traits: structuredClone(base.traits),
     };
+    if (skin.boom) units[key].traits.boom = skin.boom;
   }
   const specialKeys = [];
   spec.specials.forEach((s, i) => {

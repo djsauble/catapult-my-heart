@@ -40,15 +40,20 @@
 //   &breach=1 (&breachT=0.4: the wall nearest window 0 loses a gate, then that long on. Needs &wall.)
 //   &super=1 (window 0's player's super, at the thick of it) or &super=all (everyone's), then &superT
 //     seconds on (0.4). Pick who has which with &factions.
-//   &status=1 (every status mark, and frogs)   &shots=1 (one of every shot, parked in mid-air)
+//   &status=1 (every status mark, frogs, one caught in a Wrangler's net, and the frightened running
+//     from the middle)   &shots=1 (one of every shot, parked in mid-air)
 //   &fxtest=1 (&fxT=0.35: one of every effect)   &over=1 (end the game: fireworks)
+//   &newest=1 (by window 0's player's keep, one of each of the three newest factions' special things:
+//     a Nutria Hutch and its guards, Mama Nutria and her pups, a Capybara, a Wolf in Sheep's Clothing
+//     nobody has noticed, a Mud Wallow with enemies in its mud, a Sphinx just asking its riddle, and
+//     a Phoenix coming back. &newestT seconds on (0.5). Window 0's player owns them all.)
 //   &action=1 (every action comes back quickly)   &crowd=160 (that many extra units, for a stress test)
 // Timing:
 //   &bench=1 times 300 frames: the script time of drawing, and the time from frame to frame.
 //   &flush=1 also reads a pixel back each frame to wait for the drawing. Careful: Chrome then moves
 //   the canvas off the GPU, so that number is the slow software path, not what players get.
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
-import { createGame, raze, spawnUnit, launch } from '../src/sim/game.js';
+import { createGame, raze, spawnUnit, launch, kill } from '../src/sim/game.js';
 import { FACTIONS, FACTION_ORDER, BUILD_KINDS, PROJECTILES, RULES } from '../src/sim/config.js';
 import { createRenderer, layoutViews } from '../src/gfx/renderer.js';
 
@@ -340,8 +345,8 @@ if (q.has('super')) {
     game.unlock(p.id, 'super');
     p.super.cooldown = 0;
     const f = findFocus(p.id);
-    // Gerald and the vines want buildings; the others want a crowd.
-    const wantsBuildings = p.super.id === 'gerald' || p.super.id === 'overgrowth';
+    // Gerald, the vines, and The Big Chew want buildings; the others want a crowd.
+    const wantsBuildings = p.super.id === 'gerald' || p.super.id === 'overgrowth' || p.super.id === 'chew';
     let at = { x: f.x, y: f.y + 30 }, bd = Infinity;
     for (const o of wantsBuildings ? game.buildings : game.units) {
       if (o.dead || o.team === p.team || (wantsBuildings && o.kind === 'keep')) continue;
@@ -377,10 +382,11 @@ if (q.get('armed') === 'wall' && v0.player !== null) {
 
 if (flagOn('fxtest')) {
   // Every kind of effect at once, laid out in a grid round the middle of view 0's spot.
+  // &fxtest=new shows only the three newest factions' effects (their supers start at the keep).
   const f = v0.player !== null ? findFocus(v0.player) : { x: map.width / 2, y: map.height / 2 };
   const cx = f.x, cy = f.y, P = v0.player ?? 0;
-  const at = (i) => ({ x: cx - 390 + (i % 5) * 195, y: cy - 150 + Math.floor(i / 5) * 190 });
-  const list = [
+  const at = (i) => ({ x: cx - 450 + (i % 6) * 180, y: cy - 220 + Math.floor(i / 6) * 170 });
+  const older = [
     ['razed', { kind: 'barracks', owner: (P + 1) % game.players.length, by: P }], ['bounty', { player: P, amount: 75 }], ['built', { owner: P, kind: 'tower' }],
     ['march', { player: P, party: 0 }], ['death', { owner: P, retired: false }], ['heal', {}], ['boom', { kind: 'keg', r: 70 }],
     ['boom', { kind: 'meteor', r: 110 }], ['boom', { kind: 'quake', r: 140 }], ['boom', { kind: 'cannon', r: 60 }], ['boom', { kind: 'burst', r: 50 }],
@@ -389,6 +395,13 @@ if (flagOn('fxtest')) {
     ['super', { id: 'gerald', player: P }], ['super', { id: 'lunch', player: P }], ['super', { id: 'overgrowth', player: P }],
     ['super', { id: 'family', player: P }], ['super', { id: 'moonrise', player: P }], ['super', { id: 'shock', player: P }],
   ];
+  const newest = [
+    ['boom', { kind: 'puff', r: 55 }], ['hit', { kind: 'mud' }], ['hit', { kind: 'turnip' }], ['hit', { kind: 'net' }],
+    ['hit', { kind: 'stick' }], ['hit', { kind: 'puff' }], ['hit', { kind: 'glitter' }], ['hit', { kind: 'dragon' }],
+    ['hit', { kind: 'dragon', building: true }], ['action', { id: 'swarm', player: P }], ['action', { id: 'howl', player: P }],
+    ['action', { id: 'rainbow', player: P }], ['super', { id: 'chew', player: P }], ['super', { id: 'moon', player: P }], ['super', { id: 'mom', player: P }],
+  ];
+  const list = q.get('fxtest') === 'new' ? newest : [...older, ...newest];
   const events = [];
   list.forEach(([type, extra], i) => {
     const p = at(i);
@@ -404,7 +417,10 @@ if (flagOn('fxtest')) {
   });
   const z = at(5);
   events.push({ type: 'zap', fromX: z.x - 80, fromY: z.y, toX: z.x + 80, toY: z.y + 20 });
-  renderer.addEvents(events);
+  // Hits share a small budget, so they go in a few at a time.
+  const hits = events.filter((e) => e.type === 'hit');
+  renderer.addEvents(events.filter((e) => e.type !== 'hit'));
+  for (let i = 0; i < hits.length; i += 6) { renderer.fx.step(1 / 20, game); renderer.addEvents(hits.slice(i, i + 6)); }
   v0.flags.push({ x: cx + 60, y: cy + 60, t: 0.5, party: 0 }, { x: cx + 120, y: cy + 80, t: 0.5, party: 1 }, { x: cx + 180, y: cy + 60, t: 0.5, party: 2 }, { x: cx + 240, y: cy + 80, t: 0.5, party: null });
   v0.fixed = { x: cx, y: cy + 40 };
   notes.push('Effects test.');
@@ -417,20 +433,77 @@ if (flagOn('status')) {
   // Every status mark on show: the units nearest view 0's focus get one each, and one gets three.
   const f = findFocus(v0.follow);
   const near = game.units.filter((u) => !u.dead).sort((a, b) => Math.hypot(a.x - f.x, a.y - f.y) - Math.hypot(b.x - f.x, b.y - f.y));
-  const names = ['stun', 'root', 'slow', 'haste', 'cheer', 'weak', 'burn', 'mend', 'frog'];
-  near.slice(0, 27).forEach((u, i) => { const n = names[i % names.length]; u.status[n] = 5; });
-  if (near[27]) { near[27].status.slow = 5; near[27].status.burn = 5; near[27].status.weak = 5; }
-  if (near[28]) { near[28].status.frog = 5; near[28].status.burn = 5; }
+  const names = ['stun', 'root', 'slow', 'haste', 'cheer', 'weak', 'burn', 'mend', 'frog', 'fear'];
+  near.slice(0, 30).forEach((u, i) => { const n = names[i % names.length]; u.status[n] = 5; });
+  // The frightened run from the middle of it all.
+  for (const u of near) { u.fearX = f.x; u.fearY = f.y; }
+  if (near[30]) { near[30].status.slow = 5; near[30].status.burn = 5; near[30].status.weak = 5; }
+  if (near[31]) { near[31].status.frog = 5; near[31].status.burn = 5; }
+  // Caught in a Wrangler's net: rooted, and the net is what the effects remember.
+  if (near[32]) { near[32].status.root = 5; renderer.fx.nets.set(near[32].id, renderer.fx.clock); }
   v0.fixed = { x: f.x, y: f.y };
 }
+if (flagOn('newest')) {
+  // The three newest factions' special things, for every player of theirs, by that player's keep.
+  if (game.phase !== 'fight') game.skipTo('fight');
+  const near = (p) => { const k = game.buildingById(p.keep); return game.spots.filter((s) => game.canBuild(p.id, s.index)).sort((a, b) => Math.hypot(a.x - k.x, a.y - k.y) - Math.hypot(b.x - k.x, b.y - k.y)); };
+  // A building up at once: the one the player has of that kind, or a new one on the nearest free
+  // spot to the keep. The rules' own step finishes it.
+  const build = (p, kind) => {
+    let b = game.buildings.find((x) => !x.dead && x.owner === p.id && x.kind === kind);
+    if (!b) {
+      const spot = near(p)[0];
+      if (!spot) { notes.push(`No spot for ${p.faction}'s ${kind}.`); return null; }
+      game.unlock(p.id, 'all'); game.grant(p.id, 3000);
+      const res = game.command(p.id, { type: 'build', kind, spot: spot.index });
+      if (!res.ok) { notes.push(`No ${kind} for ${p.faction}: ${res.reason}.`); return null; }
+      b = game.buildings.find((x) => !x.dead && x.owner === p.id && x.kind === kind);
+    }
+    if (b && b.built < 1) { b.built = 0.999; b.hp = b.maxHp * 0.999; }
+    return b;
+  };
+  const foe = (p) => game.players.find((o) => o.team !== p.team && o.alive);
+  let mine = null;
+  for (const p of game.players) {
+    if (!['nutria', 'werewolves', 'mythical'].includes(p.faction)) continue;
+    const keep = game.buildingById(p.keep);
+    if (!keep) continue;
+    const front = { x: keep.x + (keep.x < map.width / 2 ? 260 : -260), y: keep.y + 60 };
+    const o = foe(p);
+    if (p.faction === 'nutria') {
+      build(p, 'special');
+      const wallow = build(p, 'special2');
+      spawnUnit(game, p.id, 'mama', front.x, front.y);
+      spawnUnit(game, p.id, 'capybara', front.x + 70, front.y + 30);
+      if (wallow && o) for (let i = 0; i < 3; i++) spawnUnit(game, o.id, 'conscript', wallow.x + 60 + i * 26, wallow.y + 40);
+    } else if (p.faction === 'werewolves') {
+      spawnUnit(game, p.id, 'sheep', front.x, front.y);
+      spawnUnit(game, p.id, 'alpha', front.x + 60, front.y + 20);
+    } else {
+      const sphinx = build(p, 'special2');
+      if (sphinx && o) for (let i = 0; i < 3; i++) spawnUnit(game, o.id, 'conscript', sphinx.x + 70 + i * 26, sphinx.y + 50);
+      const ph = spawnUnit(game, p.id, 'phoenix', front.x, front.y);
+      if (ph) kill(game, ph, o ? o.id : null);
+    }
+    if (p.id === v0.player || !mine) mine = { x: (keep.x + front.x) / 2, y: keep.y - 80 };
+  }
+  // Mama's first pup, and the Sphinx's riddle, come a step after they are up.
+  for (let s = 0; s < 0.2; s += DT) stepWorld(DT, true);
+  for (const u of game.units) if (!u.dead && u.type === 'mama') u.litterT = 999;
+  for (const b of game.buildings) if (!b.dead && b.def.traits.riddle) b.auraT = 0;
+  const newestT = num('newestT', 0.5);
+  for (let s = 0; s < newestT; s += DT) stepWorld(DT, true);
+  if (mine && !v0.fixed && !fixedCam) v0.fixed = mine;
+  notes.push('The newest factions\' things.');
+}
 if (flagOn('shots')) {
-  // One of every kind of shot, parked in mid-air in two rows, for looking at.
+  // One of every kind of shot, parked in mid-air in rows of seven, for looking at.
   const kinds = Object.keys(PROJECTILES);
   const cx = map.width / 2, cy = map.height / 2;
   kinds.forEach((kind, i) => {
-    const row = i < 7 ? 0 : 1, col = row ? i - 7 : i;
-    const x = cx - 330 + col * 110, y = cy - 40 + row * 170;
-    const p = launch(game, { kind, owner: i % game.players.length, team: 99, x, y, toX: x + 90, toY: y + (i % 3 - 1) * 20, dmg: 0, splash: kind === 'rock' && row ? 60 : 0 });
+    const row = Math.floor(i / 7), col = i % 7;
+    const x = cx - 330 + col * 110, y = cy - 120 + row * 130;
+    const p = launch(game, { kind, owner: i % game.players.length, team: 99, x, y, toX: x + 90, toY: y + (i % 3 - 1) * 20, dmg: 0, splash: kind === 'rock' && row === 1 ? 60 : 0 });
     if (!p) return;
     const t = 0.5;
     p.t = t; p.x = p.fromX + (p.toX - p.fromX) * t; p.y = p.fromY + (p.toY - p.fromY) * t;
@@ -478,6 +551,8 @@ if (flagOn('cast') && v0.player !== null) {
     if (d < bestD) { bestD = d; at = { x: u.x, y: u.y }; }
   }
   if (p.action.id === 'call') at = { x: f.x + 60, y: f.y + 60 };
+  // A swarm beside the fight, so its holes show.
+  if (p.action.id === 'swarm') at = { x: f.x + 170, y: f.y + 110 };
   p.action.cooldown = 0;
   if (game.phase !== 'fight') game.skipTo('fight');
   const res = game.command(p.id, { type: 'action', x: at.x, y: at.y });

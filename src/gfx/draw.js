@@ -1,4 +1,4 @@
-// The cartoon drawing kit. Every art file draws with this, so six factions look like one game.
+// The cartoon drawing kit. Every art file draws with this, so nine factions look like one game.
 //
 // ===================================================================================================
 // ART GUIDE. Read this first. It is short, and it will save you an afternoon.

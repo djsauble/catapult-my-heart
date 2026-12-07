@@ -15,7 +15,7 @@ import {
 } from '../draw.js';
 import {
   SKIN, GOLD, WOOD, DARKWOOD, ROPE, folk, along, idlePose, walkPose, throwPose,
-  beast, beastPose, saddleCloth, rock, stones, crenels, cone, gable, flagpole, rising, cracks, smoke,
+  beast, beastPose, saddleCloth, rock, stones, crenels, cone, gable, flagpole, rising, cracks, smoke, wallGate,
 } from './shared.js';
 
 // The Mythical palette.
@@ -2293,7 +2293,8 @@ export default {
     conscript: gnome, archer: pixie, veteran: bigfoot, mage: godmother, cavalry: unicorn, ram: minotaur, catapult: cyclops,
     phoenix, griffin, dragon: babyDragon,
   },
-  buildings: { keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, special: specialArt, special2: sphinxArt },
+  // The wall is the kit's storybook wall.
+  buildings: { keep: keepArt, barracks: barracksArt, tower: towerArt, mine: mineArt, special: specialArt, special2: sphinxArt, wall: wallGate('storybook') },
   currency,
   crest,
 };

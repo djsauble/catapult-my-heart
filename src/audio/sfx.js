@@ -439,6 +439,14 @@ export const SFX = {
     hiss(e, out, t + 0.02, { type: 'highpass', f: 7000, dur: 0.18, a: 0.03, vol: 0.06 });
     return 0.2;
   },
+  // Call Mom goes over: a warm whoosh of flame, rising as she passes, and a crackle or two left in
+  // the grass. Soft, like a big breath on a birthday cake, so a fight is still heard under her.
+  scorch: (e, out, t, o) => {
+    hiss(e, out, t, { f: 320 * r(o), to: 1150 * r(o), q: 0.6, dur: 0.46, a: 0.12, vol: 0.11 });
+    tone(e, out, t + 0.03, { f: 92 * r(o), to: 62, dur: 0.34, a: 0.07, vol: 0.05 });
+    for (let i = 0; i < 4; i++) hiss(e, out, t + 0.14 + e.rand() * 0.3, { type: 'highpass', f: 3600, dur: 0.008, vol: 0.05 });
+    return 0.48;
+  },
   heal: (e, out, t) => {
     [1319, 1760, 2093].forEach((f, i) => tone(e, out, t + i * 0.045, { f, dur: 0.18, vol: 0.12 }));
     return 0.3;
@@ -465,6 +473,14 @@ export const SFX = {
     tone(e, out, t + 0.05, { f: 1319 * r(o), to: 1397 * r(o), dur: 0.1, vol: 0.07 });
     tone(e, out, t + 0.14, { f: 1760 * r(o), to: 1865 * r(o), dur: 0.12, vol: 0.06 });
     return 0.27;
+  },
+  // A Phoenix, beaten, comes straight back: a flame catching and climbing, a harp run up, and one
+  // bright bell at the top. It has done this before. It still enjoys it.
+  reborn: (e, out, t, o) => {
+    hiss(e, out, t, { f: 420 * r(o), to: 2600 * r(o), q: 0.8, dur: 0.5, a: 0.2, vol: 0.15 });
+    [784, 988, 1175, 1568].forEach((f, i) => tone(e, out, t + 0.1 + i * 0.075, { type: 'triangle', f: f * r(o), dur: 0.26, vol: 0.11, a: 0.004 }));
+    bell(e, out, t + 0.42, 2093 * r(o), { dur: 0.4, vol: 0.08 });
+    return 0.82;
   },
 
   // ---- Blasts

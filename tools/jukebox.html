@@ -170,8 +170,8 @@
     ['Buttons and menus', ['ui_move', 'ui_pick', 'ui_back', 'denied', 'count', 'ready', 'coin', 'upgrade', 'recruit', 'order', 'alert', 'alert_keep']],
     ['Fighting', ['swing', 'thwack', 'bonk', 'thunk', 'twang', 'crossbow', 'toss', 'launch', 'cannon', 'bardnote', 'pop',
       'fwoosh', 'ice', 'tink', 'zap', 'sizzle', 'stink', 'wheee', 'boing', 'fwip', 'sparkle', 'ribbit', 'dodge', 'heal', 'poof', 'poof_big']],
-    ['More shots', ['sling', 'splat', 'thock', 'swish', 'netted', 'whirl', 'clack', 'huff', 'flick', 'glint'],
-      'Mud, turnips, and nets from the Nutria Tamers, sticks from the Werewolves, and glitter from the Mythical Creatures.'],
+    ['More shots', ['sling', 'splat', 'thock', 'swish', 'netted', 'whirl', 'clack', 'huff', 'flick', 'glint', 'scorch', 'reborn'],
+      'Mud, turnips, and nets from the Nutria Tamers, sticks from the Werewolves, and glitter from the Mythical Creatures. Then Mom, scorching whatever she flies over, and a Phoenix coming back.'],
     ['Buildings', ['hammer', 'built', 'thud', 'clonk', 'crumble', 'keep_fall']],
     ['Walls', ['wall_fall'], 'A gate goes up and takes hits like any building. When one falls, the whole wall comes down with it.'],
     ['Blasts', ['boom', 'keg', 'boom_big', 'rumble', 'burst', 'puff']],
@@ -271,7 +271,8 @@
   // A fight of a couple of hundred units, as events, frame by frame, rendered offline. Mages hex
   // and now and then make a frog, and in the middle of it all, a super goes off and a wall falls.
   // The volcano throws its fireballs, a party goes into a dungeon and comes out with treasure, and
-  // the Big Bad puffs now and then.
+  // the Big Bad puffs now and then. Mom flies over, scorching a crowd every half second or so, and
+  // a Phoenix comes back.
   // heard: every sound that got through the din at least once.
   async function measureBrawl({ seconds = 8, units = 200, music = 'volcano' } = {}) {
     const ctx = new OfflineAudioContext(2, RATE * seconds, RATE);
@@ -282,14 +283,21 @@
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
     const kinds = ['arrow', 'bolt', 'rock', 'acorn', 'fire', 'ice', 'spark', 'note', 'pod', 'log', 'goblin', 'stink', 'hex',
       'mud', 'turnip', 'net', 'stick', 'puff', 'glitter'];
-    // One unit in twenty is a frog just now, so the hexes that land on them say so.
-    const game = { players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'bot' }], unitById: (id) => ({ type: 'conscript', status: { frog: id % 20 === 0 ? 2 : 0 } }) };
+    // One unit in twenty is a frog just now, so the hexes that land on them say so. Unit 777 is a
+    // Phoenix that came back.
+    const game = { players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'bot' }],
+      unitById: (id) => (id === 777 ? { type: 'phoenix', status: { frog: 0 }, reborn: true } : { type: 'conscript', status: { frog: id % 20 === 0 ? 2 : 0 } }) };
     // News, by the frame it comes in: [share of the way through, frames after that, events].
     const news = new Map();
     for (const [share, later, evs] of [
       [0.1, 0, [0, 1, 2].map((i) => ({ type: 'hazard', kind: 'fireballs', phase: 'warn', x: 100 + i * 50, y: 100, r: 100 }))],
       [0.1, 150, [0, 1, 2].map((i) => ({ type: 'boom', kind: 'fireball', x: 100 + i * 50, y: 100, r: 100 }))],
       [0.3, 0, [{ type: 'super', player: 0, id: 'shock', x: 1, y: 1 }]],
+      [0.5, 0, [{ type: 'super', player: 1, id: 'mom', x: 1, y: 1 }]],
+      // Mom on her way: a crowd of six scorched every 25 frames, five times, and a building.
+      ...[1, 2, 3, 4, 5].map((k) => [0.5, k * 25, [...[0, 1, 2, 3, 4, 5].map((i) => ({ type: 'hit', x: 100, y: 100, kind: 'dragon', target: 900 + k * 10 + i, building: false, dmg: 80 })),
+        ...(k === 3 ? [{ type: 'hit', x: 100, y: 100, kind: 'dragon', target: 999, building: true, dmg: 140 }] : [])]]),
+      [0.55, 0, [{ type: 'death', unit: 776, owner: 1, faction: 'mythical', unitType: 'phoenix', x: 1, y: 1, by: 0 }, { type: 'spawn', unit: 777, owner: 1, x: 1, y: 1 }]],
       [0.45, 0, [3, 4, 5, 6].map((unit) => ({ type: 'dungeon', phase: 'enter', dungeon: 0, player: 0, unit, x: 1, y: 1 }))],
       [0.6, 0, [{ type: 'breach', zone: 1, owner: 1, by: 0, x: 1, y: 1, r: 130 }]],
       [0.8, 0, [{ type: 'dungeon', phase: 'loot', dungeon: 0, player: 0, loot: 'gold', amount: 220, x: 1, y: 1 }]],

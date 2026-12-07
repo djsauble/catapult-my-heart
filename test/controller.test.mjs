@@ -911,6 +911,30 @@ test('an action with a ring that catches nobody says so', () => {
   assert.equal(v.toasts.length, 0, 'somebody was in it: nothing to say');
 });
 
+test('a ring that mends friends (Rainbow) catches them too, and one that catches nobody says where it goes', () => {
+  const { c, v, p, game } = setup({ factions: ['mythical', 'orcs'] });
+  p.action.cooldown = 0;
+  aimAt(c, 700, 1100);
+  c.update(press('a'), 1 / 60);
+  assert.ok(p.action.cooldown > 0, 'it was used');
+  assert.equal(lastToast(v), UI_WORDS.caught('Rainbow', true));
+  assert.match(lastToast(v), /Aim it at a fight\.$/);
+  v.toasts.length = 0;
+  spawnUnit(game, 0, 'conscript', 720, 1100, {});
+  p.action.cooldown = 0;
+  c.update(press('a'), 1 / 60);
+  assert.ok(p.action.cooldown > 0);
+  assert.equal(v.toasts.length, 0, 'a friend under it: nothing to say');
+});
+
+test('"a" or "an" goes by how a name sounds: a Unicorn, an Alpha', () => {
+  assert.equal(HINT_WORDS.recruit('Unicorn'), 'Add a Unicorn to a party');
+  assert.equal(HINT_WORDS.recruit('Alpha'), 'Add an Alpha to a party');
+  assert.equal(HINT_WORDS.build('Acorn Hoard'), 'Build an Acorn Hoard here');
+  assert.equal(HINT_WORDS.pickNamed('Hedgehog'), 'Pick a Hedgehog');
+  assert.equal(HINT_WORDS.pickNamed('Ogre'), 'Pick an Ogre');
+});
+
 test('a barracks says which road it sends its troops down when it is built, pointed, or told to feed a party', () => {
   const { c, v, game } = setup();
   assert.ok(game.command(0, { type: 'build', kind: 'barracks', spot: 0 }).ok);
@@ -1329,7 +1353,8 @@ test('the super\'s button: silent while locked; at the cursor when ready; "not y
   assert.equal(v.toasts[v.toasts.length - 1].kind, 'no');
   // A super that lands at the cursor says "here", but only where it would catch something: at home
   // it says where to point it, and the button is refused, not spent (it would be minutes coming back).
-  for (const [faction, words] of [['dwarves', 'Gerald here'], ['woodland', 'Overgrowth here'], ['elementals', 'Static Shock']]) {
+  // Call Mom flies from home over the cursor: from home toward home, she would find nobody.
+  for (const [faction, words] of [['dwarves', 'Gerald here'], ['woodland', 'Overgrowth here'], ['mythical', 'Call Mom here'], ['elementals', 'Static Shock']]) {
     const t = setup({ factions: [faction, 'men'] });
     t.game.unlock(0, 'super');
     const keep = t.game.buildingById(t.game.players[1].keep);
@@ -1341,11 +1366,12 @@ test('the super\'s button: silent while locked; at the cursor when ready; "not y
     t.c.update(press('super'), 1 / 60);
     const went = t.game.takeEvents().some((e) => e.type === 'super');
     if (faction === 'elementals') { assert.ok(went, 'Static Shock works from anywhere'); continue; }
-    assert.ok(hintFor(t.v, t.game).some((h) => h.buttons[0] === 'super' && h.text === HINT_WORDS.fireAt(words.replace(' here', ''))), `${faction} at home: ${lineOf(t.v, t.game)}`);
+    const name = words.replace(' here', ''), flies = faction === 'mythical';
+    assert.ok(hintFor(t.v, t.game).some((h) => h.buttons[0] === 'super' && h.text === (flies ? HINT_WORDS.fireOver(name) : HINT_WORDS.fireAt(name))), `${faction} at home: ${lineOf(t.v, t.game)}`);
     assert.ok(!went, `${faction} at home: not spent`);
     assert.equal(t.p.super.cooldown, 0);
     assert.equal(t.p.stats.supers, 0);
-    assert.equal(lastToast(t.v), UI_WORDS.superMisses(words.replace(' here', '')));
+    assert.equal(lastToast(t.v), flies ? UI_WORDS.superMissesWay(name) : UI_WORDS.superMisses(name));
     assert.ok(t.sounds.includes('denied'));
   }
 });
@@ -1386,17 +1412,46 @@ test('RT on the super\'s badge picks it up; RT on the map sets it off; LT puts i
 });
 
 test('a super that works anywhere goes off from its badge at once: no "Aim", no "here", no target', () => {
-  const { c, v, game } = setup({ factions: ['orcs', 'men'] });
+  for (const faction of ['orcs', 'nutria', 'werewolves']) {
+    const { c, v, game } = setup({ factions: [faction, 'men'] });
+    const s = FACTIONS[faction].super;
+    game.unlock(0, 'super');
+    cursorAt(c, 900, 380);
+    assert.deepEqual(v.hoverHud, { type: 'super' });
+    assert.deepEqual(rtMeaning(v, game), { kind: 'aimSuper' });
+    assert.match(lineOf(v, game), new RegExp(`\\[rt\\] ${s.name}(   |$)`));
+    game.takeEvents();
+    c.update(press('rt'), 1 / 60);
+    assert.ok(game.takeEvents().some((e) => e.type === 'super' && e.id === s.id), `${s.name} went`);
+    assert.equal(v.aiming, false);
+    assert.equal(v.aimingSuper, false);
+  }
+});
+
+test('Call Mom is aimed: RT on her badge picks her up, and she flies only where she would find somebody', () => {
+  const { c, v, game, p } = setup({ factions: ['mythical', 'men'] });
   game.unlock(0, 'super');
   cursorAt(c, 900, 380);
-  assert.deepEqual(v.hoverHud, { type: 'super' });
-  assert.deepEqual(rtMeaning(v, game), { kind: 'aimSuper' });
-  assert.match(lineOf(v, game), /\[rt\] The Whole Family(   |$)/);
+  assert.match(lineOf(v, game), /\[rt\] Aim Call Mom/);
+  c.update(press('rt'), 1 / 60);
+  assert.equal(v.aimingSuper, true, 'in hand, not flown at whatever is under her badge');
+  assert.equal(p.super.cooldown, 0);
+  // Behind her own keep, away from everyone: refused, not spent.
+  const home = game.buildingById(p.keep);
+  aimAt(c, home.x + 300, home.y);
+  assert.match(lineOf(v, game), /^\[rt\] Call Mom, over some enemies/);
   game.takeEvents();
   c.update(press('rt'), 1 / 60);
-  assert.ok(game.takeEvents().some((e) => e.type === 'super' && e.id === 'family'), 'it went');
-  assert.equal(v.aiming, false);
+  assert.ok(!game.takeEvents().some((e) => e.type === 'super'));
+  assert.equal(lastToast(v), UI_WORDS.superMissesWay('Call Mom'));
+  // An enemy out in the field, past the cursor but under her way, is somebody.
+  spawnUnit(game, 1, 'conscript', home.x + 450, home.y + 30, {});
+  assert.match(lineOf(v, game), /^\[rt\] Call Mom here/);
+  c.update(press('rt'), 1 / 60);
+  const ev = game.takeEvents().find((e) => e.type === 'super');
+  assert.ok(ev && ev.id === 'mom', 'she went');
   assert.equal(v.aimingSuper, false);
+  assert.ok(game.areas.some((a) => a.kind === 'dragon'));
 });
 
 test('with the super in hand, only its badge wears the lime "in hand" border, not the action\'s', () => {
@@ -1571,7 +1626,7 @@ test('the spectator follows a marching party when nobody is fighting', () => {
 // every font it is asked for.
 // ------------------------------------------------------------------------------------------------
 
-import { createHud, hudScale, isCompact, isNarrow } from '../src/ui/hud.js';
+import { createHud, hudScale, isCompact, isNarrow, unitNote } from '../src/ui/hud.js';
 import { drawGlyph, glyphWidth } from '../src/ui/glyphs.js';
 
 function fakeCtx() {
@@ -1630,6 +1685,30 @@ test('the info boxes never cut their words short: every card, the action, and th
         c.view.hoverHud = { type };
         assert.ok(said().includes(desc), `${f.name} ${type} at ${W}x${H}`);
       }
+    }
+  }
+});
+
+test('the newest factions\' special units each say what their numbers do not show, whole in a big window', () => {
+  // A net, little ones, mending, a pack, sneaking, a second go, flying, and fire.
+  const want = { wrangler: /net/, mama: /Little ones/, capybara: /Mends friends/, alpha: /hit harder/, sheep: /till it bites/, phoenix: /Comes back once/, griffin: /Flies over walls/, dragon: /on fire/ };
+  const map = MAPS.meadow;
+  const hud = createHud();
+  for (const faction of ['nutria', 'werewolves', 'mythical']) {
+    const f = FACTIONS[faction];
+    const game = createGame({ map, seed: 1, players: map.slots.map((s, i) => ({ slot: i, faction: i ? 'men' : faction, kind: i ? 'bot' : 'human' })) });
+    game.unlock(0, 'all');
+    const c = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: 1920, h: 1080 }, hud, coach: false });
+    for (const key of f.unitOrder.filter((k) => f.units[k].base === null)) {
+      const u = f.units[key];
+      const note = unitNote(u);
+      if (want[key]) assert.match(note, want[key], `${u.name}: "${note}"`);
+      assert.ok(note, `${u.name} has a note`);
+      c.arm('unit', key);
+      const { ctx, texts } = fakeCtx();
+      hud.draw(ctx, c.view, game, 1, { views: [c.view] });
+      assert.ok(texts.some((t) => t.str === note), `${u.name}'s note, whole, at 1920x1080`);
+      assert.ok(texts.some((t) => t.str === u.name), `${u.name}'s name, whole, at 1920x1080`);
     }
   }
 });

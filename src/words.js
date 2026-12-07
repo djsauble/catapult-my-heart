@@ -52,7 +52,7 @@ export const REFUSALS = {
   // Walls: a wall goes around a zone you own, and only one to a zone.
   zone: () => 'You can only wall a zone you own.',
   walled: () => 'That zone has a wall already.',
-  // Call to Arms, pointed inside somebody else's wall.
+  // Call to Arms or the Nutria Swarm, pointed inside somebody else's wall.
   wall: () => 'Their wall is in the way. Try outside it.',
   bad: () => 'That did not work.',
 };
@@ -159,6 +159,39 @@ export const FACTION_BARKS = {
     couch: ['Sorry about the scorch mark.', 'Is it fireproof?', 'Comfy rock.'],
     idle: ['Hum.', 'Glow.', 'Smolder.'],
   },
+  // Folksy, and very proud of their rodents.
+  nutria: {
+    march: ['Mind the mud.', 'This way, nutria. This way.', 'Squelch, squelch.', 'Finest rodents in the county.'],
+    fight: ['Sic them, Doris.', 'Mind the teeth.', 'They bite. I raised them right.', 'Have a nibble.'],
+    hurt: ['Well, shoot.', 'My good waders.', 'That smarts.'],
+    poof: ['Back to the bayou.', 'Gone fishing.', 'Somebody feed the nutria.'],
+    capture: ['Good mud here.', 'The nutria like it. We stay.', 'Dig a pond right there.'],
+    win: ['Carrots for everybody.', 'Proudest day of my life. Almost.', 'The nutria knew all along.'],
+    couch: ['The nutria are on your couch. Sorry.', 'We wiped our feet. Mostly.', 'Got a bathtub?'],
+    idle: ['Whittling.', 'Fine day for a swamp.', 'Who counted the nutria? Count again.'],
+  },
+  // Polite, and easily distracted by sticks. Big dogs at heart.
+  werewolves: {
+    march: ['Pardon us. Coming through.', 'Is that a stick?', 'Is it time for a walk?', 'Heel. Please.'],
+    fight: ['Terribly sorry about this.', 'Grr. Politely.', 'Woof. Pardon me.', 'I do beg your pardon.'],
+    hurt: ['Yelp.', 'Oh, how rude.', 'Not the ears.'],
+    poof: ['Back to my rug by the fire.', 'Wake me for biscuits.', 'Good night, everyone.'],
+    capture: ['Lovely spot for a nap.', 'I shall dig a hole here.', 'Smells like home. And squirrels.'],
+    win: ['Good dogs, all of us.', 'Biscuits for everyone.', 'Who is a good pack? We are.'],
+    couch: ['We are not allowed on the couch.', 'Just this once.', 'Sorry about the fur.'],
+    idle: ['Was that a stick?', 'Was that a squirrel?', 'Did someone say walk?'],
+  },
+  // Faintly offended that anyone doubts them.
+  mythical: {
+    march: ['Yes, we are real.', 'Stop staring.', 'No pictures, please.', 'We exist. Write it down.'],
+    fight: ['Believe this.', 'Real enough for you?', 'How dare you doubt us.', 'Sparkle.'],
+    hurt: ['That was uncalled for.', 'I felt that. Because I am real.', 'Mind the sparkles.'],
+    poof: ['Back to the storybook.', 'Off to the end of the rainbow.', 'I was never here.'],
+    capture: ['Mark it on the map. In ink.', 'A real place, for real creatures.', 'Ours. Believe it.'],
+    win: ['Told you we were real.', 'Happily ever after.', 'Now do you believe us?'],
+    couch: ['Your couch is very ordinary.', 'Mind the horn.', 'Is there a softer cloud?'],
+    idle: ['Nobody believes me.', 'Polishing my horn.', 'I am not a myth. I am a creature.'],
+  },
 };
 
 // One line for a unit to shout. kind is a key of BARKS. n is any number from 0 to 1 that picks the line.
@@ -217,6 +250,19 @@ export const FLOATERS = {
   frog: ['Ribbit.', 'Croak.', 'Oh no. Ribbit.'],
   gerald: ['Gerald.', 'Hello, Gerald.'],
   lunch: ['Nom.', 'Crunch.', 'Saved by a sandwich.'],
+  // The three newest factions: their actions and supers going off, a unit running from a Howl, a
+  // Phoenix back for a second go, units stopped by the Sphinx's riddle, Call Mom flying over, and a
+  // Wolf in Sheep's Clothing found out.
+  swarm: ['Nutria.', 'So many nutria.', 'Who left the pond open?'],
+  howl: ['Awoo.', 'Awoooo.', 'Aroo?'],
+  rainbow: ['Ooh.', 'Pretty.', 'Double rainbow.'],
+  chew: ['Chomp.', 'Nom nom nom.', 'Crunch time.'],
+  moon: ['Night o\'clock.', 'Big moon.', 'Awoo.'],
+  fear: ['Eep.', 'Nope.', 'Not today.'],
+  reborn: ['Ta-da.', 'Back again.', 'Not done yet.'],
+  riddle: ['Hmm.', 'Wait, what?', 'Is it a towel?'],
+  mom: ['Hi, Mom.', 'Mom.', 'Is that Mom?'],
+  unmasked: ['Baa?', 'Surprise.', 'Not a sheep.'],
 };
 
 // One floating word. n is any number from 0 to 1.
@@ -231,7 +277,7 @@ export function floater(kind, n = 0) {
 export const TITLE = 'Catapult My Heart';
 
 // One line, under the title.
-export const TEASE = 'Six factions want the concert. Only one gets it. The band is terrible.';
+export const TEASE = 'Nine factions want the concert. Only one gets it. The band is terrible.';
 
 // Why anyone is fighting at all.
 export const PREMISE = 'The Catapults are the worst band in the land. Everybody loves them anyway. '
@@ -283,6 +329,11 @@ export const TIPS = [
   `After round ${RULES.superRound}, the first card is a super, till you take it. [Back] or [R] sets it off at the cursor. Then it needs a long rest.`,
   'Mages throw hexes. Anyone they hit may burn, slow down, hit softer, or turn into a frog.',
   'A frog cannot walk, fight, or dodge. It gets better soon. It is mostly embarrassed.',
+  // One each for the three newest factions.
+  'The Nutria Swarm pops up wherever you point, except inside somebody else\'s wall. The nutria bite, then wander off.',
+  'A Howl sends enemies running away for a moment. They walk back once they calm down.',
+  'Nobody notices a Wolf in Sheep\'s Clothing till it bites. After that, everybody does.',
+  'Call Mom flies from your keep over the cursor and on past it. Point her where the enemy is thickest.',
 ];
 
 // A tip for a whole number n. The same n gives the same tip.

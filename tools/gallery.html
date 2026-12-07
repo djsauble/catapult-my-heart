@@ -41,7 +41,7 @@
 //   ?faction=kit     the shared kit (src/gfx/art/shared.js): every wall material's gate and pieces,
 //                    rings of pieces round a zone, each faction's wall as the game draws it, and the
 //                    frog. ?only=hedge shows one material. ?gates=0 leaves the gates out of the rings.
-//   ?check=1         the box check: every cached picture of ?faction (or all six with ?faction=all),
+//   ?check=1         the box check: every cached picture of ?faction (or all nine with ?faction=all),
 //                    drawn with room to spare, and a list of any ink that pokes out of its box.
 //                    Spills are printed with console.error, so tools/shot.mjs exits 1 when there are any.
 //                    window.boxCheckDone is a promise of { spills, notes, checked, ms }.
@@ -83,16 +83,28 @@ document.body.style.color = ink;
 
 // Names from the spec, so labels say what a player will see.
 const NAMES = {
-  men: { conscript: 'Militia', archer: 'Bowman', ram: 'Battering Ram', catapult: 'Catapult', cavalry: 'Horseman', pikeman: 'Pikeman', knight: 'Knight', bard: 'Bard', keep: 'the Castle', barracks: 'Barracks', tower: 'Watch Tower', mine: 'Gold Mine', special: 'Market' },
-  elves: { conscript: 'Glade Guard', archer: 'Longbow', ram: 'Root Ram', catapult: 'Seed Slinger', cavalry: 'Stag Rider', bladedancer: 'Blade Dancer', longshot: 'Longshot', treesinger: 'Treesinger', keep: 'the Great Tree', barracks: 'Bower', tower: 'Lookout Bough', mine: 'Petal Garden', special: 'Moonwell' },
-  dwarves: { conscript: 'Axebeard', archer: 'Crossbeard', ram: 'Iron Goat', catapult: 'Boulder Chucker', cavalry: 'Boar Rider', shieldbeard: 'Shieldbeard', kegrunner: 'Keg Runner', clanker: 'Clanker', keep: 'the Hall Under the Hill', barracks: 'Mead Hall', tower: 'Ballista Post', mine: 'Deep Dig', special: 'Bombard' },
-  orcs: { conscript: 'Grunt', archer: 'Rock Lobber', ram: 'Big Log', catapult: 'Flinger', cavalry: 'Hog Rider', berserker: 'Berserker', goblinstack: 'Three Goblins in a Coat', ogre: 'Ogre', goblin: 'Goblin', keep: 'the Big Hut', barracks: 'Mud Pit', tower: 'Lobber Perch', mine: 'Tooth Quarry', special: 'War Drums' },
-  woodland: { conscript: 'Hedgehog', archer: 'Squirrel', ram: 'Ram', catapult: 'Beaver Flinger', cavalry: 'Fox Rider', bear: 'Bear', skunk: 'Skunk', ent: 'Old Mossy', keep: 'the Great Oak', barracks: 'Burrow', tower: 'Owl Roost', mine: 'Acorn Hoard', special: 'Beehive' },
-  elementals: { conscript: 'Pebble', archer: 'Ember', ram: 'Boulder', catapult: 'Lava Lobber', cavalry: 'Gale', frostling: 'Frostling', magmabrute: 'Magma Brute', stormcaller: 'Stormcaller', keep: 'the Standing Stones', barracks: 'Summoning Ring', tower: 'Flame Pillar', mine: 'Spark Well', special: 'Storm Spire' },
+  men: { conscript: 'Militia', archer: 'Bowman', veteran: 'Veteran', mage: 'Wizard', ram: 'Battering Ram', catapult: 'Catapult', cavalry: 'Horseman', pikeman: 'Pikeman', knight: 'Knight', bard: 'Bard',
+    keep: 'the Castle', barracks: 'Barracks', tower: 'Watch Tower', mine: 'Gold Mine', wall: 'Castle Wall', special: 'Market', special2: 'Snack Bar' },
+  elves: { conscript: 'Glade Guard', archer: 'Longbow', veteran: 'Oakshield', mage: 'Moonweaver', ram: 'Root Ram', catapult: 'Seed Slinger', cavalry: 'Stag Rider', bladedancer: 'Blade Dancer', longshot: 'Longshot', treesinger: 'Treesinger',
+    keep: 'the Great Tree', barracks: 'Bower', tower: 'Lookout Bough', mine: 'Petal Garden', wall: 'Thorn Hedge', special: 'Moonwell', special2: 'Fletchery' },
+  dwarves: { conscript: 'Axebeard', archer: 'Crossbeard', veteran: 'Graybeard', mage: 'Runebeard', ram: 'Iron Goat', catapult: 'Boulder Chucker', cavalry: 'Boar Rider', shieldbeard: 'Shieldbeard', kegrunner: 'Keg Runner', clanker: 'Clanker', gerald: 'Gerald',
+    keep: 'the Hall Under the Hill', barracks: 'Mead Hall', tower: 'Ballista Post', mine: 'Deep Dig', wall: 'Stone Wall', special: 'Bombard', special2: 'Mason\'s Hut' },
+  orcs: { conscript: 'Grunt', archer: 'Rock Lobber', veteran: 'Bruiser', mage: 'Shaman', ram: 'Big Log', catapult: 'Flinger', cavalry: 'Hog Rider', berserker: 'Berserker', goblinstack: 'Three Goblins in a Coat', ogre: 'Ogre', goblin: 'Goblin',
+    keep: 'the Big Hut', barracks: 'Mud Pit', tower: 'Lobber Perch', mine: 'Tooth Quarry', wall: 'Spiky Fence', special: 'War Drums', special2: 'Rude Totem' },
+  woodland: { conscript: 'Hedgehog', archer: 'Squirrel', veteran: 'Badger', mage: 'Wise Toad', ram: 'Ram', catapult: 'Beaver Flinger', cavalry: 'Fox Rider', bear: 'Bear', skunk: 'Skunk', ent: 'Old Mossy',
+    keep: 'the Great Oak', barracks: 'Burrow', tower: 'Owl Roost', mine: 'Acorn Hoard', wall: 'Bramble Ring', special: 'Beehive', special2: 'Scarecrow' },
+  elementals: { conscript: 'Pebble', archer: 'Ember', veteran: 'Crag', mage: 'Wisp', ram: 'Boulder', catapult: 'Lava Lobber', cavalry: 'Gale', frostling: 'Frostling', magmabrute: 'Magma Brute', stormcaller: 'Stormcaller',
+    keep: 'the Standing Stones', barracks: 'Summoning Ring', tower: 'Flame Pillar', mine: 'Spark Well', wall: 'Ring of Rocks', special: 'Storm Spire', special2: 'Humming Crystal' },
+  nutria: { conscript: 'Swamp Hand', archer: 'Mud Slinger', veteran: 'Head Tamer', mage: 'Bog Witch', ram: 'Gnaw Gang', catapult: 'Turnip Tosser', cavalry: 'Nutria Rider', wrangler: 'Wrangler', mama: 'Mama Nutria', capybara: 'Capybara', nutria: 'Wild Nutria', pup: 'Pup',
+    keep: 'the Big Lodge', barracks: 'Bait Shack', tower: 'Mud Tower', mine: 'Carrot Patch', wall: 'Reed Fence', special: 'Nutria Hutch', special2: 'Mud Wallow' },
+  werewolves: { conscript: 'Scruff', archer: 'Stick Flinger', veteran: 'Graymuzzle', mage: 'Moon Gazer', ram: 'Door Knocker', catapult: 'Howlitzer', cavalry: 'Night Runner', alpha: 'Alpha', sheep: 'Wolf in Sheep\'s Clothing', bigbad: 'Big Bad',
+    keep: 'the Creaky Manor', barracks: 'Kennel Club', tower: 'Howling Post', mine: 'Biscuit Bakery', wall: 'Picket Fence', special: 'Moon Dial', special2: 'Dog Groomer' },
+  mythical: { conscript: 'Gnome', archer: 'Pixie', veteran: 'Bigfoot', mage: 'Fairy Godmother', ram: 'Minotaur', catapult: 'Cyclops', cavalry: 'Unicorn', phoenix: 'Phoenix', griffin: 'Griffin', dragon: 'Baby Dragon',
+    keep: 'the Storybook Castle', barracks: 'Fairy Ring', tower: 'Cloud Perch', mine: 'Rainbow\'s End', wall: 'Storybook Wall', special: 'Wishing Well', special2: 'Sphinx' },
 };
 const nameOf = (f, k) => (NAMES[f] && NAMES[f][k]) || k;
 const COMMON = ['conscript', 'archer', 'veteran', 'mage', 'cavalry', 'ram', 'catapult'];
-// Units in panel order: the five common ones, then the specials, then anything extra (goblins).
+// Units in panel order: the seven common ones, then the specials, then anything extra (goblins, pups).
 function unitKeys(f) {
   const keys = Object.keys((S && S.FACTION_ART[f] && S.FACTION_ART[f].units) || {});
   return [...COMMON.filter((k) => keys.includes(k)), ...keys.filter((k) => !COMMON.includes(k))];

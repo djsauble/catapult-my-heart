@@ -40,13 +40,23 @@
 // that road, and a wave sent at a walled keep brings more siege. A party held at a gate knocks on it
 // (the rules see to that) while the rest of the brain gets on with things.
 //
+// The action goes where it does the most good (ACTION_SPOTS below, and actionSpot for the rest):
+// most on the crowd its own units are fighting, Call to Arms beside them, Frenzy anywhere once
+// enough are fighting, the Nutria Swarm on shooters and siege (theirs cannot hit back much) or on a
+// mine with few to guard it, but never inside an enemy wall, the Howl on a crowd about to hit its
+// own (from their side, so they run away from them) or on the defenders of a gate it is knocking on,
+// and the Rainbow on its own crowd in a fight, where the most of them are hurt.
+//
 // Supers: a brain takes the super's card nearly every time, and sets it off when that super's own
 // moment comes (SUPER_RULES below): Moonrise when many on its side are hurt, Gerald on the enemy
 // buildings worth most to knock about, Packed Lunch when a big fight goes badly or a push is at a
 // keep, The Whole Family when a wave has just set off or the keep is in trouble, Overgrowth on the
-// shooters a push is about to meet, and Static Shock when many enemies are fighting. Like the action,
-// it gets less fussy the longer the super waits. Easy seldom thinks of it, and then sets it off at
-// the first thing that looks a bit like the moment, wherever its eye falls.
+// shooters a push is about to meet, Static Shock when many enemies are fighting, The Big Chew when
+// its units are knocking on buildings (a gate or a keep most of all), Full Moon when a big fight
+// starts or a push reaches a keep, and Call Mom along the line from home that passes over the most
+// enemies and their buildings. Like the action, it gets less fussy the longer the super waits. Easy
+// seldom thinks of it, and then sets it off at the first thing that looks a bit like the moment,
+// wherever its eye falls.
 //
 // Styles (adopt's `style`): 'balanced' (the default), 'rush' (early, small, and often), and
 // 'turtle' (towers, mines, and one big wave late).
@@ -58,10 +68,11 @@
 //   3. picks a target: the weakest enemy keep, the one its friends are already hitting (easy would
 //      rather visit someone else)
 //   4. zones: sends party B to take a zone when that looks safe (never one walled against it)
-//   5. spends: the special buildings, mines, barracks, towers, a wall, then units for its parties
+//   5. spends: the special buildings, mines, barracks, towers, a wall, then units for its parties.
+//      Each special building goes where it works (SPECIAL_AT and SPECIAL2_AT below)
 //   6. marches: a full party goes down a route, in waves you can see coming
 //   7. points its barracks: feeding a party while money is short, down a road when it is not
-//   8. uses its action, where its own units are fighting a crowd
+//   8. uses its action, where it does the most good (see above)
 //   9. sets off its super, when that super's moment has come
 // In the intermission it picks a card at once.
 //
@@ -183,9 +194,11 @@ function tuning(t, difficulty) {
 
 // A Skunk's cloud is help, not harm, and it does not add up when there are many: a party wants one,
 // like a healer or a Bard. Counted as a shooter, it was bought only as one of a party's first two.
+// A Wrangler's net is the same: help, and many of them all net the same foe, the nearest. Counted
+// as a shooter, its little harm made it worth under half a Mud Slinger, and it was never bought.
 function roleOf(def) {
   if (def.traits.keg) return 'keg';
-  if (def.tags.includes('support') || def.traits.cheerAura || def.traits.healer || def.traits.stink) return 'support';
+  if (def.tags.includes('support') || def.traits.cheerAura || def.traits.healer || def.traits.stink || def.traits.net) return 'support';
   if (def.tags.includes('siege')) return 'siege';
   if (def.range > 0) return 'ranged';
   return 'front';
@@ -197,12 +210,61 @@ const QUALITY = new Map();
 // staged fights for the money. A chain counts each jump, at its falloff. A hex (the Mage's) puts a
 // burn, a slow, a weak, or now and then a frog on everyone its shot hurts, on top of its splash.
 const SPLASH_WORTH = 1.6, BIG_WORTH = 0.25, COAT_WORTH = 1.5, CHAIN_WORTH = 0.7, BURN_WORTH = 1.4, HEX_WORTH = 1.3;
+// Mama Nutria's pups are more bodies, on and on, like a Coat's goblins: three at a time, free, and
+// taking no room, which makes her about twice what she is alone once her litter is out (a staged
+// fight starts her with none), less a little, since pups are small. At 1.5, nutria bots with every
+// card bought her in none of six whole games, behind their Capybaras. A Capybara's mending is an
+// aura, like a Magma Brute's burn, but on friends. A Phoenix's second go is more health (which counts
+// square-rooted, like all health). A Griffin goes over walls, and over the buildings in its way.
+// Unrated, they were bought by hardly any bot that took their cards, and the Phoenix by none. A Wolf
+// in Sheep's Clothing walks up to the front line unseen, towers and all, and gets its first bite in.
+// (Staged fights rate Mama Nutria, the Capybara, and the Griffin poorly for their money. These say
+// what their tricks are worth, not that the bots should buy more of them than that.)
+const LITTER_WORTH = 1.8, MEND_WORTH = 1.4, FLY_WORTH = 1.3, SNEAKY_WORTH = 1.15;
+// An aura that works on a whole party is worth most to the first in it (chooseUnit): an Alpha's
+// pack aura does not stack at all, and a second Capybara mends the same friends as the first.
+// Staged fights of one kind alone have few friends to help, and rated them poorly. Rated on their
+// plain numbers, Alphas were under 2% of what werewolf bots spent, and nutria bots that had every
+// card went whole games without a Capybara.
+const AURA_FIRST = 1.35;
+// A Griffin flies over a wall that holds the rest of its party at a gate, on to the keep: in a wave
+// sent at a walled keep, it is worth this much more (chooseUnit).
+const FLY_WALL = 1.2;
+// Every trait a unit someone can buy may have, weighed in quality(), roleOf(), chooseUnit(), or
+// counter(), or on purpose nowhere: boom and ignite only say how a splash looks and stings, the
+// Pikeman's reach is a little more arm, and the siege traits go with the siege share. A unit with a
+// trait not here is shopped for as if it had none, so test/bots.test.mjs checks that there is none.
+export const SHOPPER_TRAITS = new Set([
+  'splash', 'dodge', 'charge', 'berserk', 'coat', 'chain', 'chill', 'burnAura', 'hex', 'litter', 'mendAura',
+  'reborn', 'flies', 'keg', 'healer', 'cheerAura', 'stink', 'net', 'bonus', 'resist',
+  'boom', 'ignite', 'reach', 'buildingsOnly', 'prefersBuildings', 'minRange', 'packAura', 'sneaky',
+]);
 // How much more a rider is worth against shooters and siege, times their share of the enemy army.
 // Was 1.4: riders were bought in droves, ran ahead of their parties, and the cavalry card lost games.
 const RIDER_WORTH = 0.7;
 // Walls in the way: the extra share of siege in a wave sent at a walled keep, and what an enemy wall
 // on a road counts against it, next to a tower's 0.6.
 const WALL_SIEGE = 0.1, WALL_ROAD = 0.8;
+// The new actions (ACTION_SPOTS). How far round a crowd a Nutria Swarm counts it, as the other
+// actions with a circle do (its nutria notice a fight from farther, 190, but counted from 180 its
+// middle fell between crowds, and nutria bots won 18% of their games against the six, not 38%); the
+// most a mine's guards may be worth for the swarm to call on it; and how much more a shooter or
+// helper is worth to it than a front line (siege a quarter more again). How much farther than the
+// Howl's circle a brain looks for its own units, to howl from their side; and how much more the Howl
+// is worth on the defenders of a gate or keep its units are knocking on. And what dazzling an enemy
+// is worth, as a share of it.
+const SWARM_REACH = 108, SWARM_GUARDS = 120, SWARM_SOFT = 1.3, HOWL_SIDE = 150, HOWL_GATE = 1.3, RAINBOW_DAZZLE = 0.25;
+// The share of The Big Chew's time its units knocking on a building now are expected to keep at it.
+const CHEW_AT = 0.6;
+
+// How far from (x, y) the way (ux, uy) runs before it leaves a W by H map (Call Mom's flight is cut
+// short there: see specials.js).
+function toEdge(x, y, ux, uy, W, H) {
+  let t = Infinity;
+  if (ux > 1e-9) t = Math.min(t, (W - x) / ux); else if (ux < -1e-9) t = Math.min(t, -x / ux);
+  if (uy > 1e-9) t = Math.min(t, (H - y) / uy); else if (uy < -1e-9) t = Math.min(t, -y / uy);
+  return Math.max(0, t);
+}
 // Fighting worth, before cost: health times harm, square-rooted, with a nod to its tricks.
 function quality(def) {
   let q = QUALITY.get(def);
@@ -225,6 +287,11 @@ function quality(def) {
     if (tr.chill) q *= 1.1;
     if (tr.burnAura) q *= BURN_WORTH;
     if (tr.hex) q *= HEX_WORTH;
+    if (tr.litter) q *= LITTER_WORTH;
+    if (tr.mendAura) q *= MEND_WORTH;
+    if (tr.reborn) q *= Math.sqrt(1 + tr.reborn);
+    if (tr.flies) q *= FLY_WORTH;
+    if (tr.sneaky) q *= SNEAKY_WORTH;
     if (def.vsBuildings > 1) q *= 1.1;
   }
   QUALITY.set(def, q);
@@ -264,14 +331,33 @@ const FACTION_TASTE = {
   orcs: { berserker: 6, goblinstack: 6, ogre: 6.5, special: 4, s_static: 5, s_action: 3.5 },
   woodland: { bear: 7, skunk: 5.5, ent: 6, special: 4, s_static: 4, s_action: 4 },
   elementals: { frostling: 5.5, magmabrute: 6.5, stormcaller: 6, special: 4.5, s_static: 3, s_action: 5 },
+  // The three newest, till a balance pass has a look. A second building with no taste of its own is
+  // worth u_building2's 4. The Hutch's guards and the Wishing Well's mending are worth about what
+  // the other first buildings are; the Moon Dial only works where parties stand about. Hard to
+  // Believe made stronger turns a fifth of everything aside, a lot of health for one card; a Bigger
+  // Swarm is half as many nutria again; a Louder Howl is only a moment longer.
+  nutria: { wrangler: 5.5, mama: 6, capybara: 6, special: 4.5, special2: 3.5, s_static: 4, s_action: 4.5 },
+  werewolves: { alpha: 6.5, sheep: 5.5, bigbad: 6, special: 4, special2: 3.5, s_static: 4, s_action: 3.5 },
+  mythical: { phoenix: 5.5, griffin: 6, dragon: 6.5, special: 5, special2: 4, s_static: 5, s_action: 4 },
 };
-// Special buildings that want to stand at the front (they fight or help fighters), not the back.
-const FRONT_SPECIAL = { elves: true, dwarves: true, men: false, orcs: true, woodland: true, elementals: true };
+// Where each first special building goes. 'front': where the roads come in, like a tower (most of
+// them fight, or help fighters, like the Nutria Hutch's guards). 'safe': at the back, out of the way
+// (the Market, and the Wishing Well, whose money and mending work anywhere). 'gather': as near as can
+// be to where its parties stand about, just outside the gate (the Moon Dial, which helps only those
+// near it: the guard, waves coming out, and defenders).
+const SPECIAL_AT = {
+  elves: 'front', dwarves: 'front', men: 'safe', orcs: 'front', woodland: 'front', elementals: 'front',
+  nutria: 'front', werewolves: 'gather', mythical: 'safe',
+};
 // Where each second special building goes. 'front': where the roads come in, like a tower (the
 // Fletchery, the Rude Totem, which needs enemies near it, and the Scarecrow, which wants to be seen).
 // 'crowd': among the most of its own buildings it can reach (the Mason's Hut, which mends them).
-// 'safe': at the back, out of the way (the Snack Bar and the Humming Crystal work from anywhere).
-const SPECIAL2_AT = { elves: 'front', dwarves: 'crowd', men: 'safe', orcs: 'front', woodland: 'front', elementals: 'safe' };
+// 'safe': at the back, out of the way (the Snack Bar, the Humming Crystal, and the Dog Groomer work
+// from anywhere). The Mud Wallow and the Sphinx need enemies near them, so they go to the front.
+const SPECIAL2_AT = {
+  elves: 'front', dwarves: 'crowd', men: 'safe', orcs: 'front', woodland: 'front', elementals: 'safe',
+  nutria: 'front', werewolves: 'safe', mythical: 'front',
+};
 
 // ------------------------------------------------------------------------------------------------
 // The bots
@@ -1121,10 +1207,16 @@ export function createBots(game, opts = {}) {
     const home = S.home;
     const front = S.front;
     const f = FACTIONS[S.p.faction];
-    const at = kind === 'special2' ? SPECIAL2_AT[S.p.faction] || 'safe' : null;
-    const toFront = kind === 'tower' || (kind === 'special' && FRONT_SPECIAL[S.p.faction]) || at === 'front';
+    const at = kind === 'special2' ? SPECIAL2_AT[S.p.faction] || 'safe' : kind === 'special' ? SPECIAL_AT[S.p.faction] || 'front' : null;
+    const toFront = kind === 'tower' || at === 'front';
     // 'crowd': as near as can be to as many of its own buildings as its aura reaches (not the keep).
     const reach = at === 'crowd' ? ((f.buildings.special2.traits.repairAura || {}).range || 300) : 0;
+    // 'gather': as near as can be to where party B guards the gate (see army()).
+    let gather = null;
+    if (at === 'gather') {
+      const gate = gateOf(home);
+      gather = { x: gate.x + front.x * 60, y: gate.y + front.y * 60 };
+    }
     // Mines may fill all but one spot at home, so a barracks, the special, or a tower can follow.
     let homeMinesFull = false;
     if (kind === 'mine') {
@@ -1153,6 +1245,7 @@ export function createBots(game, opts = {}) {
         }
         score = proj * 0.2 - 150 * near;
       }
+      if (gather) score = Math.hypot(s.x - gather.x, s.y - gather.y);
       if (!homeZone) score += kind === 'mine' || kind === 'special' || kind === 'special2' ? 200 : 0;
       // Not where enemies stand. A new building starts weak, so it would only fall again and pay
       // them for it.
@@ -1272,6 +1365,8 @@ export function createBots(game, opts = {}) {
       const q = quality(def) * counter(def, E, skill);
       let value = role === 'siege' ? siegeValue : q / priceOf(def, cost, tight);
       if (role === 'front' || role === 'ranged') value /= 1 + b.k.variety * (kind[key] || 0);
+      if ((def.traits.packAura || def.traits.mendAura) && !kind[key]) value *= AURA_FIRST;
+      if (def.traits.flies && mix === 'attack' && targetWalled(b, S)) value *= FLY_WALL;
       const score = (1 + 4 * need) * value * (0.85 + 0.3 * b.rng());
       if (score > bestS) { bestS = score; best = { key, cost }; }
     }
@@ -1537,13 +1632,168 @@ export function createBots(game, opts = {}) {
       }
       return;
     }
-    const spot = actionSpot(b, S, id);
+    const own = ACTION_SPOTS[id];
+    const spot = own ? pickSpot(b, S, own(b, S)) : actionSpot(b, S, id);
     if (!spot) return;
     if (send(b, { type: 'action', x: spot.x, y: spot.y })) {
       note(b, `uses ${FACTIONS[p.faction].action.name} on ${spot.what}`);
       b.why = `used ${FACTIONS[p.faction].action.name}`;
     }
   }
+
+  // The best of an action's spots, the way actionSpot picks: an easy brain takes any of them, and
+  // the rest the best, if it is worth what the action is worth to them by now. Gives a spot or null.
+  function pickSpot(b, S, spots) {
+    if (!spots.length) return null;
+    if (b.k.skill < 0.5) return spots[b.rng.int(spots.length)];
+    let best = spots[0];
+    for (const s of spots) if (s.score > best.score) best = s;
+    const ready = S.time - (b.readySince >= 0 ? b.readySince : S.time);
+    return best.score >= b.k.actionMin * Math.max(0.4, 1 - ready / 60) ? best : null;
+  }
+
+  // The actions that want more thought than actionSpot gives them. Each gives a list of spots,
+  // { x, y, score, what }, scored in money: what the action would be worth there and then.
+  const ACTION_SPOTS = {
+    // Wild nutria bite whatever comes near them, so they go where its own units are fighting (the
+    // enemies they hit, or those round a building they knock on), or where enemies are at its own
+    // stuff, and tip the fight. Sent at any enemy who was fighting its units anywhere (party B in
+    // a zone, a wave met at a keep), they went too soon and too far, and nutria bots won 9% of
+    // their games, not 31%. In the fight, they are best on what cannot bite back much: siege most
+    // of all (a ram cannot hit a unit at all, and a catapult cannot hit one up close), then
+    // shooters and helpers. Or on a mine with a guard or two and nothing near to shoot them, for a
+    // chew. Never inside an enemy wall: the game says no.
+    swarm(b, S) {
+      const p = S.p;
+      const fa = FACTIONS[p.faction].action;
+      const nutria = FACTIONS[p.faction].units[fa.unit];
+      const count = p.action.strong ? fa.strongCount : fa.count;
+      const r = SWARM_REACH;
+      const soft = (u) => (u.def.tags.includes('siege') ? SWARM_SOFT * 1.25 : u.def.range > 0 || u.def.tags.includes('support') ? SWARM_SOFT : 1);
+      const out = [];
+      const seen = new Set();
+      const middles = [];
+      for (const u of S.engaged) {
+        const t = u.tgt;
+        if (middles.length >= 40) break;
+        if (t && !t.dead && !t.hidden && !seen.has(t.id)) { seen.add(t.id); middles.push(t); }
+      }
+      if (S.threat.value > 0) for (const u of S.foes) {
+        if (middles.length >= 60) break;
+        if (!seen.has(u.id) && !u.hidden && u.tgt && u.tgt.team === S.team) { seen.add(u.id); middles.push(u); }
+      }
+      for (const m of middles) {
+        let score = 0, sx = 0, sy = 0, n = 0;
+        forUnitsNear(game, m.x, m.y, r, (u) => {
+          if (u.team === S.team || u.hidden) return;
+          const v = worth(u) * soft(u);
+          score += v; sx += u.x * v; sy += u.y * v; n++;
+        });
+        if (score <= 0) continue;
+        let x = sx / score, y = sy / score;
+        if (wallAt(game, S.team, x, y)) {
+          x = m.x; y = m.y;
+          if (wallAt(game, S.team, x, y)) continue;
+        }
+        out.push({ x, y, score, what: `${n} of them` });
+      }
+      // A mine to chew on, with few to guard it: what they would knock off it, and the guards.
+      const chew = count * (nutria.dmg / nutria.cd) * nutria.vsBuildings * p.mods.buildingDmg * fa.life * 0.5;
+      for (const bd of S.foeBuildings) {
+        if (bd.kind !== 'mine' || bd.built < 1 || wallAt(game, S.team, bd.x, bd.y)) continue;
+        let shot = false;
+        for (const o of S.foeBuildings) if (o.def.shoots && o.built >= 1 && Math.hypot(o.x - bd.x, o.y - bd.y) < (o.kind === 'keep' ? RULES.keep.range : o.def.shoots.range) + 60) shot = true;
+        if (shot) continue;
+        let guards = 0;
+        forUnitsNear(game, bd.x, bd.y, r + bd.radius, (u) => { if (u.team !== S.team) guards += worth(u); });
+        if (guards > SWARM_GUARDS) continue;
+        const d = dist(bd, S.home) || 1, off = bd.radius + 30;
+        out.push({ x: bd.x + ((S.home.x - bd.x) / d) * off, y: bd.y + ((S.home.y - bd.y) / d) * off, score: blastWorth(bd, chew) + guards, what: 'a mine' });
+      }
+      return out;
+    },
+
+    // Every enemy in the circle runs straight away from its middle for a while, and cannot fight.
+    // Best on a crowd about to hit its own, or on the defenders of a gate or keep it is knocking
+    // on. The middle goes a little toward its own units, so the crowd runs away from them, not
+    // through them. Worth what it frightens, and less for those not fighting its side.
+    howl(b, S) {
+      const p = S.p;
+      const r = (p.action.radius || FACTIONS[p.faction].action.radius) * 0.9;
+      const seen = new Set();
+      const middles = [];
+      for (const u of S.foes) {
+        if (middles.length >= 40) break;
+        if (u.tgt && u.tgt.team === S.team) { seen.add(u.id); middles.push(u); }
+      }
+      for (const u of S.engaged) {
+        const t = u.tgt;
+        if (middles.length >= 60) break;
+        if (t && !t.dead && t.type !== undefined && !seen.has(t.id)) { seen.add(t.id); middles.push(t); }
+      }
+      // Its units knocking on a gate or a keep: the defenders round it count for more.
+      const knocking = [];
+      for (const u of S.engaged) if (u.tgt && !u.tgt.dead && (u.tgt.kind === 'wall' || u.tgt.kind === 'keep') && !knocking.includes(u.tgt)) knocking.push(u.tgt);
+      const value = (u) => worth(u) * (u.tgt && u.tgt.team === S.team ? 1 : 0.6);
+      const out = [];
+      for (const m of middles) {
+        let score = 0, sx = 0, sy = 0, mine = 0, mx = 0, my = 0;
+        forUnitsNear(game, m.x, m.y, r + HOWL_SIDE, (u) => {
+          if (u.team === S.team) { mine++; mx += u.x; my += u.y; return; }
+          if (Math.hypot(u.x - m.x, u.y - m.y) > r) return;
+          const v = value(u);
+          score += v; sx += u.x * v; sy += u.y * v;
+        });
+        if (score <= 0) continue;
+        let x = sx / score, y = sy / score;
+        if (mine) {
+          const ox = mx / mine - x, oy = my / mine - y, d = Math.hypot(ox, oy);
+          if (d > 1) { const step = Math.min(r * 0.4, d * 0.5); x += (ox / d) * step; y += (oy / d) * step; }
+        }
+        // What the circle holds from there.
+        let n = 0;
+        score = 0;
+        forUnitsNear(game, x, y, r, (u) => { if (u.team !== S.team) { score += value(u); n++; } });
+        if (score <= 0) continue;
+        for (const k of knocking) if (Math.hypot(k.x - x, k.y - y) - k.radius < r + HOWL_SIDE) { score *= HOWL_GATE; break; }
+        out.push({ x, y, score, what: `${n} of them` });
+      }
+      return out;
+    },
+
+    // Friends under the rainbow mend, and enemies under it are dazzled. Best on its own crowd in a
+    // fight, where the most of them are hurt: worth the health it would give back (what they have
+    // lost, and some of what they will lose meanwhile), in money, and a little for each enemy dazzled.
+    rainbow(b, S) {
+      const p = S.p;
+      const fa = FACTIONS[p.faction].action;
+      const r = (p.action.radius || fa.radius) * 0.9;
+      const mend = fa.mend * (p.action.strong ? fa.strongDuration : fa.duration);
+      const value = (u) => {
+        if (u.team !== S.team) return worth(u) * (u.tgt ? RAINBOW_DAZZLE : RAINBOW_DAZZLE * 0.5);
+        if (!(u.maxHp > 0)) return 0;
+        const gap = u.maxHp - u.hp + (u.tgt ? mend * 0.5 : 0);
+        return gap > 0 ? ((u.def.cost || 20) / u.maxHp) * Math.min(mend, gap) : 0;
+      };
+      const out = [];
+      let k = 0;
+      for (const m of S.engaged) {
+        if (k++ >= 40) break;
+        let score = 0, sx = 0, sy = 0;
+        forUnitsNear(game, m.x, m.y, r, (u) => {
+          const v = value(u);
+          score += v; sx += u.x * v; sy += u.y * v;
+        });
+        if (score <= 0) continue;
+        const x = sx / score, y = sy / score;
+        let n = 0;
+        score = 0;
+        forUnitsNear(game, x, y, r, (u) => { const v = value(u); score += v; if (v > 0 && u.team === S.team) n++; });
+        if (score > 0 && n > 0) out.push({ x, y, score, what: `${n} of its own` });
+      }
+      return out;
+    },
+  };
 
   // Where to aim an action: the crowd of enemies its own units are fighting, or a building it is
   // knocking on. Gives { x, y, what } or null.
@@ -1777,6 +2027,84 @@ export function createBots(game, opts = {}) {
         if (u.tgt && u.tgt.team === S.team) { fighting += v; n++; } else rest += v;
       }
       return n >= 6 ? [{ x: S.home.x, y: S.home.y, score: fighting + rest * 0.25, what: `on ${n} fighting` }] : [];
+    },
+
+    // Three times the harm to buildings for a while, on top of Orange Teeth: worth the extra harm
+    // its units knocking on buildings would do, as a blast on each (a keep counts double, as for
+    // Gerald, and a gate three times over, since the whole wall comes down with it and the push goes
+    // on), when there are a few of them at it. Siege is the most of it.
+    chew(b, S) {
+      const sup = FACTIONS[S.p.faction].super;
+      const extra = new Map();   // building -> the extra harm it would take
+      let n = 0;
+      for (const u of S.engaged) {
+        const t = u.tgt;
+        if (!t || t.dead || t.type !== undefined) continue;
+        const d = u.def;
+        let hit = (d.dmg / d.cd) * d.vsBuildings * S.p.mods.buildingDmg * (sup.mult - 1) * sup.duration * CHEW_AT;
+        if (t.kind === 'keep' && d.tags.includes('siege')) hit *= RULES.keep.vsSiege;
+        extra.set(t, (extra.get(t) || 0) + hit);
+        n++;
+      }
+      if (n < 4) return [];
+      let score = 0;
+      for (const [bd, hit] of extra) score += blastWorth(bd, hit) * (bd.kind === 'keep' ? 2 : bd.kind === 'wall' ? 3 : 1);
+      return [{ x: S.home.x, y: S.home.y, score, what: `with ${n} at buildings` }];
+    },
+
+    // Everyone hits harder, walks faster, and snacks more for a while: worth what is fighting on
+    // both sides as a big fight starts (its own count for most while they are fresh), or what a
+    // push has at a keep or its gate.
+    moon(b, S) {
+      let ours = 0, n = 0, atKeep = 0;
+      for (const u of S.engaged) {
+        const t = u.tgt;
+        if (!t || t.dead) continue;
+        const v = worth(u);
+        ours += v; n++;
+        if (t.kind === 'keep' || t.kind === 'wall') atKeep += v;
+      }
+      if (n < 6) return [];
+      let theirs = 0;
+      for (const u of S.foes) if (u.tgt && u.tgt.team === S.team) theirs += worth(u);
+      const fight = ours + theirs * 0.5;
+      const score = Math.max(fight, atKeep * 1.5);
+      return [{ x: S.home.x, y: S.home.y, score, what: fight >= atKeep * 1.5 ? `with ${n} in a big fight` : `with ${n} at a keep` }];
+    },
+
+    // Mom flies from home over the cursor and on, till the map's edge: aim her along the line that
+    // passes over the most enemies and their buildings. The aims tried are the enemies its own units
+    // are fighting, those fighting its own, and every enemy building, the keep too. Worth what she
+    // would scorch on the way: a unit as much of it as her fire and its burn would take off it.
+    mom(b, S) {
+      const sup = FACTIONS[S.p.faction].super;
+      const W = game.map.width, H = game.map.height;
+      const fire = sup.dmg + sup.burn * RULES.status.burn;
+      const aims = [];
+      for (const u of S.engaged) if (u.tgt && !u.tgt.dead && aims.length < 20) aims.push(u.tgt);
+      for (const u of S.foes) if (u.tgt && u.tgt.team === S.team && aims.length < 30) aims.push(u);
+      for (const bd of S.foeBuildings) if (aims.length < 50) aims.push(bd);
+      const out = [];
+      const hx = S.home.x, hy = S.home.y;
+      for (const c of aims) {
+        const dx = c.x - hx, dy = c.y - hy, d = Math.hypot(dx, dy);
+        if (d < 1) continue;
+        const ux = dx / d, uy = dy / d;
+        const len = Math.min(sup.length, d + sup.beyond, toEdge(hx, hy, ux, uy, W, H));
+        const along = (x, y, r) => {
+          const t = Math.max(0, Math.min(len, (x - hx) * ux + (y - hy) * uy));
+          return Math.hypot(hx + ux * t - x, hy + uy * t - y) - r <= sup.reach;
+        };
+        let score = 0, n = 0, nb = 0;
+        for (const u of S.foes) if (along(u.x, u.y, u.radius)) { score += worth(u) * Math.min(1, fire / Math.max(1, u.hp)); n++; }
+        for (const bd of S.foeBuildings) {
+          if (!along(bd.x, bd.y, bd.radius)) continue;
+          score += blastWorth(bd, bd.kind === 'keep' ? sup.buildingDmg * sup.keepShare : sup.buildingDmg);
+          nb++;
+        }
+        if (score > 0) out.push({ x: c.x, y: c.y, score, what: `over ${n} of them${nb ? ` and ${nb} building${nb === 1 ? '' : 's'}` : ''}` });
+      }
+      return out;
     },
   };
 

@@ -1,5 +1,5 @@
 // The special stuff, all in one place: what special units do beyond their plain stats, what
-// special buildings do, the six static abilities, the six actions, and the six supers.
+// special buildings do, the nine static abilities, the nine actions, and the nine supers.
 //
 // The core rules call these hooks at the right moments. Every number lives in config.js:
 // FACTIONS[id].static, .action, and .super, unit.def.traits, and building.def.traits. Chance comes
@@ -14,7 +14,7 @@
 //     ({ id, unlocked, cooldown, max, radius, active }: active is the seconds left of one that lasts)
 //   a hit is { from, owner, team, kind, via, x, y, projectile? }. `from` is the unit or building
 //     that struck, or null for an action or an area. `via` is 'melee', 'shot', 'siege', 'magic',
-//     'blast', 'burn', or 'sting'. A hit with chain: true is a spark that already jumped.
+//     'blast', 'burn', 'sting', or 'root'. A hit with chain: true is a spark that already jumped.
 //   `strong` is true once the player has taken the s_action (or s_static) card.
 //   a wall (game.walls) keeps enemies out of a zone once its gates are up: see units.js. Anything
 //     that makes units near an enemy wall puts them outside it (placeOutside), and anything that
@@ -36,6 +36,17 @@
 //               units.js), overgrowth (super and area; game.js stops a wrapped building)
 //   elementals  unstable (death), meteor (area), Frostling (hit), Magma Brute (unit), Stormcaller
 //               and the Storm Spire (hit and land), Humming Crystal (mods), shock (super)
+//   nutria      gnaw (mods, and damage() in combat.js), swarm (action and area; its wild nutria
+//               have u.wild, which game.js reads), Wrangler (hit), Mama Nutria (unit), Capybara
+//               (unit), Nutria Hutch (building and razed), Mud Wallow (building), chew (super and
+//               outgoing)
+//   werewolves  snack (mods and hit), howl (action; the fear status is in units.js), Alpha (unit),
+//               Wolf in Sheep's Clothing (hit; u.hidden is read here in findMark and chainOn, and in
+//               units.js and game.js), Big Bad (core splash), Moon Dial (building), Dog Groomer
+//               (mods), moon (super, unit, outgoing, and hit)
+//   mythical    believe (mods and incoming), rainbow (action and area), Phoenix (death), Griffin
+//               (core flies), Baby Dragon (core splash, and hit), Wishing Well (mods and building),
+//               Sphinx (building), mom (super and area)
 import { RULES, FACTIONS } from './config.js';
 import { emit, damage, heal, kill, addArea, addStatus } from './combat.js';
 import { forUnitsNear } from './grid.js';
@@ -185,6 +196,62 @@ export const ACTIONS = {
       });
     },
   },
+
+  // Nutria Tamers. Wild nutria pop up at the cursor, anywhere at all but inside an enemy wall, and
+  // bite whatever comes near till they wander off (a retire, not a loss). Free, in no party, and
+  // taking no room, like Call to Arms' Militia. But they are wild, and work for nobody: they take no
+  // zone and hold none (u.wild), or a swarm could take any empty zone from across the map. The area
+  // marks the spot while they are about.
+  swarm: {
+    check(game, p, x, y) {
+      const W = game.map.width, H = game.map.height;
+      return wallAt(game, p.team, Math.min(W - 30, Math.max(30, x)), Math.min(H - 30, Math.max(30, y))) ? 'wall' : null;
+    },
+    run(game, p, x, y, strong) {
+      const a = actionOf(p);
+      const W = game.map.width, H = game.map.height;
+      const cx = Math.min(W - 30, Math.max(30, x)), cy = Math.min(H - 30, Math.max(30, y));
+      const count = strong ? a.strongCount : a.count;
+      const plan = { x: cx, y: cy, next: 0 };
+      const area = addArea(game, {
+        kind: 'swarm', owner: p.id, x: cx, y: cy, r: RULES.postSpacing * Math.sqrt(count) + 24, duration: a.life, units: [],
+      });
+      const radius = FACTIONS[p.faction].units[a.unit].radius;
+      for (let i = 0; i < count; i++) {
+        const spot = postAt(game, plan, plan.next++, radius);
+        const post = placeOutside(game, p.team, cx, cy, spot.x, spot.y);
+        const u = spawnUnit(game, p.id, a.unit, post.x, post.y, { life: a.life, post, wild: true });
+        if (u) area.units.push(u.id);
+      }
+    },
+  },
+
+  // Werewolves. Every enemy unit in the circle is frightened, and runs straight away from it (the
+  // fear status: see units.js).
+  howl: {
+    check: null,
+    run(game, p, x, y, strong) {
+      const a = actionOf(p);
+      const t = strong ? a.strongDuration : a.duration;
+      for (const u of foesIn(game, p.team, x, y, a.radius)) {
+        addStatus(u, 'fear', t);
+        u.fearX = x;
+        u.fearY = y;
+      }
+    },
+  },
+
+  // Mythical Creatures. A rainbow on the circle for a while. The area does the work.
+  rainbow: {
+    check: null,
+    run(game, p, x, y, strong) {
+      const a = actionOf(p);
+      addArea(game, {
+        kind: 'rainbow', owner: p.id, x, y, r: a.radius, duration: strong ? a.strongDuration : a.duration,
+        mend: a.mend, dazzle: a.dazzle, every: RULES.auraTick, acc: 0,
+      });
+    },
+  },
 };
 
 // ------------------------------------------------------------------------------------------------
@@ -293,7 +360,59 @@ export const SUPERS = {
       }
     },
   },
+
+  // Nutria Tamers. For a while their units do `mult` times the harm to buildings (see
+  // hooks.outgoing), on top of Orange Teeth.
+  chew: {
+    check: null,
+    run(game, p) {
+      p.super.active = superOf(p).duration;
+    },
+  },
+
+  // Werewolves. For a while every unit of theirs, wherever it is, hits harder (hooks.outgoing),
+  // walks faster (hooks.unit), and gets more back from Midnight Snack (hooks.hit).
+  moon: {
+    check: null,
+    run(game, p) {
+      p.super.active = superOf(p).duration;
+    },
+  },
+
+  // Mythical Creatures. Mom flies from the home keep (a host's, for one on a friend's couch) over
+  // the cursor and on past it, scorching every enemy she passes, once each. She stays over the map.
+  // A cursor right on the keep sends her over the middle of the map. The area does the work.
+  mom: {
+    check: null,
+    run(game, p, x, y) {
+      const s = superOf(p);
+      const home = game.buildingById(p.home);
+      if (!home) return;
+      const W = game.map.width, H = game.map.height;
+      let dx = x - home.x, dy = y - home.y, d = Math.hypot(dx, dy);
+      if (d < 1) { dx = W / 2 - home.x; dy = H / 2 - home.y; d = Math.hypot(dx, dy); }
+      if (d < 1) { dx = 1; dy = 0; d = 1; }
+      const ux = dx / d, uy = dy / d;
+      const length = Math.max(1, Math.min(s.length, d + s.beyond, toEdge(home.x, home.y, ux, uy, W, H)));
+      const duration = length / s.speed;
+      addArea(game, {
+        kind: 'dragon', owner: p.id, x: home.x, y: home.y, r: s.reach, duration,
+        fromX: home.x, fromY: home.y, toX: home.x + ux * length, toY: home.y + uy * length,
+        d: 0, length, heading: Math.atan2(uy, ux), speed: s.speed,
+        dmg: s.dmg, burn: s.burn, buildingDmg: s.buildingDmg, keepShare: s.keepShare, scorched: [],
+      });
+      p.super.active = duration;
+    },
+  },
 };
+
+// How far from (x, y) the way (ux, uy) runs before it leaves a W by H map.
+function toEdge(x, y, ux, uy, W, H) {
+  let t = Infinity;
+  if (ux > 1e-9) t = Math.min(t, (W - x) / ux); else if (ux < -1e-9) t = Math.min(t, -x / ux);
+  if (uy > 1e-9) t = Math.min(t, (H - y) / uy); else if (uy < -1e-9) t = Math.min(t, -y / uy);
+  return Math.max(0, t);
+}
 
 // ------------------------------------------------------------------------------------------------
 // Areas. tick() runs every step while timeLeft > 0, and end() once when it runs out.
@@ -366,19 +485,89 @@ export const AREAS = {
     },
   },
   // The rally flag. It comes down when the last of its Militia goes home.
-  call: {
-    tick(game, a) {
-      for (const id of a.units) {
-        const u = game.byId.get(id);
-        if (u && !u.dead) return;
-      }
-      a.timeLeft = 0;
+  call: { tick: lastOneHome, end: null },
+  // Vines, for the picture. The buildings they wrap keep count themselves (b.wrapT).
+  overgrowth: { tick: null, end: null },
+  // The swarm's spot. It is gone when the last of its nutria wanders off.
+  swarm: { tick: lastOneHome, end: null },
+  // The rainbow: friends under it mend, a little every `every` seconds, and enemies under it are
+  // dazzled (weak) all the while, and for a moment after.
+  rainbow: {
+    tick(game, a, dt) {
+      const list = unitsIn(game, a.x, a.y, a.r);
+      for (const u of list) if (u.team !== a.team) addStatus(u, 'weak', a.dazzle);
+      a.acc += dt;
+      if (a.acc < a.every - 1e-6) return;
+      a.acc -= a.every;
+      for (const u of list) if (u.team === a.team && u.hp < u.maxHp) heal(game, u, a.mend * a.every);
     },
     end: null,
   },
-  // Vines, for the picture. The buildings they wrap keep count themselves (b.wrapT).
-  overgrowth: { tick: null, end: null },
+  // Mom on the wing: she gets as far as the time says, and scorches what is near the way she came.
+  // She ends where her flight ends, however the steps fell.
+  dragon: {
+    tick(game, a, dt) {
+      const d = Math.min(a.length, (a.duration - a.timeLeft + dt) * a.speed);
+      scorch(game, a, a.d, d);
+    },
+    end(game, a) {
+      if (a.d < a.length) scorch(game, a, a.d, a.length);
+    },
+  },
 };
+
+// An area's units have all gone home: it is over.
+function lastOneHome(game, a) {
+  for (const id of a.units) {
+    const u = game.byId.get(id);
+    if (u && !u.dead) return;
+  }
+  a.timeLeft = 0;
+}
+
+// Living units of any team whose edge is within r of (x, y). A fresh list.
+function unitsIn(game, x, y, r) {
+  const out = [];
+  forUnitsNear(game, x, y, r + RULES.maxUnitRadius, (u) => {
+    if (Math.hypot(u.x - x, u.y - y) - u.radius <= r) out.push(u);
+  });
+  return out;
+}
+
+// How far (px, py) is from the line from (ax, ay) to (bx, by).
+function toSegment(px, py, ax, ay, bx, by) {
+  const vx = bx - ax, vy = by - ay, len2 = vx * vx + vy * vy;
+  let t = len2 > 0 ? ((px - ax) * vx + (py - ay) * vy) / len2 : 0;
+  if (t < 0) t = 0; else if (t > 1) t = 1;
+  return Math.hypot(ax + vx * t - px, ay + vy * t - py);
+}
+
+// Mom flies from d0 to d1 along her way. Every enemy unit and building within her reach of that bit
+// of it, that she has not scorched yet, is scorched now: a unit takes dmg and burns, a building
+// takes buildingDmg, and a keep keepShare of that.
+function scorch(game, a, d0, d1) {
+  const c = Math.cos(a.heading), s = Math.sin(a.heading);
+  const ax = a.fromX + c * d0, ay = a.fromY + s * d0, bx = a.fromX + c * d1, by = a.fromY + s * d1;
+  a.d = d1;
+  a.x = bx;
+  a.y = by;
+  const r = a.r, done = a.scorched;
+  const hit = { from: null, owner: a.owner, team: a.team, kind: 'dragon', via: 'blast', x: bx, y: by };
+  const list = [];
+  forUnitsNear(game, (ax + bx) / 2, (ay + by) / 2, (d1 - d0) / 2 + r + RULES.maxUnitRadius, (u) => {
+    if (u.team !== a.team && !done.includes(u.id) && toSegment(u.x, u.y, ax, ay, bx, by) - u.radius <= r) list.push(u);
+  });
+  for (const u of list) {
+    done.push(u.id);
+    damage(game, u, a.dmg, hit);
+    addStatus(u, 'burn', a.burn, a.owner);
+  }
+  for (const b of game.buildings) {
+    if (b.dead || b.team === a.team || done.includes(b.id) || toSegment(b.x, b.y, ax, ay, bx, by) - b.radius > r) continue;
+    done.push(b.id);
+    damage(game, b, b.kind === 'keep' ? a.buildingDmg * a.keepShare : a.buildingDmg, hit);
+  }
+}
 
 // ------------------------------------------------------------------------------------------------
 // Special buildings
@@ -396,17 +585,23 @@ function moonwell(game, b, h, dt) {
   for (const u of list) heal(game, u, h.rate * RULES.auraTick);
 }
 
-// War Drums: the owner's units near it walk and swing faster. Boosts are reset every step, so
-// the drum beats every step, on a list it makes fresh now and then. Two drums do not stack.
-function drums(game, b, d, dt) {
+// The owner's units near something with an aura that boosts them (b.aura, or a unit's u.aura),
+// made fresh now and then. `but` is left out: an Alpha does not lead itself. Boosts are reset
+// every step, so the aura works every step, on this list.
+function ownNear(game, b, range, dt, but = null) {
   b.auraT -= dt;
   if (b.auraT <= 0) {
     b.auraT += RULES.auraTick;
     const list = b.aura || (b.aura = []);
     list.length = 0;
-    forUnitsNear(game, b.x, b.y, d.range, (u) => { if (u.owner === b.owner) list.push(u); });
+    forUnitsNear(game, b.x, b.y, range, (u) => { if (u.owner === b.owner && u !== but) list.push(u); });
   }
-  const list = b.aura;
+  return b.aura;
+}
+
+// War Drums: the owner's units near it walk and swing faster. Two drums do not stack.
+function drums(game, b, d, dt) {
+  const list = ownNear(game, b, d.range, dt);
   if (!list) return;
   const speed = 1 + d.speed, rate = 1 + d.rate;
   for (let i = 0; i < list.length; i++) {
@@ -414,6 +609,18 @@ function drums(game, b, d, dt) {
     if (u.dead) continue;
     if (u.boost.speed < speed) u.boost.speed = speed;
     if (u.boost.rate < rate) u.boost.rate = rate;
+  }
+}
+
+// The Moon Dial, and the Alpha: the owner's units near it hit harder. Neither stacks, with itself
+// or with the other: the biggest wins. `but` is the Alpha itself.
+function hitHarder(game, b, h, dt, but = null) {
+  const list = ownNear(game, b, h.range, dt, but);
+  if (!list) return;
+  const dmg = 1 + h.dmg;
+  for (let i = 0; i < list.length; i++) {
+    const u = list[i];
+    if (!u.dead && u.boost.dmg < dmg) u.boost.dmg = dmg;
   }
 }
 
@@ -442,12 +649,51 @@ function masonsHut(game, b, h, dt) {
   }
 }
 
-// Rude Totem: enemies near it hit softer.
-function rudeTotem(game, b, s, dt) {
+// Rude Totem: enemies near it hit softer (weak). Mud Wallow: enemies near it walk slower (slow).
+function foeAura(game, b, name, s, dt) {
   b.auraT -= dt;
   if (b.auraT > 0) return;
   b.auraT += RULES.auraTick;
-  for (const u of foesIn(game, b.team, b.x, b.y, s.range)) addStatus(u, 'weak', s.seconds);
+  for (const u of foesIn(game, b.team, b.x, b.y, s.range)) addStatus(u, name, s.seconds);
+}
+
+// Sphinx: every `every` seconds, from the moment it is up, a riddle. Every enemy unit near it stops
+// to think (a stun). b.auraT is the seconds till the next one.
+function sphinx(game, b, r, dt) {
+  b.auraT -= dt;
+  if (b.auraT > 0) return;
+  b.auraT += r.every;
+  for (const u of foesIn(game, b.team, b.x, b.y, r.range)) addStatus(u, 'stun', r.stun);
+}
+
+// Nutria Hutch: guard nutria on posts round it, all of them as soon as it is up. They chase no
+// farther than `range` from their posts, and walk back. Each post keeps its own time: `every`
+// seconds after its guard goes home, a new one hops out onto it (post.wait counts down), so four
+// beaten at once are all back at once. They go home when the hutch falls (hooks.razed).
+function hutch(game, b, h, dt) {
+  const posts = b.guards;
+  if (!posts) {
+    b.guards = [];
+    const plan = { x: b.x, y: b.y, next: 0 };
+    const radius = FACTIONS[b.faction].units[h.unit].radius;
+    for (let i = 0; i < h.count; i++) {
+      const spot = postAt(game, plan, plan.next++, radius);
+      b.guards.push({ x: spot.x, y: spot.y, unit: guardOut(game, b, h, spot), wait: 0 });
+    }
+    return;
+  }
+  for (let i = 0; i < posts.length; i++) {
+    const post = posts[i];
+    if (post.unit && !post.unit.dead) continue;
+    if (post.unit) { post.unit = null; post.wait = h.every; }   // it went home just now
+    post.wait -= dt;
+    if (post.wait <= 0) post.unit = guardOut(game, b, h, post);
+  }
+}
+
+function guardOut(game, b, h, post) {
+  const at = placeOutside(game, b.team, b.x, b.y, post.x, post.y);
+  return spawnUnit(game, b.owner, h.unit, at.x, at.y, { post: { x: post.x, y: post.y }, leash: h.range, lane: 0 });
 }
 
 // Snack Bar: a beaten unit of a war party (one that was bought, not summoned) may go straight
@@ -547,7 +793,7 @@ function findMark(game, u, notice) {
   }
   if (best) return best;
   forUnitsNear(game, u.x, u.y, notice + RULES.maxUnitRadius, (v) => {
-    if (v.team === u.team) return;
+    if (v.team === u.team || v.hidden) return;
     const d = Math.hypot(v.x - u.x, v.y - u.y) - v.radius;
     if (d <= notice && d < bestD && !(walls && wallInWay(game, u, v))) { bestD = d; best = v; }
   });
@@ -565,6 +811,23 @@ function goBoom(game, u, k) {
   kill(game, u, null, true);
 }
 
+// Unit u takes up what `from` is doing: its post (a little way off it, by dx and dy, but never in
+// an enemy wall its post is outside of, or it would leave `from` for a gate), its path (where it
+// had got to), or its goal.
+function sameErrand(game, from, u, dx, dy) {
+  if (from.job === 'post' && from.post) {
+    const at = placeOutside(game, u.team, from.post.x, from.post.y, from.post.x + dx, from.post.y + dy);
+    holdAt(game, u, at.x, at.y);
+  } else if (from.path) {
+    sendAlong(game, u, from.path, { cum: from.cum, goal: from.goal, job: from.job, from: from.pd });
+    u.arrived = from.arrived;
+    u.resume = true;
+  } else {
+    u.goal = from.goal;
+    u.cheering = from.cheering;
+  }
+}
+
 // The Coat falls, and three goblins hop out and carry on where it left off.
 function hopOut(game, coat, c) {
   for (let i = 0; i < c.count; i++) {
@@ -573,21 +836,42 @@ function hopOut(game, coat, c) {
     const g = spawnUnit(game, coat.owner, c.unit, x, y, {
       party: coat.party, source: coat.source, life: coat.life, lane: coat.lane + (i - (c.count - 1) / 2) * 14,
     });
-    if (!g) continue;
-    if (coat.job === 'post' && coat.post) {
-      holdAt(game, g, coat.post.x + Math.cos(ang) * 16, coat.post.y + Math.sin(ang) * 16);
-    } else if (coat.path) {
-      sendAlong(game, g, coat.path, { cum: coat.cum, goal: coat.goal, job: coat.job, from: coat.pd });
-      g.arrived = coat.arrived;
-      g.resume = true;
-    } else {
-      g.goal = coat.goal;
-      g.cheering = coat.cheering;
-    }
+    if (g) sameErrand(game, coat, g, Math.cos(ang) * 16, Math.sin(ang) * 16);
   }
 }
 
+// Mama Nutria: while fewer than `max` of her pups are about, one hops out every `every` seconds,
+// beside her, in her party, on her errand. They take no room. When she goes home, they carry on.
+function litter(game, mom, l, dt) {
+  const pups = mom.pups || (mom.pups = []);
+  let n = 0;
+  for (let i = 0; i < pups.length; i++) if (!pups[i].dead) pups[n++] = pups[i];
+  pups.length = n;
+  if (n >= l.max) { mom.litterT = 0; return; }
+  mom.litterT += dt;
+  if (mom.litterT < l.every) return;
+  mom.litterT -= l.every;
+  const ang = mom.born++ * 2.399963;
+  const ox = Math.cos(ang) * (mom.radius + 6), oy = Math.sin(ang) * (mom.radius + 6);
+  const { x, y } = placeOutside(game, mom.team, mom.x, mom.y, mom.x + ox, mom.y + oy);
+  const pup = spawnUnit(game, mom.owner, l.unit, x, y, { party: mom.party, source: mom.source, life: mom.life, lane: mom.lane });
+  if (!pup) return;
+  pups.push(pup);
+  sameErrand(game, mom, pup, ox, oy);
+}
+
+// The Phoenix is beaten, and comes straight back where it fell, with a share of its health, in its
+// party, on its errand. Only the once: the one that comes back has u.reborn.
+function rise(game, u, share) {
+  const p = spawnUnit(game, u.owner, u.type, u.x, u.y, { party: u.party, source: u.source, life: u.life, lane: u.lane });
+  if (!p) return;
+  p.reborn = true;
+  p.hp = p.maxHp * share;
+  sameErrand(game, u, p, 0, 0);
+}
+
 // A spark jumps on from what it hit to the nearest enemies it has not hit yet, weaker each time.
+// Not to one that is hidden: a jump is a spark picking its next target.
 function chainOn(game, first, hit, ch) {
   const from = hit.from;
   const base = isUnit(from) ? from.def.dmg : (from.def.shoots ? from.def.shoots.dmg : 0);
@@ -597,7 +881,7 @@ function chainOn(game, first, hit, ch) {
     amount *= ch.falloff;
     let next = null, bestD = Infinity;
     forUnitsNear(game, at.x, at.y, ch.range + RULES.maxUnitRadius, (v) => {
-      if (v.team === hit.team || seen.has(v)) return;
+      if (v.team === hit.team || v.hidden || seen.has(v)) return;
       const d = Math.hypot(v.x - at.x, v.y - at.y) - v.radius;
       if (d <= ch.range && d < bestD) { bestD = d; next = v; }
     });
@@ -645,8 +929,8 @@ function burst(game, u, b) {
 
 export const hooks = {
   // A player's numbers changed (an upgrade, a building finished, fell, or was wrapped or let go).
-  // The static abilities that change numbers, the Market, the Fletchery, and the Humming Crystal
-  // go here.
+  // The static abilities that change numbers, the Market and the Wishing Well, the Fletchery, the
+  // Humming Crystal, and the Dog Groomer go here.
   mods(game, p, mods) {
     const f = FACTIONS[p.faction];
     const st = f.static;
@@ -674,6 +958,15 @@ export const hooks = {
       case 'unstable':
         mods.burst = { dmg: strong ? st.strongDmg : st.dmg, radius: strong ? st.strongRadius : st.radius };
         break;
+      case 'gnaw':
+        mods.buildingDmg *= 1 + (strong ? st.strongBuildings : st.buildings);
+        break;
+      case 'snack':
+        mods.biteBack = strong ? st.strongShare : st.share;
+        break;
+      case 'believe':
+        mods.believe = strong ? st.strongChance : st.chance;
+        break;
     }
     // A working Market earns, each one. Its discount comes once, however many you have.
     const sb = f.buildings.special.traits;
@@ -684,11 +977,12 @@ export const hooks = {
         if (sb.discount) mods.discount *= 1 - sb.discount;
       }
     }
-    // A working Fletchery, or Humming Crystal. One is enough: more do not stack.
+    // A working Fletchery, Humming Crystal, or Dog Groomer. One is enough: more do not stack.
     const s2 = f.buildings.special2.traits;
-    if ((s2.volley || s2.quicken) && workingCount(game, p, 'special2') > 0) {
+    if ((s2.volley || s2.quicken || s2.groom) && workingCount(game, p, 'special2') > 0) {
       if (s2.volley) mods.shotDmg *= 1 + s2.volley;
       if (s2.quicken) { mods.actionCd *= 1 - s2.quicken; mods.superCd *= 1 - s2.quicken; }
+      if (s2.groom) mods.unitSpeed *= 1 + s2.groom;
     }
   },
 
@@ -699,7 +993,11 @@ export const hooks = {
     else if (tr.drums) drums(game, b, tr.drums, dt);
     else if (tr.bees) beehive(game, b, tr.bees, dt);
     else if (tr.repairAura) masonsHut(game, b, tr.repairAura, dt);
-    else if (tr.scare) rudeTotem(game, b, tr.scare, dt);
+    else if (tr.scare) foeAura(game, b, 'weak', tr.scare, dt);
+    else if (tr.mire) foeAura(game, b, 'slow', tr.mire, dt);
+    else if (tr.moonlight) hitHarder(game, b, tr.moonlight, dt);
+    else if (tr.riddle) sphinx(game, b, tr.riddle, dt);
+    else if (tr.guards) hutch(game, b, tr.guards, dt);
   },
 
   // Once a step, for every unit, before it acts (and even while stunned).
@@ -733,8 +1031,24 @@ export const hooks = {
         for (const v of foesIn(game, u.team, u.x, u.y, h.range)) addStatus(v, 'burn', h.seconds, u.owner);
       }
     }
+    if (tr.packAura) hitHarder(game, u, tr.packAura, dt, u);
+    if (tr.mendAura) {
+      // The Capybara: friends near it mend, but not the Capybara.
+      u.auraT -= dt;
+      if (u.auraT <= 0) {
+        u.auraT += RULES.auraTick;
+        const m = tr.mendAura, team = u.team;
+        forUnitsNear(game, u.x, u.y, m.range + RULES.maxUnitRadius, (v) => {
+          if (v !== u && v.team === team && v.hp < v.maxHp && Math.hypot(v.x - u.x, v.y - u.y) - v.radius <= m.range) heal(game, v, m.rate * RULES.auraTick);
+        });
+      }
+    }
+    if (tr.litter) litter(game, u, tr.litter, dt);
+    const p = game.players[u.owner];
+    // Full Moon: everyone of theirs walks faster, wherever they are.
+    if (p.super.active > 0 && p.super.id === 'moon') u.boost.speed *= 1 + superOf(p).speed;
     // Regrowth: a unit that has not fought for a while mends a share of its health a second.
-    const regrow = game.players[u.owner].mods.regrow;
+    const regrow = p.mods.regrow;
     if (regrow && u.calm >= regrow.calm && u.hp < u.maxHp) heal(game, u, u.maxHp * regrow.rate * dt);
   },
 
@@ -746,21 +1060,29 @@ export const hooks = {
     return false;
   },
 
-  // What the attacker brings: the Knight's charge.
+  // What the attacker brings: the Knight's charge, a Full Moon, and The Big Chew (only on buildings).
   outgoing(game, target, amount, hit) {
     const from = hit.from;
-    if (from && hit.via === 'melee' && isUnit(from)) {
+    if (!from || !isUnit(from)) return amount;
+    if (hit.via === 'melee') {
       const c = from.def.traits.charge;
       if (c) {
         if (from.run >= c.run) amount *= c.mult;
         from.run = 0;
       }
     }
+    const sp = game.players[from.owner].super;
+    if (sp.active > 0) {
+      if (sp.id === 'moon') amount *= 1 + superOf(game.players[from.owner]).dmg;
+      else if (sp.id === 'chew' && !isUnit(target)) amount *= superOf(game.players[from.owner]).mult;
+    }
     return amount;
   },
 
-  // What the target takes: the Blade Dancer's dodge (not while stunned, a frog, or rooted), and
-  // Packed Lunch, which leaves a unit at 1 health at the least while it lasts, whatever the harm.
+  // What the target takes: the Blade Dancer's dodge (not while stunned, a frog, or rooted), Hard
+  // to Believe (the same kinds of harm, whatever the unit is up to, and one draw a blow, for the
+  // Mythical Creatures' units alone), and Packed Lunch, which leaves a unit at 1 health at the least
+  // while it lasts, whatever the harm.
   incoming(game, target, amount, hit) {
     if (!isUnit(target)) return amount;
     const s = target.status;
@@ -769,20 +1091,40 @@ export const hooks = {
       emit(game, 'dodge', { unit: target.id, x: target.x, y: target.y });
       return 0;
     }
-    const sp = game.players[target.owner].super;
+    const owner = game.players[target.owner];
+    if (owner.mods.believe > 0 && DODGE[hit.via] && game.rng() < owner.mods.believe) {
+      emit(game, 'dodge', { unit: target.id, x: target.x, y: target.y });
+      return 0;
+    }
+    const sp = owner.super;
     if (sp.active > 0 && sp.id === 'lunch' && amount > target.hp - 1) return target.hp - 1;
     return amount;
   },
 
-  // After harm has landed: the Frostling's chill, a Mage's hex, and sparks that jump. A unit the
-  // blow sends home gets no hex: no draw is wasted on it.
+  // After harm has landed: a Wolf in Sheep's Clothing is seen, once hurt or once its blow lands; the
+  // Frostling's chill, a Mage's hex, sparks that jump, the Wrangler's net, and the Baby Dragon's
+  // fire; and Midnight Snack (melee blows only, and not for harm past what the target had left). A
+  // unit the blow sends home gets no hex (no draw is wasted on it), and no fire.
   hit(game, target, dealt, hit) {
+    if (target.hidden) target.hidden = false;
     const from = hit.from;
     if (!from || !from.def) return;
+    if (from.hidden) from.hidden = false;
     const tr = from.def.traits;
     if (tr.chill && isUnit(target)) addStatus(target, 'slow', tr.chill);
     if (tr.hex && isUnit(target) && target.hp > 0) hexOn(game, target, tr.hex, hit.owner ?? null);
     if (tr.chain && hit.via === 'magic' && !hit.chain) chainOn(game, target, hit, tr.chain);
+    if (tr.net && isUnit(target)) addStatus(target, 'root', tr.net);
+    if (tr.ignite && isUnit(target) && target.hp > 0) addStatus(target, 'burn', tr.ignite, hit.owner ?? null);
+    if (hit.via === 'melee' && isUnit(from)) {
+      const p = game.players[from.owner];
+      const share = p.mods.biteBack;
+      if (share > 0) {
+        const done = target.hp < 0 ? dealt + target.hp : dealt;
+        const moon = p.super.active > 0 && p.super.id === 'moon' ? superOf(p).snack : 1;
+        heal(game, from, done * share * moon);
+      }
+    }
   },
 
   // A shot landed: a spark is a zap for the picture, and a skunk's shot leaves a cloud.
@@ -793,18 +1135,23 @@ export const hooks = {
   },
 
   // A unit fell. Gerald going home, beaten or not, is the end of his super. Units that went home
-  // without being beaten do nothing else special.
+  // without being beaten do nothing else special. A beaten Coat lets out its goblins, and a beaten
+  // Phoenix comes back, once. Mama Nutria's pups need nothing: they carry on without her.
   death(game, u, by, retired) {
     const sp = game.players[u.owner].super;
     if (sp.active > 0 && sp.id === 'gerald' && u.type === superOf(game.players[u.owner]).unit) sp.active = 0;
     if (retired) return;
     const tr = u.def.traits;
     if (tr.coat) hopOut(game, u, tr.coat);
+    if (tr.reborn && !u.reborn) rise(game, u, tr.reborn);
     const b = game.players[u.owner].mods.burst;
     if (b) burst(game, u, b);
     if (u.party !== null) snack(game, u);
   },
 
-  // A building fell. The core has already paid the bounty and freed its spot.
-  razed(game, b, by) {},
+  // A building fell. The core has already paid the bounty and freed its spot. A Nutria Hutch's
+  // guards go home with it.
+  razed(game, b, by) {
+    if (b.guards) for (const g of b.guards) if (g.unit && !g.unit.dead) kill(game, g.unit, null, true);
+  },
 };

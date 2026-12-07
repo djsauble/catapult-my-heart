@@ -228,8 +228,8 @@ function wallsHold(g, at = '') {
 // The data
 // ------------------------------------------------------------------------------------------------
 
-test('config has six complete factions', () => {
-  assert.deepEqual(FACTION_ORDER, ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals']);
+test('config has nine complete factions', () => {
+  assert.deepEqual(FACTION_ORDER, ['elves', 'dwarves', 'men', 'orcs', 'woodland', 'elementals', 'nutria', 'werewolves', 'mythical']);
   assert.deepEqual(UNIT_KEYS, ['conscript', 'archer', 'veteran', 'mage', 'cavalry', 'ram', 'catapult']);
   assert.deepEqual(BUILDING_KINDS, ['keep', 'barracks', 'tower', 'mine', 'wall', 'special', 'special2']);
   assert.deepEqual(BUILD_KINDS, ['barracks', 'tower', 'mine', 'special', 'special2']);
@@ -298,8 +298,10 @@ test('config has six complete factions', () => {
   assert.equal(FACTIONS.men.units.catapult.dmg, 20);
   assert.equal(FACTIONS.elves.units.bladedancer.hp, 120);
   assert.equal(FACTIONS.orcs.units.goblin.buyable, false);
-  assert.deepEqual(FACTION_ORDER.map((id) => FACTIONS[id].buildings.wall.name), ['Thorn Hedge', 'Stone Wall', 'Castle Wall', 'Spiky Fence', 'Bramble Ring', 'Ring of Rocks']);
-  assert.deepEqual(FACTION_ORDER.map((id) => FACTIONS[id].buildings.wall.material), ['hedge', 'stone', 'stone', 'wood', 'hedge', 'rock']);
+  assert.deepEqual(FACTION_ORDER.map((id) => FACTIONS[id].buildings.wall.name), [
+    'Thorn Hedge', 'Stone Wall', 'Castle Wall', 'Spiky Fence', 'Bramble Ring', 'Ring of Rocks', 'Reed Fence', 'Picket Fence', 'Storybook Wall',
+  ]);
+  assert.deepEqual(FACTION_ORDER.map((id) => FACTIONS[id].buildings.wall.material), ['hedge', 'stone', 'stone', 'wood', 'hedge', 'rock', 'reed', 'picket', 'storybook']);
   assert.ok(!BUILD_KINDS.includes('wall'), 'a wall goes round a zone, not on a spot');
   assert.deepEqual(RULES.wall, { pad: 40, gateRadius: 34, mergeGap: 110 });
   assert.equal(RULES.costStep.wall, 80);
@@ -308,14 +310,36 @@ test('config has six complete factions', () => {
   // The second special buildings, and the supers, as the design has them.
   assert.deepEqual(FACTION_ORDER.map((id) => [FACTIONS[id].buildings.special2.name, FACTIONS[id].buildings.special2.cost, FACTIONS[id].buildings.special2.hp]), [
     ['Fletchery', 170, 850], ['Mason\'s Hut', 150, 900], ['Snack Bar', 160, 800], ['Rude Totem', 150, 850], ['Scarecrow', 130, 1500], ['Humming Crystal', 160, 800],
+    ['Mud Wallow', 140, 800], ['Dog Groomer', 150, 800], ['Sphinx', 160, 900],
   ]);
   assert.deepEqual(FACTION_ORDER.map((id) => [FACTIONS[id].super.id, FACTIONS[id].super.name, FACTIONS[id].super.cooldown, FACTIONS[id].super.radius]), [
     ['moonrise', 'Moonrise', 150, 0], ['gerald', 'Gerald', 160, 0], ['lunch', 'Packed Lunch', 150, 0],
     ['family', 'The Whole Family', 160, 0], ['overgrowth', 'Overgrowth', 150, 240], ['shock', 'Static Shock', 170, 0],
+    ['chew', 'The Big Chew', 150, 0], ['moon', 'Full Moon', 160, 0], ['mom', 'Call Mom', 170, 0],
   ]);
   assert.deepEqual(FACTION_ORDER.map((id) => [FACTIONS[id].units.veteran.name, FACTIONS[id].units.mage.name]), [
     ['Oakshield', 'Moonweaver'], ['Graybeard', 'Runebeard'], ['Veteran', 'Wizard'], ['Bruiser', 'Shaman'], ['Badger', 'Wise Toad'], ['Crag', 'Wisp'],
+    ['Head Tamer', 'Bog Witch'], ['Graymuzzle', 'Moon Gazer'], ['Bigfoot', 'Fairy Godmother'],
   ]);
+  // The three newest factions, with the names the art and the menus use.
+  const names = (id) => FACTIONS[id].unitOrder.map((k) => FACTIONS[id].units[k].name);
+  assert.deepEqual(names('nutria'), ['Swamp Hand', 'Mud Slinger', 'Head Tamer', 'Bog Witch', 'Nutria Rider', 'Gnaw Gang', 'Turnip Tosser', 'Wrangler', 'Mama Nutria', 'Capybara']);
+  assert.deepEqual(names('werewolves'), ['Scruff', 'Stick Flinger', 'Graymuzzle', 'Moon Gazer', 'Night Runner', 'Door Knocker', 'Howlitzer', 'Alpha', 'Wolf in Sheep\'s Clothing', 'Big Bad']);
+  assert.deepEqual(names('mythical'), ['Gnome', 'Pixie', 'Bigfoot', 'Fairy Godmother', 'Unicorn', 'Minotaur', 'Cyclops', 'Phoenix', 'Griffin', 'Baby Dragon']);
+  assert.deepEqual(['nutria', 'werewolves', 'mythical'].map((id) => BUILDING_KINDS.map((k) => FACTIONS[id].buildings[k].name)), [
+    ['the Big Lodge', 'Bait Shack', 'Mud Tower', 'Carrot Patch', 'Reed Fence', 'Nutria Hutch', 'Mud Wallow'],
+    ['the Creaky Manor', 'Kennel Club', 'Howling Post', 'Biscuit Bakery', 'Picket Fence', 'Moon Dial', 'Dog Groomer'],
+    ['the Storybook Castle', 'Fairy Ring', 'Cloud Perch', 'Rainbow\'s End', 'Storybook Wall', 'Wishing Well', 'Sphinx'],
+  ]);
+  assert.deepEqual(['nutria', 'werewolves', 'mythical'].map((id) => [FACTIONS[id].static.id, FACTIONS[id].action.id, FACTIONS[id].currency.name]), [
+    ['gnaw', 'swarm', 'Carrots'], ['snack', 'howl', 'Biscuits'], ['believe', 'rainbow', 'Wishes'],
+  ]);
+  for (const key of ['nutria', 'pup']) {
+    const u = FACTIONS.nutria.units[key];
+    assert.deepEqual([u.buyable, u.pop, u.tags, u.cost], [false, 0, ['melee', 'summon'], 0], key);
+  }
+  assert.ok(FACTIONS.mythical.units.griffin.traits.flies);
+  for (const kind of ['mud', 'turnip', 'net', 'stick', 'puff', 'glitter']) assert.ok(PROJECTILES[kind].speed > 0, kind);
   const gerald = FACTIONS.dwarves.units.gerald;
   assert.deepEqual([gerald.hp, gerald.dmg, gerald.cd, gerald.speed, gerald.radius, gerald.pop, gerald.tags, gerald.vsBuildings, gerald.buyable, gerald.traits],
     [900, 60, 1.5, 70, 22, 0, ['melee', 'siege', 'summon'], 1, false, { buildingsOnly: true }]);
@@ -2515,7 +2539,8 @@ test('ten minutes of random play at 1/30 keeps every promise', () => {
   let left = 600, seed = 1, games = 0;
   const r = makeRng(2024);
   while (left > 0) {
-    const g = make({ factions: [FACTION_ORDER[seed % 6], FACTION_ORDER[(seed * 5 + 1) % 6]], seed, kinds: ['human', 'bot'] });
+    const n = FACTION_ORDER.length;
+    const g = make({ factions: [FACTION_ORDER[seed % n], FACTION_ORDER[(seed * 5 + 1) % n]], seed, kinds: ['human', 'bot'] });
     const before = g.time;
     playRandomly(g, r, left, dt, invariants);
     invariants(g);
@@ -2534,11 +2559,12 @@ test('every real map starts, and plays a while without trouble', async (t) => {
     t.skip('src/sim/maps.js is not there yet');
     return;
   }
+  let seat = 0;   // the factions go round, map after map, so all of them play
   for (const id of maps.MAP_ORDER) {
     const map = maps.MAPS[id];
     const g = createGame({
       map, seed: 3,
-      players: map.slots.map((s, i) => ({ faction: FACTION_ORDER[i % 6], kind: s.kind })),
+      players: map.slots.map((s) => ({ faction: FACTION_ORDER[seat++ % FACTION_ORDER.length], kind: s.kind })),
     });
     assert.equal(g.players.length, map.slots.length, id);
     for (const p of g.players) assert.ok(g.routesFor(p.id).length > 0, `${id}: player ${p.id} has a route`);

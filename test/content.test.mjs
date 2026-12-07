@@ -1,11 +1,11 @@
 // Tests for the special rules: every special unit's trait, the Veteran and the Mage, every special
-// building (both of each faction's), the six static abilities, the six actions, and their
-// "stronger" cards, the six supers, and how they all meet a wall. Then long soaks of random play on
+// building (both of each faction's), the nine static abilities, the nine actions, and their
+// "stronger" cards, the nine supers, and how they all meet a wall. Then long soaks of random play on
 // the real maps with everything unlocked, and a look at how fast a big crowd of specials runs.
 // Run with: node --test test/content.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame, spawnUnit, damage, kill, raze, addStatus, splash, refreshMods, refreshUnit } from '../src/sim/game.js';
+import { createGame, spawnUnit, damage, kill, raze, addStatus, splash, refreshMods, refreshUnit, holdAt, speedOf } from '../src/sim/game.js';
 import { RULES, FACTIONS, FACTION_ORDER, BUILD_KINDS, DIFFICULTY, UPGRADES } from '../src/sim/config.js';
 import { makeRng } from '../src/sim/rng.js';
 import { TINY } from './helpers/tinymap.mjs';
@@ -268,6 +268,108 @@ test('Unstable bursts set each other off, one after another, without a pile-up',
   assert.equal(g.bursting, false);
 });
 
+test('Orange Teeth: nutria units do 25% more harm to buildings, and no more to units', () => {
+  const g = make({ factions: ['nutria', 'men'] });
+  const st = FACTIONS.nutria.static;
+  const tower = buildNow(g, 1, 'tower', 4);
+  tower.hp = tower.maxHp = 1e6;
+  const hand = guard(g, 0, 'conscript', 300, 1000);
+  const militia = guard(g, 1, 'conscript', 1100, 1000);
+  const foe = dummy(g, 1, 'conscript', 300, 700);
+  const blow = (from) => ({ from, owner: from.owner, team: from.team, kind: 'melee', via: 'melee', x: 0, y: 0 });
+  assert.ok(near(damage(g, tower, 10, blow(hand)), 10 * 0.5 * (1 + st.buildings)));
+  assert.ok(near(damage(g, foe, 10, blow(hand)), 10), 'units take the usual');
+  assert.ok(near(damage(g, tower, 10, { ...blast(0, 0) }), 10), 'an action or an area is not a unit');
+  assert.equal(g.players[1].mods.buildingDmg, 1, 'only the nutria have teeth');
+  const mine = buildNow(g, 0, 'mine', 0);
+  assert.ok(near(damage(g, mine, 10, blow(militia)), 10 * 0.5));
+  // Oranger Teeth: 45%.
+  g.applyUpgrade(0, 's_static');
+  assert.ok(near(damage(g, tower, 10, blow(hand)), 10 * 0.5 * (1 + st.strongBuildings)));
+  assert.equal(st.strongBuildings, 0.45);
+});
+
+test('Midnight Snack: werewolves get back 15% of the harm their blows do, never from shots, and never past full health', () => {
+  const g = make({ factions: ['werewolves', 'men'] });
+  const st = FACTIONS.werewolves.static;
+  const wolf = guard(g, 0, 'conscript', 300, 1000);
+  const militia = guard(g, 1, 'conscript', 1100, 1000);
+  const foe = dummy(g, 1, 'conscript', 300, 700);
+  const blow = (from, via = 'melee') => ({ from, owner: from.owner, team: from.team, kind: via, via, x: 0, y: 0 });
+  wolf.hp = wolf.maxHp - 50;
+  damage(g, foe, 20, blow(wolf));
+  assert.ok(near(wolf.hp, wolf.maxHp - 50 + 20 * st.share), `got back ${wolf.hp - (wolf.maxHp - 50)}`);
+  // A shot, a blast, or a burn gives nothing back.
+  for (const via of ['shot', 'siege', 'magic']) damage(g, foe, 20, blow(wolf, via));
+  assert.ok(near(wolf.hp, wolf.maxHp - 50 + 20 * st.share));
+  // Only the harm the target had left counts.
+  const small = dummy(g, 1, 'conscript', 500, 700);
+  small.hp = 4;
+  damage(g, small, 20, blow(wolf));
+  assert.ok(small.dead);
+  assert.ok(near(wolf.hp, wolf.maxHp - 50 + 24 * st.share));
+  // A blow on a building is a snack too.
+  const tower = buildNow(g, 1, 'tower', 4);
+  const before = wolf.hp;
+  damage(g, tower, 20, blow(wolf));
+  assert.ok(near(wolf.hp, before + 20 * 0.5 * st.share));
+  // Never past full.
+  wolf.hp = wolf.maxHp - 1;
+  damage(g, foe, 20, blow(wolf));
+  assert.equal(wolf.hp, wolf.maxHp);
+  // Men get nothing back.
+  militia.hp = militia.maxHp - 50;
+  damage(g, dummy(g, 0, 'conscript', 1100, 700), 20, blow(militia));
+  assert.equal(militia.hp, militia.maxHp - 50);
+  // Second Helpings: 25%.
+  g.applyUpgrade(0, 's_static');
+  wolf.hp = wolf.maxHp - 50;
+  damage(g, foe, 20, blow(wolf));
+  assert.ok(near(wolf.hp, wolf.maxHp - 50 + 20 * st.strongShare));
+  // In a real fight, a Scruff that is hurt mends as it bites.
+  const h = make({ factions: ['werewolves', 'men'] });
+  const scruff = guard(h, 0, 'conscript', 700, 1000);
+  scruff.hp = scruff.maxHp / 2;
+  dummy(h, 1, 'conscript', 700, 975);
+  const events = run(h, 3);
+  assert.ok(scruff.hp > scruff.maxHp / 2 && ofType(events, 'heal').some((e) => e.target === scruff.id));
+});
+
+test('Hard to Believe: about 12% of blows and shots go right through mythical units, one draw a blow, never blasts, and nobody else draws', () => {
+  const g = make({ factions: ['mythical', 'men'] });
+  const st = FACTIONS.mythical.static;
+  const gnome = dummy(g, 0, 'conscript', 700, 1000);
+  const draws = drawsOf(g);
+  let through = 0;
+  for (let i = 0; i < 2000; i++) {
+    const via = ['melee', 'shot', 'siege', 'magic'][i % 4];
+    if (damage(g, gnome, 10, { from: null, owner: 1, team: 1, kind: 'x', via }) === 0) through++;
+  }
+  assert.ok(near(through / 2000, st.chance, 0.025), `through ${through} of 2000`);
+  assert.equal(draws.count(), 2000, 'one draw a blow');
+  const events = g.takeEvents();
+  assert.equal(ofType(events, 'dodge').length, through, 'each one a dodge, for the pictures');
+  assert.deepEqual(Object.keys(ofType(events, 'dodge')[0]).sort(), ['type', 'unit', 'x', 'y']);
+  // Blasts, burns, bees, and roots are too big or too small: no draw, no dodge.
+  for (const via of ['blast', 'burn', 'sting', 'root']) assert.equal(damage(g, gnome, 10, { from: null, owner: 1, team: 1, kind: via, via }), 10);
+  assert.equal(draws.count(), 2000);
+  // It holds while stunned, too: there is nothing there to stun.
+  gnome.status.stun = 5;
+  draws.load(st.chance / 2);
+  assert.equal(damage(g, gnome, 10, { from: null, owner: 1, team: 1, kind: 'melee', via: 'melee' }), 0);
+  // Nobody else draws for it.
+  const militia = dummy(g, 1, 'conscript', 300, 700);
+  const before = draws.count();
+  for (let i = 0; i < 100; i++) damage(g, militia, 1, { from: null, owner: 0, team: 0, kind: 'melee', via: 'melee' });
+  assert.equal(draws.count(), before);
+  // Even Harder to Believe: 20%.
+  draws.load((st.chance + st.strongChance) / 2);
+  assert.equal(damage(g, gnome, 10, { from: null, owner: 1, team: 1, kind: 'shot', via: 'shot' }), 10);
+  g.applyUpgrade(0, 's_static');
+  draws.load((st.chance + st.strongChance) / 2);
+  assert.equal(damage(g, gnome, 10, { from: null, owner: 1, team: 1, kind: 'shot', via: 'shot' }), 0);
+});
+
 // ------------------------------------------------------------------------------------------------
 // Actions
 // ------------------------------------------------------------------------------------------------
@@ -437,17 +539,254 @@ test('Meteor: a moment later, a big hit, hardest in the middle and harder on bui
   assert.ok(near(onTower.dmg, (m.dmg - (m.dmg - m.edgeDmg) * (120 / 150)) * 1.5, 0.01));
 });
 
-test('actions never hurt, stun, or root your own side, allies included', () => {
-  for (const faction of ['elves', 'dwarves', 'woodland', 'elementals']) {
+test('Nutria Swarm: wild nutria pop up at the cursor, anywhere at all, bite what is near, take no room, and wander off after 10 seconds', () => {
+  const g = make({ factions: ['nutria', 'men'] });
+  const p = g.players[0];
+  const a = FACTIONS.nutria.action;
+  // Far from anything of theirs: a swarm needs nobody to shout to.
+  const foe = dummy(g, 1, 'conscript', 700, 780);
+  g.takeEvents();
+  assert.deepEqual(act(g, 0, 700, 800), { ok: true });
+  const events = [...g.takeEvents(), ...run(g, 3)];
+  const spawns = ofType(events, 'spawn');
+  assert.equal(spawns.length, a.count);
+  const swarm = spawns.map((e) => g.unitById(e.unit));
+  for (const u of swarm) {
+    assert.equal(u.type, 'nutria');
+    assert.equal(u.party, null);
+    assert.equal(u.source, null);
+    assert.ok(u.life > 6 && u.life <= a.life);
+    assert.ok(Math.hypot(u.x - 700, u.y - 800) < 90, `at the spot: ${u.x.toFixed(0)},${u.y.toFixed(0)}`);
+  }
+  assert.ok(hitsOn(events, foe).length > 0, 'they bite');
+  assert.equal(p.pop, 0, 'they take no room');
+  const area = g.areas.find((x) => x.kind === 'swarm');
+  assert.ok(area && area.owner === 0 && area.x === 700 && area.y === 800);
+  // Time is up: they wander off, not beaten, and the spot is gone.
+  const later = run(g, a.life - 3 + 0.1);
+  const gone = ofType(later, 'death').filter((e) => swarm.some((u) => u.id === e.unit));
+  assert.equal(gone.length, a.count);
+  assert.ok(gone.every((e) => e.retired && e.by === null));
+  assert.ok(!g.areas.includes(area));
+  assert.equal(p.stats.lost, 0);
+  // Bigger Swarm: twelve.
+  g.applyUpgrade(0, 's_action');
+  act(g, 0, 300, 300);
+  assert.equal(ofType(g.takeEvents(), 'spawn').length, a.strongCount);
+  assert.equal(a.strongCount, 12);
+  assert.deepEqual(g.command(0, { type: 'recruit', unit: 'nutria', party: 0 }), { ok: false, reason: 'bad' }, 'nobody can buy one');
+});
+
+test('Nutria Swarm: its wild nutria work for nobody, so they take no zone, hold none, and stand in nobody\'s way', () => {
+  // Anywhere at all, every 45 seconds: if they took zones, a swarm could take any empty zone from
+  // across the map.
+  const g = make({ factions: ['nutria', 'men'], kinds: ['human', 'human'] });
+  const z = g.zones.find((x) => x.home === null);
+  z.owner = 1;
+  assert.ok(act(g, 0, z.x, z.y).ok);
+  const swarmed = run(g, FACTIONS.nutria.action.life + 0.2);
+  assert.equal(ofType(swarmed, 'captured').length, 0, 'not taken');
+  assert.equal(z.owner, 1);
+  // A Swamp Hand standing there alone does take it: it was there for the taking.
+  const hand = dummy(g, 0, 'conscript', z.x, z.y);
+  const held = run(g, RULES.captureTime + 0.5);
+  assert.deepEqual(ofType(held, 'captured').map((e) => [e.player, e.from]), [[0, 1]]);
+  // Wild nutria in a zone of theirs do not stand in the way of the Men taking it back.
+  kill(g, hand, 1);
+  const militia = dummy(g, 1, 'conscript', z.x, z.y);
+  assert.ok(act(g, 0, z.x + 40, z.y).ok);
+  const back = run(g, RULES.captureTime + 0.5);
+  assert.ok(g.units.some((u) => u.type === 'nutria' && u.wild && !u.dead), 'the swarm is still about');
+  assert.deepEqual(ofType(back, 'captured').map((e) => [e.player, e.from]), [[1, 0]]);
+  assert.ok(militia.hp < militia.maxHp, 'bitten all the while');
+});
+
+test('Howl: enemies in the circle run straight away for 3 seconds, swing at nothing, and then carry on', () => {
+  const g = make({ factions: ['werewolves', 'men'], kinds: ['human', 'human'] });
+  const a = FACTIONS.werewolves.action;
+  // A Militia holding a post, fighting a dummy of ours.
+  const holder = spawnUnit(g, 1, 'conscript', 700, 900, { post: { x: 700, y: 900 } });
+  holder.maxHp = holder.hp = 1e7;
+  const target = dummy(g, 0, 'conscript', 700, 930);
+  const outside = dummy(g, 1, 'conscript', 700 + a.radius + 12 + 6, 1000);
+  run(g, 2);
+  assert.equal(holder.tgt, target, 'it is fighting');
+  assert.ok(act(g, 0, 700, 1000).ok);
+  assert.equal(holder.status.fear, a.duration);
+  assert.deepEqual([holder.fearX, holder.fearY], [700, 1000]);
+  assert.equal(outside.status.fear, 0);
+  assert.equal(target.status.fear, 0, 'nobody of ours');
+  g.takeEvents();
+  let swung = 0, held = 0;
+  const scared = run(g, a.duration - 0.05, 1 / 60, () => { if (holder.tgt || holder.windup >= 0) held++; });
+  for (const e of ofType(scared, 'attack')) if (e.unit === holder.id) swung++;
+  assert.equal(swung, 0, 'no swings');
+  assert.equal(held, 0, 'and it let go of its fight');
+  assert.equal(hitsOn(scared, target).length, 0);
+  const off = Math.hypot(holder.x - 700, holder.y - 1000);
+  assert.ok(off > 100 + speedOf(g, holder) * (a.duration - 0.5), `it ran ${off.toFixed(0)} away`);
+  assert.ok(holder.y < 900 - 100, 'straight away from the howl');
+  // It wears off: back to its post, and to its fight.
+  const after = run(g, 8);
+  assert.equal(holder.status.fear, 0);
+  assert.ok(ofType(after, 'attack').some((e) => e.unit === holder.id), 'it swings again');
+  assert.ok(Math.hypot(holder.x - 700, holder.y - 900) < 40, 'back at its post');
+  // A marcher picks up its march.
+  const h = make({ factions: ['werewolves', 'men'], kinds: ['human', 'human'] });
+  h.grant(1, 1000);
+  h.command(1, { type: 'recruit', unit: 'conscript', party: 0 });
+  h.command(1, { type: 'march', party: 0, route: h.routesFor(1)[0].id });
+  run(h, 4);
+  const walker = h.units.find((u) => u.owner === 1);
+  const goal = walker.goal;
+  ready(h, 0);
+  assert.ok(h.command(0, { type: 'action', x: walker.x, y: walker.y + 40 }).ok);
+  const y0 = walker.y;
+  run(h, a.duration);
+  assert.ok(walker.y < y0 - 60, 'it ran back up the road, away from the howl');
+  const y1 = walker.y;
+  run(h, 4);
+  assert.equal(walker.job, 'march');
+  assert.equal(walker.goal, goal);
+  assert.ok(walker.y > y1 + 150, 'and marches on');
+  // Louder Howl: 4.5 seconds.
+  h.applyUpgrade(0, 's_action');
+  ready(h, 0);
+  h.command(0, { type: 'action', x: walker.x, y: walker.y });
+  assert.equal(walker.status.fear, a.strongDuration);
+});
+
+test('a frightened unit is still stopped by walls, buildings, and the map\'s edge, and held by a root or a stun', () => {
+  const g = make({ factions: ['werewolves', 'men'], kinds: ['human', 'human'] });
+  const w = walledMiddle(g);
+  const scare = (u, x, y, t = 4) => { addStatus(u, 'fear', t); u.fearX = x; u.fearY = y; };
+  // Outside the wall, frightened from the far side: it runs at the ring, and round it, not in.
+  const atRing = spawnUnit(g, 0, 'conscript', w.x + w.r + 20, 900, { post: { x: w.x + w.r + 20, y: 900 } });
+  scare(atRing, w.x + w.r + 200, 900);
+  // Beside a building, frightened from the far side: round it, not through it.
+  const tower = buildNow(g, 1, 'tower', 4);   // at (500, 240)
+  tower.def = { ...tower.def, shoots: null };
+  const byTower = spawnUnit(g, 0, 'conscript', 500, 330, { post: { x: 500, y: 330 } });
+  byTower.maxHp = byTower.hp = 1e7;   // the keep shoots at it
+  scare(byTower, 500, 420);
+  // At the edge of the map.
+  const byEdge = spawnUnit(g, 0, 'conscript', 1380, 1200, { post: { x: 1380, y: 1200 } });
+  scare(byEdge, 1300, 1200);
+  // Rooted, and stunned.
+  const rooted = spawnUnit(g, 0, 'conscript', 300, 1200, { post: { x: 300, y: 1200 } });
+  const stunned = spawnUnit(g, 0, 'conscript', 300, 1300, { post: { x: 300, y: 1300 } });
+  scare(rooted, 300, 1100);
+  scare(stunned, 300, 1400);
+  addStatus(rooted, 'root', 2);
+  addStatus(stunned, 'stun', 2);
+  run(g, 1.9, 1 / 60, () => {
+    noneStepIn(g, 'fear');
+    assert.ok(Math.hypot(byTower.x - tower.x, byTower.y - tower.y) >= tower.radius + byTower.radius - 0.01, 'not into the tower');
+    assert.ok(byEdge.x <= g.map.width - byEdge.radius && byEdge.x >= 0);
+  });
+  assert.deepEqual([rooted.x, rooted.y, stunned.x, stunned.y], [300, 1200, 300, 1300], 'held where they stood');
+  run(g, 0.5);
+  assert.ok(rooted.y > 1210 && stunned.y < 1290, 'and off they go once let go');
+  assert.ok(byTower.y > 330 || Math.abs(byTower.x - 500) > 30, 'round the tower');
+});
+
+test('the frightened cope: a Treesinger, a Keg Runner, and Gerald run, then go back to what they were doing', () => {
+  const g = make({ map: FOUR, factions: ['werewolves', 'elves', 'werewolves', 'dwarves'], kinds: ALL_HUMAN });
+  const singer = spawnUnit(g, 1, 'treesinger', 700, 700, { post: { x: 700, y: 700 } });
+  const hurt = dummy(g, 1, 'conscript', 700, 600);
+  hurt.hp = hurt.maxHp / 2;
+  g.zones[4].owner = 0;
+  const tower = buildNow(g, 0, 'tower', 8);   // at (540, 900)
+  tower.hp = tower.maxHp = 1e6;
+  tower.def = { ...tower.def, shoots: null };
+  const keg = spawnUnit(g, 3, 'kegrunner', 540, 1150, { post: { x: 540, y: 1150 } });
+  assert.ok(zap(g, 3, 540, 1060).ok, 'Gerald comes up');
+  const gerald = g.units.find((u) => u.type === 'gerald');
+  run(g, 0.5);
+  const mended = hurt.hp;
+  assert.ok(mended > hurt.maxHp / 2, 'she hums');
+  // A howl behind each of them, so each runs off the way it was going.
+  for (const [u, dy] of [[singer, 130], [keg, 40], [gerald, 40]]) assert.ok(act(g, 0, u.x, u.y + dy).ok);
+  for (const u of [singer, keg, gerald]) assert.ok(u.status.fear > 0, `${u.type} is frightened`);
+  assert.equal(hurt.status.fear, 0);
+  const scared = run(g, 2.9);
+  assert.equal(ofType(scared, 'boom').length, 0, 'no boom while frightened');
+  assert.equal(hitsOn(scared, tower).length, 0, 'nobody knocks');
+  assert.ok(Math.abs(hurt.hp - mended) < 1, 'no humming while frightened');
+  const after = run(g, 8);
+  assert.ok(ofType(after, 'boom').some((e) => e.kind === 'keg'), 'the keg goes boom after all');
+  assert.ok(hitsOn(after, tower).some((e) => e.kind === 'melee'), 'Gerald knocks again');
+  assert.ok(hurt.hp > mended + 20, 'the Treesinger hums again');
+  invariants(g);
+  // Gerald has no path and no post. Howled from his knocking side, he runs out of sight of the
+  // tower, and comes back to where he stood to knock again, not to stand about till he goes home.
+  const h = make({ factions: ['werewolves', 'dwarves'], kinds: ['human', 'human'] });
+  const post = buildNow(h, 0, 'tower', 0);   // at (500, 1560)
+  post.hp = post.maxHp = 1e7;
+  post.def = { ...post.def, shoots: null };
+  h.buildingById(h.players[0].keep).def = { ...h.buildingById(h.players[0].keep).def, shoots: null };
+  assert.ok(zap(h, 1, 500, 1450).ok);
+  const digger = h.units.find((u) => u.type === 'gerald');
+  assert.ok(hitsOn(run(h, 4), post).length > 0, 'he knocks');
+  const stood = { x: digger.x, y: digger.y };
+  assert.ok(act(h, 0, digger.x, digger.y + 20).ok);
+  run(h, FACTIONS.werewolves.action.duration + 0.05);
+  const gap = Math.hypot(digger.x - post.x, digger.y - post.y) - post.radius - digger.radius;
+  assert.ok(gap > digger.notice, `the fright took him out of sight of the tower: ${gap.toFixed(0)} off`);
+  assert.equal(digger.job, 'free');
+  const back = run(h, digger.life - 0.1);
+  assert.ok(hitsOn(back, post).length > 3, `he came back and knocked: ${hitsOn(back, post).length}`);
+  assert.ok(Math.hypot(digger.x - stood.x, digger.y - stood.y) < 40, 'where he stood');
+});
+
+test('Rainbow: friends under it mend 14 a second for 5 seconds, enemies under it are dazzled, and nobody else', () => {
+  const g = make({ factions: ['mythical', 'men'] });
+  const a = FACTIONS.mythical.action;
+  const friend = dummy(g, 0, 'conscript', 700, 900);
+  const out = dummy(g, 0, 'conscript', 700, 900 + a.radius + 12 + 6);
+  const foe = dummy(g, 1, 'conscript', 740, 900);
+  for (const u of [friend, out, foe]) u.hp = u.maxHp - 1000;
+  assert.ok(act(g, 0, 700, 900).ok);
+  const area = g.areas[0];
+  assert.deepEqual([area.kind, area.r, area.duration, area.owner], ['rainbow', a.radius, a.duration, 0]);
+  run(g, 0.1);
+  assert.ok(foe.status.weak > 0, 'dazzled');
+  assert.equal(friend.status.weak, 0);
+  const events = run(g, a.duration);
+  assert.ok(near(friend.hp, friend.maxHp - 1000 + a.mend * a.duration, a.mend * RULES.auraTick + 0.01), `mended ${friend.hp - (friend.maxHp - 1000)}`);
+  assert.equal(out.hp, out.maxHp - 1000);
+  assert.equal(foe.hp, foe.maxHp - 1000);
+  assert.ok(!ofType(events, 'heal').some((e) => e.target === foe.id));
+  assert.equal(g.areas.length, 0);
+  run(g, a.dazzle + 0.1);
+  assert.equal(foe.status.weak, 0, 'it wears off once the rainbow is gone');
+  // A dazzled enemy hits softer.
+  const h = make({ factions: ['mythical', 'men'] });
+  const target = dummy(h, 0, 'conscript', 700, 1000);
+  guard(h, 1, 'conscript', 700, 973);
+  act(h, 0, 700, 990);
+  assert.ok(hitsOn(run(h, 3), target).every((e) => near(e.dmg, 10 * RULES.status.weak)));
+  // Double Rainbow: 8 seconds.
+  g.applyUpgrade(0, 's_action');
+  act(g, 0, 700, 900);
+  assert.equal(g.areas[0].duration, a.strongDuration);
+});
+
+test('actions never hurt, stun, root, frighten, or dazzle your own side, allies included', () => {
+  for (const faction of ['elves', 'dwarves', 'woodland', 'elementals', 'nutria', 'werewolves', 'mythical']) {
     const g = make({ map: FOUR, factions: [faction, 'men', 'men', 'men'], kinds: ['human', 'bot', 'human', 'bot'] });
     const ally = dummy(g, 2, 'conscript', 700, 900);
     const own = dummy(g, 0, 'conscript', 720, 900);
     const foe = dummy(g, 1, 'conscript', 680, 900);
     act(g, 0, 700, 900);
-    const events = [...g.takeEvents(), ...run(g, 6.5)];
+    const touched = foe.status.root > 0 || foe.status.fear > 0;
+    const events = [...g.takeEvents(), ...run(g, 0.5)];
+    if (faction === 'mythical') assert.ok(foe.status.weak > 0, 'dazzled');
+    for (const k of ['stun', 'root', 'weak', 'fear']) assert.equal(ally.status[k] + own.status[k], 0, `${faction} ${k}`);
+    events.push(...run(g, 6));
     assert.equal(hitsOn(events, ally).length + hitsOn(events, own).length, 0, faction);
-    assert.ok(hitsOn(events, foe).length > 0 || foe.status.root > 0 || faction === 'woodland', faction);
-    for (const k of ['stun', 'root', 'weak']) assert.equal(ally.status[k] + own.status[k], 0, `${faction} ${k}`);
+    assert.ok(hitsOn(events, foe).length > 0 || touched || faction === 'woodland' || faction === 'mythical', faction);
+    for (const k of ['stun', 'root', 'weak', 'fear']) assert.equal(ally.status[k] + own.status[k], 0, `${faction} ${k}`);
   }
 });
 
@@ -468,8 +807,9 @@ test('supers never hurt, stun, wrap, or lunch the wrong side, allies included', 
     assert.ok(zap(g, 0, 700, 900).ok, faction);
     const events = [...g.takeEvents(), ...run(g, 3)];
     assert.equal(hitsOn(events, ally).length + hitsOn(events, own).length + hitsOn(events, allyB).length, 0, faction);
-    for (const k of ['stun', 'root', 'weak', 'frog']) assert.equal(ally.status[k] + own.status[k], 0, `${faction} ${k}`);
+    for (const k of ['stun', 'root', 'weak', 'frog', 'fear']) assert.equal(ally.status[k] + own.status[k], 0, `${faction} ${k}`);
     assert.equal(allyB.wrapT, 0, `${faction}: a friend's building is never wrapped`);
+    if (faction === 'mythical') assert.ok(hitsOn(events, foe).length > 0, 'Mom scorched the foe');
     if (faction === 'woodland') assert.ok(foeB.wrapT > 0);
     if (faction === 'elves') assert.ok(foe.hp <= foe.maxHp / 2 && own.hp === own.maxHp && ally.hp === ally.maxHp, 'a foe is not mended');
     if (faction === 'men') {
@@ -822,6 +1162,266 @@ test('Stormcaller: its spark jumps to two more enemies, weaker each time, and ne
   const zaps = ofType(all, 'zap');
   assert.ok(zaps.length >= 3, 'one zap for the shot, one for each jump');
   assert.deepEqual(Object.keys(zaps[0]).sort(), ['fromX', 'fromY', 'toX', 'toY', 'type']);
+});
+
+test('Wrangler: its net holds what it hits for 1.5 seconds, and never a building', () => {
+  const g = make({ factions: ['nutria', 'men'] });
+  const wrangler = guard(g, 0, 'wrangler', 700, 1000);
+  const foe = dummy(g, 1, 'conscript', 700, 860);
+  let rootAtHit = null;
+  const events = run(g, 4, 1 / 60, () => {
+    if (rootAtHit === null && foe.hp < foe.maxHp) rootAtHit = foe.status.root;
+  });
+  assert.ok(rootAtHit !== null && rootAtHit > 1.45, `root ${rootAtHit}`);
+  assert.ok(ofType(events, 'attack').some((e) => e.unit === wrangler.id && e.kind === 'net'));
+  const tower = buildNow(g, 1, 'tower', 4);
+  assert.ok(damage(g, tower, 8, { from: wrangler, owner: 0, team: 0, kind: 'net', via: 'shot', x: 0, y: 0 }) > 0);
+  assert.equal(tower.status, undefined, 'a building has no statuses to hold it');
+});
+
+test('Mama Nutria: a Pup hops out every 8 seconds, three at most, in her party and on her errand, and they carry on without her', () => {
+  const g = make({ factions: ['nutria', 'men'] });
+  const p = g.players[0];
+  const l = FACTIONS.nutria.units.mama.traits.litter;
+  g.grant(0, 1000);
+  assert.ok(g.command(0, { type: 'recruit', unit: 'mama', party: 1 }).ok);
+  assert.ok(g.command(0, { type: 'order', party: 1, x: 700, y: 1250 }).ok);
+  const born = [];
+  let out = null;
+  run(g, 40, 1 / 60, () => {
+    if (!out) out = g.units.find((u) => u.type === 'mama') ? g.time : null;
+    for (const u of g.units) if (u.type === 'pup' && !born.some((b) => b.u === u)) born.push({ u, t: g.time });
+  });
+  const mama = g.units.find((u) => u.type === 'mama');
+  assert.equal(born.length, l.max, 'three, and no more');
+  born.forEach((b, i) => assert.ok(near(b.t - out, (i + 1) * l.every, 0.05), `pup ${i} at ${(b.t - out).toFixed(2)}`));
+  const pups = born.map((b) => b.u);
+  for (const u of pups) {
+    assert.equal(u.party, 1);
+    assert.equal(u.job, 'post');
+    assert.ok(Math.hypot(u.post.x - mama.post.x, u.post.y - mama.post.y) < 30, 'beside her post');
+    assert.ok(Math.hypot(u.x - mama.x, u.y - mama.y) < 60, 'beside her');
+  }
+  assert.equal(p.parties[1].count, 4);
+  assert.equal(p.pop, mama.def.pop, 'pups take no room');
+  // One goes home: another hops out 8 seconds later.
+  kill(g, pups[0], 1);
+  run(g, l.every - 0.1);
+  assert.equal(g.units.filter((u) => u.type === 'pup').length, 2);
+  run(g, 0.2);
+  assert.equal(g.units.filter((u) => u.type === 'pup').length, 3);
+  // Her party goes somewhere else: so do her pups.
+  assert.ok(g.command(0, { type: 'order', party: 1, x: 520, y: 1250 }).ok);
+  run(g, 8);
+  for (const u of g.units.filter((x) => x.type === 'pup')) assert.ok(Math.hypot(u.x - 520, u.y - 1250) < 90, 'the pups went too');
+  // She is beaten: her pups carry on, in her party, and no more come.
+  kill(g, mama, 1);
+  const left = g.units.filter((u) => u.type === 'pup');
+  run(g, 20);
+  assert.equal(g.units.filter((u) => u.type === 'pup').length, 3);
+  assert.ok(left.every((u) => !u.dead && u.party === 1 && u.job === 'post'));
+  assert.deepEqual(g.command(0, { type: 'recruit', unit: 'pup', party: 0 }), { ok: false, reason: 'bad' });
+});
+
+test('Capybara: friends near it mend 6 a second, but not the Capybara, and never an enemy', () => {
+  const g = make({ factions: ['nutria', 'men'] });
+  const m = FACTIONS.nutria.units.capybara.traits.mendAura;
+  const capy = dummy(g, 0, 'capybara', 700, 1000);
+  const friend = dummy(g, 0, 'conscript', 700, 1100);              // its edge 88 away
+  const far = dummy(g, 0, 'conscript', 700, 1000 + m.range + 30);   // its edge 138 away
+  const foe = dummy(g, 1, 'conscript', 600, 1000);
+  for (const u of [capy, friend, far, foe]) u.hp = u.maxHp - 1000;
+  const events = run(g, 2);
+  assert.ok(near(friend.hp, friend.maxHp - 1000 + m.rate * 2, m.rate * RULES.auraTick + 0.01), `mended ${friend.hp - (friend.maxHp - 1000)}`);
+  assert.equal(capy.hp, capy.maxHp - 1000, 'not itself');
+  assert.equal(far.hp, far.maxHp - 1000);
+  assert.ok(foe.hp <= foe.maxHp - 1000);
+  assert.ok(!ofType(events, 'heal').some((e) => e.target === foe.id || e.target === capy.id));
+});
+
+test('Alpha: your other units near it hit 20% harder, not itself, not your foes, and it does not stack with another', () => {
+  const g = make({ factions: ['werewolves', 'men'], kinds: ['human', 'human'] });
+  const pa = FACTIONS.werewolves.units.alpha.traits.packAura;
+  const alpha = guard(g, 0, 'alpha', 700, 1000);
+  const alphaTarget = dummy(g, 1, 'conscript', 700, 960);
+  const pal = guard(g, 0, 'conscript', 760, 1050);
+  const palTarget = dummy(g, 1, 'conscript', 760, 1077);
+  const far = guard(g, 0, 'conscript', 300, 1050);
+  const farTarget = dummy(g, 1, 'conscript', 300, 1077);
+  const militia = guard(g, 1, 'conscript', 640, 1050);
+  const militiaTarget = dummy(g, 0, 'conscript', 640, 1077);
+  const events = run(g, 3);
+  assert.ok(hitsOn(events, palTarget).length > 0 && hitsOn(events, palTarget).every((e) => near(e.dmg, 10 * (1 + pa.dmg))), 'the pack hits harder');
+  assert.ok(hitsOn(events, alphaTarget).every((e) => near(e.dmg, alpha.def.dmg)), 'the Alpha does not lead itself');
+  assert.ok(hitsOn(events, farTarget).every((e) => near(e.dmg, 10)), 'too far to hear it');
+  assert.ok(hitsOn(events, militiaTarget).every((e) => near(e.dmg, 10)), 'an enemy is not in its pack');
+  // A second Alpha by the same pal: still 20%.
+  dummy(g, 0, 'alpha', 800, 1000);
+  assert.ok(hitsOn(run(g, 3), palTarget).every((e) => near(e.dmg, 10 * (1 + pa.dmg))), 'no stacking');
+});
+
+test('Wolf in Sheep\'s Clothing: no unit, tower, or keep goes for it till it bites or is hurt, and then all do, for good', () => {
+  const g = make({ factions: ['werewolves', 'men'], kinds: ['human', 'human'] });
+  // In among the enemy's tower and keep, and a Militia on guard.
+  const tower = buildNow(g, 1, 'tower', 4);   // at (500, 240)
+  const sheep = dummy(g, 0, 'sheep', 560, 330);
+  assert.equal(sheep.hidden, true);
+  const militia = guard(g, 1, 'conscript', 620, 330);
+  militia.maxHp = militia.hp = 1e7;
+  const quiet = run(g, 3);
+  assert.equal(hitsOn(quiet, sheep).length, 0, 'nobody sees it');
+  assert.equal(militia.tgt, null);
+  assert.ok(tower.tgt !== sheep && g.buildingById(g.players[1].keep).tgt !== sheep);
+  // It is hurt: everyone sees it, for good.
+  damage(g, sheep, 1, blast(1, 1));
+  assert.equal(sheep.hidden, false);
+  const seen = run(g, 3);
+  assert.ok(hitsOn(seen, sheep).some((e) => e.kind === 'melee'), 'the Militia goes for it');
+  assert.ok(hitsOn(seen, sheep).some((e) => e.kind === 'arrow'), 'so do the tower and the keep');
+  // A sheep that bites shows itself with its first blow.
+  const h = make({ factions: ['werewolves', 'men'], kinds: ['human', 'human'] });
+  const wolf = guard(h, 0, 'sheep', 700, 1000);
+  const mark = guard(h, 1, 'conscript', 700, 900);
+  mark.maxHp = mark.hp = 1e7;
+  wolf.maxHp = wolf.hp = 1e7;
+  let firstBite = null, firstBack = null;
+  run(h, 6, 1 / 60, () => {
+    if (firstBite === null && mark.hp < mark.maxHp) firstBite = h.time;
+    if (firstBack === null && wolf.hp < wolf.maxHp) firstBack = h.time;
+  });
+  assert.ok(firstBite !== null && firstBack !== null && firstBack > firstBite, 'it bit first, and then it was bitten');
+  assert.equal(wolf.hidden, false);
+  // A Scarecrow still fools it.
+  const s = make({ factions: ['werewolves', 'woodland'], kinds: ['human', 'human'] });
+  const crow = buildNow(s, 1, 'special2', 4);
+  const sneak = spawnUnit(s, 0, 'sheep', 500, 520, { post: { x: 500, y: 520 } });
+  run(s, 1);
+  assert.equal(sneak.tgt, crow);
+  // A spark does not jump to it: a jump picks a target, from a Stormcaller or a Storm Spire.
+  const zz = make({ factions: ['werewolves', 'elementals'], kinds: ['human', 'human'] });
+  const spire = buildNow(zz, 1, 'special', 4);   // at (500, 240)
+  zz.buildingById(zz.players[1].keep).def = { ...zz.buildingById(zz.players[1].keep).def, shoots: null };
+  const bait = dummy(zz, 0, 'conscript', 520, 380);
+  const quietOne = dummy(zz, 0, 'sheep', 560, 400);
+  const caller = guard(zz, 1, 'stormcaller', 700, 400);
+  const bait2 = dummy(zz, 0, 'conscript', 700, 560);
+  const quietTwo = dummy(zz, 0, 'sheep', 740, 580);
+  const zapped = run(zz, 4);
+  assert.ok(spire.built === 1 && hitsOn(zapped, bait).some((e) => e.kind === 'spark'), 'the Storm Spire zaps its bait');
+  assert.ok(ofType(zapped, 'attack').some((e) => e.unit === caller.id) && hitsOn(zapped, bait2).some((e) => e.kind === 'spark'), 'and the Stormcaller its own');
+  for (const q of [quietOne, quietTwo]) {
+    assert.equal(hitsOn(zapped, q).length, 0, 'no spark jumps to it');
+    assert.equal(q.hidden, true);
+  }
+  // Splash and blasts find it all the same.
+  const knot = make({ factions: ['werewolves', 'men'], kinds: ['human', 'human'] });
+  const hid = dummy(knot, 0, 'sheep', 700, 900);
+  splash(knot, 700, 900, 40, 10, { from: null, owner: 1, team: 1, kind: 'rock', via: 'siege', x: 700, y: 900 });
+  assert.ok(hid.hp < hid.maxHp && !hid.hidden);
+});
+
+test('Big Bad: huffs a puff that hits everything near where it lands, and is hard on buildings', () => {
+  const g = make({ factions: ['werewolves', 'men'], kinds: ['human', 'human'] });
+  const bb = guard(g, 0, 'bigbad', 700, 1100);
+  const knot = [0, 1, 2].map((i) => dummy(g, 1, 'conscript', 680 + i * 20, 990));
+  const events = [];
+  while (!g.projectiles.some((p) => p.from === bb) && g.time < 4) events.push(...run(g, 1 / 60));
+  const shot = g.projectiles.find((p) => p.from === bb);
+  assert.ok(shot, 'a puff is on its way');
+  assert.deepEqual([shot.kind, shot.homing, shot.splash, shot.boom], ['puff', false, 55, 'puff']);
+  const later = run(g, 1);
+  assert.ok(ofType(later, 'boom').some((e) => e.kind === 'puff' && e.r === 55));
+  for (const u of knot) assert.ok(hitsOn(later, u).length > 0, 'everyone in the knot took the puff');
+  const tower = buildNow(g, 1, 'tower', 4);
+  assert.ok(near(damage(g, tower, 22, { from: bb, owner: 0, team: 0, kind: 'puff', via: 'shot', x: 0, y: 0 }), 22 * 1.5));
+  // The Howlitzer's puff lands as a puff too, not a rock. Every other catapult's lands as a rock.
+  for (const id of FACTION_ORDER) assert.equal(FACTIONS[id].units.catapult.traits.boom || 'rock', id === 'werewolves' ? 'puff' : 'rock', id);
+});
+
+test('Phoenix: beaten, it comes straight back where it fell, with 60% of its health, in its party and on its errand, once', () => {
+  const g = make({ factions: ['mythical', 'men'] });
+  const share = FACTIONS.mythical.units.phoenix.traits.reborn;
+  g.grant(0, 1000);
+  g.command(0, { type: 'recruit', unit: 'phoenix', party: 1 });
+  g.command(0, { type: 'march', party: 1, route: 'r0_0' });
+  run(g, 3);
+  const first = g.units.find((u) => u.type === 'phoenix');
+  const { x, y } = first;
+  damage(g, first, 1e6, blast(1, 1));
+  let events = g.takeEvents();
+  assert.ok(first.dead);
+  const died = ofType(events, 'death');
+  assert.equal(died.length, 1);
+  assert.equal(died[0].retired, false);
+  const spawned = ofType(events, 'spawn');
+  assert.equal(spawned.length, 1);
+  const again = g.unitById(spawned[0].unit);
+  assert.deepEqual([again.type, again.party, again.job, again.goal, again.reborn], ['phoenix', 1, 'march', g.buildingById(g.players[1].keep), true]);
+  assert.deepEqual([again.x, again.y], [x, y], 'right where it fell');
+  assert.ok(near(again.hp, again.maxHp * share));
+  assert.equal(g.players[0].stats.lost, 1, 'it was beaten, all the same');
+  run(g, 3);
+  assert.ok(again.y < y - 100, 'and it carries on up the road');
+  // Only once.
+  damage(g, again, 1e6, blast(1, 1));
+  events = g.takeEvents();
+  assert.equal(ofType(events, 'spawn').length, 0);
+  // Not when it goes home.
+  const quiet = guard(g, 0, 'phoenix', 300, 1200);
+  g.takeEvents();
+  kill(g, quiet, null, true);
+  assert.equal(ofType(g.takeEvents(), 'spawn').length, 0);
+  // One holding a post comes back to hold it.
+  const holder = guard(g, 0, 'phoenix', 900, 1200);
+  g.takeEvents();
+  kill(g, holder, 1);
+  const back = g.unitById(ofType(g.takeEvents(), 'spawn')[0].unit);
+  assert.deepEqual([back.job, back.post.x, back.post.y], ['post', 900, 1200]);
+});
+
+test('Griffin: flies over a standing wall, and over buildings, and is never pushed round them', () => {
+  const g = make({ factions: ['mythical', 'men'], kinds: ['human', 'human'] });
+  const w = walledMiddle(g);
+  const tower = buildNow(g, 1, 'tower', 9);   // at (860, 900), inside the wall
+  tower.def = { ...tower.def, shoots: null };
+  const griffin = dummy(g, 0, 'griffin', 1100, 900);
+  assert.equal(griffin.flies, true);
+  holdAt(g, griffin, 700, 900);
+  let overTower = false;
+  run(g, 8, 1 / 60, () => { if (Math.hypot(griffin.x - tower.x, griffin.y - tower.y) < tower.radius) overTower = true; });
+  assert.ok(overTower, 'it flew right over the tower');
+  assert.ok(Math.hypot(griffin.x - 700, griffin.y - 900) < 20, 'and over the wall, to its post inside');
+  assert.ok(inside(w, griffin));
+  // And it fights what is inside, as any unit fights what is in reach.
+  const crow = make({ factions: ['mythical', 'men'], kinds: ['human', 'human'] });
+  const ring = walledMiddle(crow);
+  const inner = dummy(crow, 1, 'conscript', 900, 900);
+  const flier = spawnUnit(crow, 0, 'griffin', ring.x + ring.r + 40, 900, { post: { x: ring.x + ring.r + 40, y: 900 } });
+  const events = run(crow, 6);
+  assert.ok(hitsOn(events, inner).some((e) => e.kind === 'melee'), 'over the wall to bite');
+  assert.ok(flier.hp > 0);
+});
+
+test('Baby Dragon: its fire hits everything near where it lands, and what it hits burns for 2 seconds', () => {
+  const g = make({ factions: ['mythical', 'men'], kinds: ['human', 'human'] });
+  const dragon = guard(g, 0, 'dragon', 700, 1100);
+  const knot = [0, 1, 2].map((i) => dummy(g, 1, 'conscript', 680 + i * 20, 1000));
+  const friend = dummy(g, 0, 'conscript', 760, 1000);
+  const events = run(g, 4);
+  assert.ok(ofType(events, 'attack').some((e) => e.unit === dragon.id && e.kind === 'fire'));
+  for (const u of knot) {
+    assert.ok(hitsOn(events, u).some((e) => e.kind === 'fire'), 'everyone in the knot took the fire');
+    assert.ok(hitsOn(events, u).some((e) => e.kind === 'burn'), 'and burned');
+    assert.equal(u.burnBy, 0, 'its owner lit it');
+  }
+  assert.equal(friend.status.burn, 0);
+  assert.equal(FACTIONS.mythical.units.dragon.traits.ignite, 2);
+  // How long: the burn from one hit.
+  const h = make({ factions: ['mythical', 'men'], kinds: ['human', 'human'] });
+  const d = guard(h, 0, 'dragon', 700, 1100);
+  const target = dummy(h, 1, 'conscript', 700, 1000);
+  damage(h, target, 16, { from: d, owner: 0, team: 0, kind: 'fire', via: 'shot', x: 0, y: 0 });
+  assert.equal(target.status.burn, 2);
 });
 
 // ------------------------------------------------------------------------------------------------
@@ -1364,6 +1964,158 @@ test('Humming Crystal: your action and your super come back 25% sooner, and one 
 // Supers
 // ------------------------------------------------------------------------------------------------
 
+test('Nutria Hutch: four guard nutria on posts round it, who chase only so far, are each replaced 6 seconds after going home, and go home with it', () => {
+  const g = make({ factions: ['nutria', 'men'], kinds: ['human', 'human'] });
+  const h = FACTIONS.nutria.buildings.special.traits.guards;
+  const hutch = buildNow(g, 0, 'special', 1);   // at (900, 1560)
+  run(g, 0.1);
+  const guards = hutch.guards.map((x) => x.unit);
+  assert.equal(guards.length, h.count);
+  for (const [i, u] of guards.entries()) {
+    assert.deepEqual([u.type, u.party, u.source, u.life, u.job, u.leash], ['nutria', null, null, 0, 'post', h.range]);
+    const post = hutch.guards[i];
+    assert.deepEqual([u.post.x, u.post.y], [post.x, post.y]);
+    assert.ok(Math.hypot(post.x - hutch.x, post.y - hutch.y) < hutch.radius + 30, 'round the hutch');
+  }
+  assert.equal(g.players[0].pop, 0, 'they take no room');
+  run(g, 20);
+  assert.equal(g.units.filter((u) => u.type === 'nutria').length, h.count, 'four, and no more');
+  // One is beaten: its post is filled again 6 seconds later.
+  kill(g, guards[0], 1);
+  run(g, h.every - 0.1);
+  assert.equal(g.units.filter((u) => u.type === 'nutria').length, h.count - 1);
+  run(g, 0.2);
+  assert.equal(g.units.filter((u) => u.type === 'nutria').length, h.count);
+  const fresh = hutch.guards[0].unit;
+  assert.ok(fresh !== guards[0] && !fresh.dead);
+  assert.deepEqual([fresh.post.x, fresh.post.y], [hutch.guards[0].x, hutch.guards[0].y]);
+  // All four beaten at once: each post keeps its own time, so all four are back 6 seconds later,
+  // not one every 6 seconds. Two a second apart come back a second apart.
+  for (const post of hutch.guards) kill(g, post.unit, 1);
+  run(g, h.every - 0.1);
+  assert.equal(g.units.filter((u) => u.type === 'nutria').length, 0);
+  run(g, 0.2);
+  assert.equal(g.units.filter((u) => u.type === 'nutria').length, h.count, 'all back at once');
+  kill(g, hutch.guards[1].unit, 1);
+  run(g, 1);
+  kill(g, hutch.guards[2].unit, 1);
+  run(g, h.every - 1 - 0.1);
+  assert.equal(g.units.filter((u) => u.type === 'nutria').length, h.count - 2);
+  run(g, 0.2);
+  assert.equal(g.units.filter((u) => u.type === 'nutria').length, h.count - 1, 'the first one back');
+  run(g, 1);
+  assert.equal(g.units.filter((u) => u.type === 'nutria').length, h.count, 'and the second, a second later');
+  // A runner comes by: they bite it, chase it no farther than their leash, and go back to their posts.
+  const runner = spawnUnit(g, 1, 'conscript', 900, 1400, { post: { x: 200, y: 1000 } });
+  runner.maxHp = runner.hp = 1e7;
+  runner.fights = false;
+  let farthest = 0;
+  const events = run(g, 12, 1 / 60, () => {
+    for (const p of hutch.guards) if (p.unit) farthest = Math.max(farthest, Math.hypot(p.unit.x - p.x, p.unit.y - p.y));
+  });
+  assert.ok(hitsOn(events, runner).some((e) => e.kind === 'melee'), 'they bite');
+  assert.ok(farthest <= h.range + 30, `they chase no farther than their leash: ${farthest.toFixed(0)}`);
+  for (const p of hutch.guards) assert.ok(Math.hypot(p.unit.x - p.x, p.unit.y - p.y) < 16, 'back on their posts');
+  // The hutch falls: its guards go home, not beaten.
+  const lost = g.players[0].stats.lost;
+  const now = hutch.guards.map((x) => x.unit);
+  raze(g, hutch, 1);
+  const gone = ofType(g.takeEvents(), 'death');
+  assert.equal(gone.length, h.count);
+  assert.ok(gone.every((e) => e.retired) && now.every((u) => u.dead));
+  assert.equal(g.players[0].stats.lost, lost);
+  run(g, 10);
+  assert.equal(g.units.filter((u) => u.type === 'nutria').length, 0);
+});
+
+test('Mud Wallow: enemies near it walk slower', () => {
+  const g = make({ factions: ['nutria', 'men'] });
+  const m = FACTIONS.nutria.buildings.special2.traits.mire;
+  buildNow(g, 0, 'special2', 1);   // at (900, 1560)
+  const foe = dummy(g, 1, 'conscript', 900, 1300);    // edge 248 out
+  const far = dummy(g, 1, 'conscript', 900, 1250);    // edge 298 out
+  const friend = dummy(g, 0, 'conscript', 1000, 1500);
+  run(g, 0.5);
+  assert.ok(foe.status.slow > 0 && foe.status.slow <= m.seconds);
+  assert.equal(far.status.slow, 0);
+  assert.equal(friend.status.slow, 0);
+  assert.ok(near(speedOf(g, foe), foe.def.speed * RULES.status.slow));
+});
+
+test('Moon Dial: your units near it hit 20% harder, never your foes, and it does not stack with an Alpha or another dial', () => {
+  const g = make({ factions: ['werewolves', 'men'], kinds: ['human', 'human'] });
+  const m = FACTIONS.werewolves.buildings.special.traits.moonlight;
+  buildNow(g, 0, 'special', 1);   // at (900, 1560)
+  const pal = guard(g, 0, 'conscript', 900, 1380);
+  const palTarget = dummy(g, 1, 'conscript', 900, 1353);
+  const far = guard(g, 0, 'conscript', 300, 1000);
+  const farTarget = dummy(g, 1, 'conscript', 300, 973);
+  const militia = guard(g, 1, 'conscript', 1100, 1450);
+  militia.maxHp = militia.hp = 1e7;
+  const militiaTarget = dummy(g, 0, 'conscript', 1100, 1423);
+  let events = run(g, 3);
+  assert.ok(hitsOn(events, palTarget).length > 0 && hitsOn(events, palTarget).every((e) => near(e.dmg, 10 * (1 + m.dmg))));
+  assert.ok(hitsOn(events, farTarget).every((e) => near(e.dmg, 10)));
+  assert.ok(hitsOn(events, militiaTarget).length > 0 && hitsOn(events, militiaTarget).every((e) => near(e.dmg, 10)), 'not for foes');
+  // An Alpha beside it, and a second dial: still 20%.
+  dummy(g, 0, 'alpha', 950, 1380);
+  buildNow(g, 0, 'special', 3);   // at (880, 1690)
+  events = run(g, 3);
+  assert.ok(hitsOn(events, palTarget).length > 0 && hitsOn(events, palTarget).every((e) => near(e.dmg, 10 * (1 + m.dmg))), 'no stacking');
+});
+
+test('Dog Groomer: your units walk 12% faster, and one is enough', () => {
+  const g = make({ factions: ['werewolves', 'men'] });
+  const groom = FACTIONS.werewolves.buildings.special2.traits.groom;
+  const scruff = guard(g, 0, 'conscript', 300, 1000);
+  const militia = guard(g, 1, 'conscript', 300, 600);
+  assert.ok(near(speedOf(g, scruff), scruff.def.speed));
+  buildNow(g, 0, 'special2', 1);
+  assert.ok(near(speedOf(g, scruff), scruff.def.speed * (1 + groom)));
+  assert.ok(near(speedOf(g, guard(g, 0, 'archer', 300, 1100)), FACTIONS.werewolves.units.archer.speed * (1 + groom)), 'new ones too');
+  buildNow(g, 0, 'special2', 3);
+  assert.ok(near(speedOf(g, scruff), scruff.def.speed * (1 + groom)), 'one is enough');
+  assert.ok(near(speedOf(g, militia), militia.def.speed), 'not for foes');
+  // Knocked down, both: back to the usual.
+  for (const b of g.buildings.filter((x) => x.kind === 'special2')) raze(g, b, 1);
+  assert.ok(near(speedOf(g, scruff), scruff.def.speed));
+});
+
+test('Wishing Well: earns 2 Wishes a second, and friends near it mend 6 a second', () => {
+  const g = make({ factions: ['mythical', 'men'] });
+  const sb = FACTIONS.mythical.buildings.special.traits;
+  buildNow(g, 0, 'special', 1);   // at (900, 1560)
+  run(g, 0.1);
+  assert.ok(near(g.players[0].income, RULES.idleIncome + sb.income));
+  assert.equal(g.players[0].mods.discount, 1, 'it gives no discount');
+  const friend = dummy(g, 0, 'conscript', 900, 1400);
+  const foe = dummy(g, 1, 'conscript', 1050, 1560);
+  for (const u of [friend, foe]) u.hp = u.maxHp - 1000;
+  run(g, 2);
+  assert.ok(near(friend.hp, friend.maxHp - 1000 + sb.healAura.rate * 2, sb.healAura.rate * RULES.auraTick + 0.01), `mended ${friend.hp - (friend.maxHp - 1000)}`);
+  assert.ok(foe.hp <= foe.maxHp - 1000);
+});
+
+test('Sphinx: every 8 seconds a riddle, and the enemies near it stop to think for 1.5 seconds', () => {
+  const g = make({ factions: ['mythical', 'men'] });
+  const r = FACTIONS.mythical.buildings.special2.traits.riddle;
+  const sphinx = buildNow(g, 0, 'special2', 1);   // at (900, 1560)
+  const foe = dummy(g, 1, 'conscript', 900, 1400);   // edge 148 out
+  const far = dummy(g, 1, 'conscript', 900, 1300);   // edge 248 out
+  const friend = dummy(g, 0, 'conscript', 1000, 1560);
+  const riddles = [], stuns = [];
+  let last = foe.status.stun;
+  run(g, 2 * r.every + 1, 1 / 60, () => {
+    if (foe.status.stun > last + 0.5) { riddles.push(g.time); stuns.push(foe.status.stun); }
+    last = foe.status.stun;
+    assert.equal(far.status.stun + friend.status.stun, 0);
+  });
+  assert.equal(riddles.length, 2, `riddles at ${riddles.map((t) => t.toFixed(2))}`);
+  assert.ok(near(riddles[1] - riddles[0], r.every, 0.02));
+  assert.ok(near(sphinx.auraT, r.every - (g.time - riddles[1]), 0.02), 'auraT says when the next one comes');
+  assert.ok(near(stuns[0], r.stun, 0.02) && near(stuns[1], r.stun, 0.02), `stunned for ${stuns}`);
+});
+
 const ALL_HUMAN = ['human', 'human', 'human', 'human'];
 
 test('Moonrise: every unit on your side, yours and your friends\', wherever it is, is mended all the way', () => {
@@ -1605,6 +2357,120 @@ test('Static Shock: every enemy unit on the map gets a jolt and a stun, and nobo
   assert.equal(ofType(events, 'hit').length, foes.length + 1, 'no buildings');
 });
 
+test('The Big Chew: for 12 seconds nutria units do three times the harm to buildings, on top of Orange Teeth, and no more to units', () => {
+  const g = make({ factions: ['nutria', 'men'] });
+  const s = FACTIONS.nutria.super, st = FACTIONS.nutria.static;
+  const tower = buildNow(g, 1, 'tower', 4);
+  tower.hp = tower.maxHp = 1e6;
+  const hand = guard(g, 0, 'conscript', 300, 1000);
+  const foe = dummy(g, 1, 'conscript', 1000, 1000);
+  const blow = { from: hand, owner: 0, team: 0, kind: 'melee', via: 'melee', x: 0, y: 0 };
+  const usual = 10 * 0.5 * (1 + st.buildings);
+  assert.ok(near(damage(g, tower, 10, blow), usual));
+  assert.ok(zap(g, 0, 0, 0).ok, 'the cursor does not matter');
+  assert.equal(g.players[0].super.active, s.duration);
+  assert.ok(near(damage(g, tower, 10, blow), usual * s.mult));
+  assert.ok(near(damage(g, tower, 10, { ...blow, via: 'shot' }), usual * s.mult), 'shots too');
+  assert.ok(near(damage(g, foe, 10, blow), 10), 'units take the usual');
+  assert.ok(near(damage(g, tower, 10, blast(0, 0)), 10), 'an action is not a unit');
+  run(g, s.duration - 0.1);
+  assert.ok(near(damage(g, tower, 10, blow), usual * s.mult));
+  run(g, 0.2);
+  assert.equal(g.players[0].super.active, 0);
+  assert.ok(near(damage(g, tower, 10, blow), usual), 'and it ends');
+});
+
+test('Full Moon: for 15 seconds every werewolf unit, wherever it is, hits 50% harder, walks 30% faster, and gets twice the snack', () => {
+  const g = make({ factions: ['werewolves', 'men'], kinds: ['human', 'human'] });
+  const s = FACTIONS.werewolves.super, st = FACTIONS.werewolves.static;
+  const wolf = guard(g, 0, 'conscript', 300, 300);   // nowhere near the cursor
+  const militia = guard(g, 1, 'conscript', 1100, 200);
+  const foe = dummy(g, 1, 'conscript', 1000, 1000);
+  const mine = dummy(g, 0, 'conscript', 1000, 1200);
+  const blow = (from, via = 'melee') => ({ from, owner: from.owner, team: from.team, kind: via, via, x: 0, y: 0 });
+  // How far a Scruff walks in a second, out east where nothing is.
+  const pace = () => {
+    const w = spawnUnit(g, 0, 'conscript', 1250, 1500, { post: { x: 1250, y: 1260 } });
+    w.fights = false;
+    run(g, 0.25);
+    const y0 = w.y;
+    run(g, 1);
+    kill(g, w, null, true);
+    return y0 - w.y;
+  };
+  const speed = FACTIONS.werewolves.units.conscript.speed;
+  assert.ok(near(pace(), speed, 0.5));
+  assert.ok(zap(g, 0, 700, 900).ok);
+  assert.equal(g.players[0].super.active, s.duration);
+  assert.ok(near(damage(g, foe, 10, blow(wolf, 'shot')), 10 * (1 + s.dmg)));
+  wolf.hp = wolf.maxHp - 100;
+  damage(g, foe, 10, blow(wolf));
+  assert.ok(near(wolf.hp, wolf.maxHp - 100 + 10 * (1 + s.dmg) * st.share * s.snack), `got back ${wolf.hp - (wolf.maxHp - 100)}`);
+  assert.ok(near(damage(g, mine, 10, blow(militia)), 10), 'not for foes');
+  assert.ok(near(pace(), speed * (1 + s.speed), 0.5), 'they walk faster');
+  run(g, s.duration - 1.25 + 0.1);
+  assert.equal(g.players[0].super.active, 0);
+  assert.ok(near(damage(g, foe, 10, blow(wolf, 'shot')), 10), 'and it ends');
+  assert.ok(near(pace(), speed, 0.5));
+});
+
+test('Call Mom: a dragon flies from home over the cursor and on, scorching each enemy near her once, buildings harder, a keep half, and friends never', () => {
+  const g = make({ factions: ['mythical', 'men'], kinds: ['human', 'human'] });
+  const s = FACTIONS.mythical.super;
+  g.zones[2].owner = 1;
+  const tower = buildNow(g, 1, 'tower', 8);   // at (540, 900)
+  tower.def = { ...tower.def, shoots: null };
+  const home = g.buildingById(g.players[0].keep);
+  const aim = { x: 540, y: 900 };
+  const d = Math.hypot(aim.x - home.x, aim.y - home.y);
+  const ux = (aim.x - home.x) / d, uy = (aim.y - home.y) / d;
+  const at = (along, side) => [home.x + ux * along - uy * side, home.y + uy * along + ux * side];
+  const close = dummy(g, 1, 'conscript', ...at(300, 60));
+  const edge = dummy(g, 1, 'conscript', ...at(500, s.reach + 10));      // its edge 88 off her way
+  const wide = dummy(g, 1, 'conscript', ...at(500, s.reach + 20));      // its edge 98 off
+  const beyond = dummy(g, 1, 'conscript', ...at(d + s.beyond + 120, 0));
+  const friend = dummy(g, 0, 'conscript', ...at(400, 0));
+  g.takeEvents();
+  assert.ok(zap(g, 0, aim.x, aim.y).ok);
+  const area = g.areas.find((a) => a.kind === 'dragon');
+  const length = d + s.beyond;
+  assert.ok(area && area.owner === 0 && area.r === s.reach && area.d === 0);
+  assert.deepEqual([area.fromX, area.fromY], [home.x, home.y]);
+  assert.ok(near(area.toX, home.x + ux * length) && near(area.toY, home.y + uy * length));
+  assert.ok(near(area.heading, Math.atan2(uy, ux)));
+  assert.ok(near(g.players[0].super.active, length / s.speed));
+  let events = run(g, 1);
+  assert.ok(near(area.d, s.speed, 8), `she got ${area.d}`);
+  assert.ok(near(area.x, home.x + ux * area.d) && near(area.y, home.y + uy * area.d), 'she is where she has got to');
+  assert.deepEqual(hitsOn(events, close).filter((e) => e.kind === 'dragon').map((e) => e.dmg), [s.dmg]);
+  assert.ok(close.status.burn > 0 && close.burnBy === 0);
+  assert.equal(hitsOn(events, edge).length, 0, 'not there yet');
+  events = [...events, ...run(g, length / s.speed)];
+  assert.ok(!g.areas.includes(area), 'she is gone');
+  assert.equal(g.players[0].super.active, 0);
+  const scorched = (u) => hitsOn(events, u).filter((e) => e.kind === 'dragon').map((e) => e.dmg);
+  assert.deepEqual(scorched(close), [s.dmg], 'once each');
+  assert.deepEqual(scorched(edge), [s.dmg]);
+  assert.deepEqual(scorched(wide), []);
+  assert.deepEqual(scorched(beyond), []);
+  assert.deepEqual(scorched(tower), [s.buildingDmg]);
+  assert.equal(hitsOn(events, friend).length + hitsOn(events, home).length, 0);
+  // A keep takes half. She flies over the enemy keep from home.
+  const k = g.buildingById(g.players[1].keep);
+  assert.ok(zap(g, 0, k.x, k.y).ok);
+  events = run(g, 4);
+  assert.deepEqual(scorched(k), [s.buildingDmg * s.keepShare]);
+  // She stays over the map, and a cursor right on the keep still sends her somewhere.
+  assert.ok(zap(g, 0, home.x, g.map.height).ok);
+  const low = g.areas.find((a) => a.kind === 'dragon');
+  assert.ok(near(low.toY, g.map.height) && low.length <= g.map.height - home.y + 1e-9);
+  run(g, 1);
+  assert.ok(zap(g, 0, home.x, home.y).ok);
+  assert.ok(g.areas.some((a) => a.kind === 'dragon' && a.length > 0 && Number.isFinite(a.heading)));
+  run(g, 5);
+  invariants(g);
+});
+
 // TINY's middle zone, walled: a ring of 300 round (700, 900), with gates on the road at (700, 600)
 // and (700, 1200). Nothing stands in it. Player 1 gets it, and the wall, and the gates are made
 // too strong to fall unless a test wants them to.
@@ -1631,7 +2497,50 @@ function noneStepIn(g, where = '') {
   }
 }
 
-test('nothing gets into a wall: not crowds, chases, pushes, posts, actions, Coats, or Keg Runners', () => {
+test('Mama Nutria at an enemy wall: her pups take posts beside hers, outside it, and stay by her', () => {
+  // Her post 10 outside the ring, on a side with no gate. A pup's post a little way off hers, but
+  // inside the ring, would leave her and walk round to a gate.
+  const g = make({ factions: ['nutria', 'men'], kinds: ['human', 'human'] });
+  const w = walledMiddle(g);
+  const l = FACTIONS.nutria.units.mama.traits.litter;
+  const mom = guard(g, 0, 'mama', w.x + w.r + 10, w.y);
+  mom.def = { ...mom.def, dmg: 0 };
+  mom.fights = false;
+  mom.maxHp = mom.hp = 1e7;
+  run(g, l.every * l.max + 4, 1 / 60, () => noneStepIn(g, 'pups'));
+  const pups = g.units.filter((u) => u.type === 'pup');
+  assert.equal(pups.length, l.max);
+  for (const u of pups) {
+    assert.ok(!inside(w, u.post), `pup ${u.id}: its post is outside the wall`);
+    assert.ok(Math.hypot(u.x - mom.x, u.y - mom.y) < 60, `pup ${u.id}: beside her, ${Math.hypot(u.x - mom.x, u.y - mom.y).toFixed(0)} off`);
+    assert.ok(!u.sieging && !u.tgt, `pup ${u.id}: not off to a gate`);
+  }
+});
+
+test('Griffin: flies over buildings, but does not stop on one, so a crowd at a keep can be bitten back', () => {
+  // A Griffin standing still on an enemy keep (pushed there by a crowd, say) is pushed off it, as
+  // anyone is. One flying over it is not.
+  const g = make({ factions: ['mythical', 'men'], kinds: ['human', 'human'] });
+  const keep = g.buildingById(g.players[1].keep);
+  keep.def = { ...keep.def, shoots: null };
+  keep.maxHp = keep.hp = 1e7;
+  const griffins = [-20, 20].map((dx) => {
+    const u = spawnUnit(g, 0, 'griffin', keep.x + dx, keep.y + 30);
+    u.maxHp = u.hp = 1e7;
+    return u;
+  });
+  const militia = [0, 1, 2].map((i) => guard(g, 1, 'conscript', keep.x - 40 + i * 40, keep.y + 160));
+  for (const u of militia) u.maxHp = u.hp = 1e7;
+  let deepest = Infinity;
+  const events = run(g, 6, 1 / 60, () => {
+    for (const u of griffins) deepest = Math.min(deepest, Math.hypot(u.x - keep.x, u.y - keep.y));
+  });
+  for (const u of griffins) assert.ok(Math.hypot(u.x - keep.x, u.y - keep.y) >= keep.radius + u.radius - 0.5, 'off the keep');
+  assert.ok(deepest >= keep.radius, `pushed off at once: ${deepest.toFixed(0)} from its middle`);
+  assert.ok(griffins.every((u) => hitsOn(events, u).some((e) => e.kind === 'melee')), 'and the Militia bite back');
+});
+
+test('nothing gets into a wall: not crowds, chases, pushes, posts, actions, Coats, Keg Runners, swarms, pups, or the frightened', () => {
   for (const faction of FACTION_ORDER) {
     const g = make({ factions: [faction, 'men'], kinds: ['human', 'human'] });
     const w = walledMiddle(g);
@@ -1662,7 +2571,8 @@ test('nothing gets into a wall: not crowds, chases, pushes, posts, actions, Coat
     invariants(g);
     assert.ok(acted > 0);
     assert.ok(g.walls.includes(w));
-    assert.equal(g.units.filter((u) => u.owner === 0 && inside(w, u)).length, 0, `${faction}: nobody of theirs is in`);
+    // A Griffin flies over walls: that is what it is for.
+    assert.equal(g.units.filter((u) => u.owner === 0 && !u.flies && inside(w, u)).length, 0, `${faction}: nobody of theirs is in`);
   }
 });
 
@@ -1720,6 +2630,22 @@ test('goblins hop out of a Coat on its own side of a wall', () => {
   assert.equal(hopped.length, 3);
   for (const e of hopped) assert.ok(Math.hypot(e.x - w.x, e.y - w.y) >= w.r, 'outside the wall');
   run(g, 3, 1 / 60, () => noneStepIn(g));
+});
+
+test('a Nutria Swarm cannot be called inside an enemy wall, and its nutria pop up outside one', () => {
+  const g = make({ factions: ['nutria', 'men'], kinds: ['human', 'human'] });
+  const w = walledMiddle(g);
+  ready(g, 0);
+  assert.deepEqual(g.command(0, { type: 'action', x: 900, y: 900 }), { ok: false, reason: 'wall' });
+  assert.equal(g.players[0].action.cooldown, 0, 'and the cooldown does not start');
+  g.takeEvents();
+  // Just outside is fine. The posts round that spot that are inside go on the ring instead.
+  assert.ok(g.command(0, { type: 'action', x: w.x + w.r + 10, y: 900 }).ok);
+  const spawned = ofType(g.takeEvents(), 'spawn');
+  assert.equal(spawned.length, FACTIONS.nutria.action.count);
+  for (const e of spawned) assert.ok(Math.hypot(e.x - w.x, e.y - w.y) >= w.r, 'outside the ring');
+  run(g, 10, 1 / 60, () => noneStepIn(g));
+  assert.ok(g.units.every((u) => u.owner !== 0 || !inside(w, u)));
 });
 
 // ------------------------------------------------------------------------------------------------
@@ -1827,7 +2753,7 @@ function invariants(g) {
 // command that comes back 'bad' fails the test.
 // Everyone gets a top-up now and then, so the dear things get bought too and the map gets crowded.
 function soak(g, r, seconds, dt, { rate = 1.5, topUp = 600, every = 30 } = {}) {
-  const seen = { actions: new Set(), supers: new Set(), units: new Set(), kinds: new Set(), booms: new Set(), most: 0, breaches: 0 };
+  const seen = { actions: new Set(), supers: new Set(), units: new Set(), kinds: new Set(), booms: new Set(), areas: new Set(), reborn: new Set(), most: 0, breaches: 0, scared: 0, guards: 0 };
   let steps = 0, paid = 0;
   while (g.time < seconds && g.phase !== 'over' && steps < seconds / dt * 3) {
     if (g.time - paid >= every) {
@@ -1849,7 +2775,13 @@ function soak(g, r, seconds, dt, { rate = 1.5, topUp = 600, every = 30 } = {}) {
       if (e.type === 'built') seen.kinds.add(`${g.players[e.owner].faction}:${e.kind}`);
       if (e.type === 'breach') seen.breaches++;
     }
-    for (const u of g.units) seen.units.add(`${u.faction}:${u.type}`);
+    for (const u of g.units) {
+      seen.units.add(`${u.faction}:${u.type}`);
+      if (u.status.fear > 0) seen.scared++;
+      if (u.reborn) seen.reborn.add(u.id);
+      if (u.type === 'nutria' && u.life === 0) seen.guards++;
+    }
+    for (const a of g.areas) seen.areas.add(a.kind);
     if (g.units.length > seen.most) seen.most = g.units.length;
     if (steps % 30 === 0) invariants(g);
     steps++;
@@ -1863,8 +2795,8 @@ test('soak: twelve minutes of random play on every real map, with every faction,
   try { maps = await import('../src/sim/maps.js'); } catch { t.skip('src/sim/maps.js is not there yet'); return; }
   const dt = 1 / 30;
   const covered = new Map(); // map id -> factions seen there
-  const actions = new Set(), supers = new Set(), units = new Set(), booms = new Set(), built = new Set();
-  let game = 0, most = 0, breaches = 0;
+  const actions = new Set(), supers = new Set(), units = new Set(), booms = new Set(), built = new Set(), areas = new Set();
+  let game = 0, most = 0, breaches = 0, reborn = 0, scared = 0, hutchGuards = 0;
   for (const id of maps.MAP_ORDER) {
     const map = maps.MAPS[id];
     const seats = map.slots.length;
@@ -1888,23 +2820,35 @@ test('soak: twelve minutes of random play on every real map, with every faction,
       for (const u of seen.units) units.add(u);
       for (const b of seen.booms) booms.add(b);
       for (const b of seen.kinds) built.add(b);
+      for (const a of seen.areas) areas.add(a);
       most = Math.max(most, seen.most);
       breaches += seen.breaches;
+      reborn += seen.reborn.size;
+      scared += seen.scared;
+      hutchGuards += seen.guards;
     }
-    assert.equal(covered.get(id).size, 6, `every faction played on ${id}`);
+    assert.equal(covered.get(id).size, FACTION_ORDER.length, `every faction played on ${id}`);
   }
   // The soak really did use the special stuff.
-  assert.equal(actions.size, 6, `actions used: ${[...actions]}`);
+  assert.deepEqual([...actions].sort(), FACTION_ORDER.map((f) => FACTIONS[f].action.id).sort(), 'every action went off');
   assert.deepEqual([...supers].sort(), FACTION_ORDER.map((f) => FACTIONS[f].super.id).sort(), 'every super went off');
-  for (const kind of ['keg', 'meteor', 'quake', 'burst', 'cannon', 'rock', 'hex']) assert.ok(booms.has(kind), `a ${kind} went off`);
+  for (const kind of ['keg', 'meteor', 'quake', 'burst', 'cannon', 'rock', 'hex', 'puff']) assert.ok(booms.has(kind), `a ${kind} went off`);
+  for (const kind of ['swarm', 'rainbow', 'dragon']) assert.ok(areas.has(kind), `a ${kind} was on the map`);
   for (const f of FACTION_ORDER) {
     for (const key of FACTIONS[f].unitOrder) assert.ok(units.has(`${f}:${key}`), `${f} ${key} took the field`);
+    for (const kind of BUILD_KINDS) assert.ok(built.has(`${f}:${kind}`), `${f} built its ${kind}`);
     assert.ok(built.has(`${f}:special`), `${f} built its special building`);
     assert.ok(built.has(`${f}:special2`), `${f} built its second special building`);
     assert.ok(built.has(`${f}:wall`), `${f} built a wall`);
   }
+  // The Nutria Hutch's guards: wild nutria with no time on them.
+  assert.ok(hutchGuards > 0, 'a Nutria Hutch put out its guards');
   assert.ok(units.has('orcs:goblin'), 'goblins came out of a coat');
   assert.ok(units.has('dwarves:gerald'), 'Gerald came up');
+  assert.ok(units.has('nutria:nutria'), 'wild nutria came');
+  assert.ok(units.has('nutria:pup'), 'pups hopped out');
+  assert.ok(reborn > 0, 'a Phoenix came back');
+  assert.ok(scared > 0, 'someone ran from a Howl');
   assert.ok(breaches > 0, 'a wall came down');
   console.log(`# soaked ${game} games of 12 minutes; at most ${most} units on one map; ${breaches} walls came down`);
 });
@@ -1913,20 +2857,23 @@ test('with every special in play, the same seed and the same commands give the s
   let maps;
   try { maps = await import('../src/sim/maps.js'); } catch { t.skip('src/sim/maps.js is not there yet'); return; }
   const map = maps.MAPS.volcano;
-  const play = (seed) => {
-    const g = createGame({ map, seed, players: map.slots.map((s, i) => ({ faction: FACTION_ORDER[i], kind: s.kind })), options: { roundTime: 40, pickTime: 3 } });
-    for (const p of g.players) g.unlock(p.id, 'all');
-    soak(g, makeRng(5), 90, 1 / 30, { rate: 3 });
-    return JSON.stringify({
-      units: g.units.map((u) => [u.id, u.type, u.x, u.y, u.hp, u.status]),
-      buildings: g.buildings.map((b) => [b.id, b.kind, b.hp]),
-      areas: g.areas.map((a) => [a.kind, a.x, a.timeLeft]),
-      gold: g.players.map((p) => p.gold),
-    });
-  };
-  const a = play(3), b = play(3), c = play(4);
-  assert.equal(a, b);
-  assert.notEqual(a, c);
+  // Six seats, nine factions: the first six, and then the last six, so every faction plays.
+  for (const lineup of [FACTION_ORDER.slice(0, 6), FACTION_ORDER.slice(-6)]) {
+    const play = (seed) => {
+      const g = createGame({ map, seed, players: map.slots.map((s, i) => ({ faction: lineup[i], kind: s.kind })), options: { roundTime: 40, pickTime: 3 } });
+      for (const p of g.players) g.unlock(p.id, 'all');
+      soak(g, makeRng(5), 90, 1 / 30, { rate: 3 });
+      return JSON.stringify({
+        units: g.units.map((u) => [u.id, u.type, u.x, u.y, u.hp, u.status, u.hidden, u.reborn]),
+        buildings: g.buildings.map((b) => [b.id, b.kind, b.hp]),
+        areas: g.areas.map((a) => [a.kind, a.x, a.timeLeft]),
+        gold: g.players.map((p) => p.gold),
+      });
+    };
+    const a = play(3), b = play(3), c = play(4);
+    assert.equal(a, b, lineup.join(' '));
+    assert.notEqual(a, c);
+  }
 });
 
 test('the special rules come out the same at 1/30 as at 1/60', () => {
@@ -1968,70 +2915,85 @@ test('400 units of every faction, specials and all, fighting on a real map, with
   let maps;
   try { maps = await import('../src/sim/maps.js'); } catch { t.skip('src/sim/maps.js is not there yet'); return; }
   const map = maps.MAPS.volcano;
-  const g = createGame({ map, seed: 5, players: map.slots.map((s, i) => ({ faction: FACTION_ORDER[i % 6], kind: 'human' })) });
-  for (const p of g.players) g.unlock(p.id, 'all');
-  // Each side's special buildings, both of them, built at once, and a wall round every home, so
-  // every unit that looks for a fight has enemy walls to look past.
-  for (const p of g.players) {
-    for (const kind of ['special', 'special2']) {
-      const spot = g.spots.find((s) => g.canBuild(p.id, s.index));
-      if (!spot) continue;
+  // Six seats, nine factions: the first six, and then the three newest with three of the others
+  // (woodland among them, for the Scarecrow). The second time, Howls, rainbows, swarms, and the
+  // newest supers go off now and then, outside the timing, so the frightened run, Wolves in Sheep's
+  // Clothing hide, Alphas and Moon Dials lead, and Mom flies, inside it.
+  for (const lineup of [FACTION_ORDER.slice(0, 6), ['nutria', 'woodland', 'werewolves', 'mythical', 'orcs', 'elves']]) {
+    const g = createGame({ map, seed: 5, players: map.slots.map((s, i) => ({ faction: lineup[i], kind: 'human' })) });
+    for (const p of g.players) g.unlock(p.id, 'all');
+    // Each side's special buildings, both of them, built at once, and a wall round every home, so
+    // every unit that looks for a fight has enemy walls to look past.
+    for (const p of g.players) {
+      for (const kind of ['special', 'special2']) {
+        const spot = g.spots.find((s) => g.canBuild(p.id, s.index));
+        if (!spot) continue;
+        g.grant(p.id, 1000);
+        g.command(p.id, { type: 'build', kind, spot: spot.index });
+      }
       g.grant(p.id, 1000);
-      g.command(p.id, { type: 'build', kind, spot: spot.index });
+      assert.ok(g.command(p.id, { type: 'wall', zone: g.zones.findIndex((z) => z.home === p.id) }).ok);
     }
-    g.grant(p.id, 1000);
-    assert.ok(g.command(p.id, { type: 'wall', zone: g.zones.findIndex((z) => z.home === p.id) }).ok);
-  }
-  // And a Scarecrow by the fight in the middle, on its northwest spot (woodland's side), so it
-  // lures some, and the rest fight on.
-  const wood = g.players.find((p) => p.faction === 'woodland');
-  const middle = g.zones.findIndex((z) => z.home === null);
-  const nw = g.spots.filter((s) => s.zone === middle).sort((a, b) => a.x + a.y - b.x - b.y)[0];
-  g.zones[middle].owner = wood.id;
-  g.grant(wood.id, 1000);
-  assert.ok(g.command(wood.id, { type: 'build', kind: 'special2', spot: nw.index }).ok);
-  run(g, RULES.buildTime + 0.1);
-  assert.equal(g.walls.filter((w) => w.built >= 1).length, g.players.length);
-  for (const b of g.buildings) if (b.kind === 'wall' || b.def.traits.decoy) b.hp = b.maxHp = 1e9;
-  const r = makeRng(9);
-  const cx = map.width / 2, cy = map.height / 2;
-  for (let i = 0; i < 400; i++) {
-    const p = g.players[i % g.players.length];
-    const f = FACTIONS[p.faction];
-    const key = f.unitOrder[i % f.unitOrder.length];
-    const side = p.team === 0 ? 1 : -1;
-    const x = cx + (r() - 0.5) * 700, y = cy + side * (60 + r() * 200);
-    const u = spawnUnit(g, p.id, key, x, y, { post: { x: cx + (r() - 0.5) * 300, y: cy } });
-    u.maxHp = u.hp = 1e7;
-  }
-  run(g, 3, 1 / 60);
-  // How many are on a Scarecrow, counted after each timed step, outside the timing.
-  let lured = 0, fewest = Infinity, steps = 0;
-  const timeAt = (dt, n) => {
-    const times = [];
-    for (let i = 0; i < n; i++) {
-      const t0 = process.hrtime.bigint();
-      g.step(dt);
-      times.push(Number(process.hrtime.bigint() - t0) / 1e6);
-      g.takeEvents();
-      const k = g.units.filter((u) => u.tgt && u.tgt.def && u.tgt.def.traits.decoy).length;
-      lured += k;
-      fewest = Math.min(fewest, k);
-      steps++;
+    // And a Scarecrow by the fight in the middle, on its northwest spot (woodland's side), so it
+    // lures some, and the rest fight on.
+    const wood = g.players.find((p) => p.faction === 'woodland');
+    const middle = g.zones.findIndex((z) => z.home === null);
+    const nw = g.spots.filter((s) => s.zone === middle).sort((a, b) => a.x + a.y - b.x - b.y)[0];
+    g.zones[middle].owner = wood.id;
+    g.grant(wood.id, 1000);
+    assert.ok(g.command(wood.id, { type: 'build', kind: 'special2', spot: nw.index }).ok);
+    run(g, RULES.buildTime + 0.1);
+    assert.equal(g.walls.filter((w) => w.built >= 1).length, g.players.length);
+    for (const b of g.buildings) if (b.kind === 'wall' || b.def.traits.decoy) b.hp = b.maxHp = 1e9;
+    const r = makeRng(9);
+    const cx = map.width / 2, cy = map.height / 2;
+    for (let i = 0; i < 400; i++) {
+      const p = g.players[i % g.players.length];
+      const f = FACTIONS[p.faction];
+      const key = f.unitOrder[i % f.unitOrder.length];
+      const side = p.team === 0 ? 1 : -1;
+      const x = cx + (r() - 0.5) * 700, y = cy + side * (60 + r() * 200);
+      const u = spawnUnit(g, p.id, key, x, y, { post: { x: cx + (r() - 0.5) * 300, y: cy } });
+      u.maxHp = u.hp = 1e7;
     }
-    times.sort((a, b) => a - b);
-    return { mean: times.reduce((s, x) => s + x, 0) / n, p95: times[Math.floor(n * 0.95)] };
-  };
-  const fine = timeAt(1 / 60, 600);
-  const coarse = timeAt(1 / 30, 300);
-  const fighting = g.units.filter((u) => u.tgt).length;
-  const onCrow = Math.round(lured / steps);
-  assert.ok(g.units.length >= 400, `${g.units.length} units`);
-  assert.ok(fighting > 200, `${fighting} fighting`);
-  assert.ok(fewest > 0 && onCrow < fighting / 2, `a Scarecrow lures some all the while (at least ${fewest}), and most fight on (${onCrow} of ${fighting} lured)`);
-  assert.equal(g.walls.filter((w) => !w.dead && w.built >= 1).length, g.players.length, 'the walls stand all the while');
-  assert.ok(fine.mean < 1.5 && coarse.mean < 1.5, `${fine.mean.toFixed(3)} and ${coarse.mean.toFixed(3)} ms`);
-  console.log(`# ${g.units.length} units of all six factions, ${fighting} fighting (${onCrow} on a Scarecrow, on average), ` +
-    `${g.walls.length} walls, ${g.areas.length} areas: ` +
-    `${fine.mean.toFixed(3)} ms a step at 1/60 (p95 ${fine.p95.toFixed(3)}), ${coarse.mean.toFixed(3)} ms at 1/30 (p95 ${coarse.p95.toFixed(3)})`);
+    run(g, 3, 1 / 60);
+    const newest = g.players.filter((p) => ['nutria', 'werewolves', 'mythical'].includes(p.faction));
+    // How many are on a Scarecrow, counted after each timed step, outside the timing.
+    let lured = 0, fewest = Infinity, steps = 0, scared = 0;
+    const timeAt = (dt, n) => {
+      const times = [];
+      for (let i = 0; i < n; i++) {
+        if (i % Math.round(2 / dt) === 0) {
+          for (const p of newest) {
+            act(g, p.id, cx + (r() - 0.5) * 300, cy + (r() - 0.5) * 200);
+            if (i % Math.round(6 / dt) === 0) zap(g, p.id, cx, cy);
+          }
+        }
+        const t0 = process.hrtime.bigint();
+        g.step(dt);
+        times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+        g.takeEvents();
+        const k = g.units.filter((u) => u.tgt && u.tgt.def && u.tgt.def.traits.decoy).length;
+        lured += k;
+        fewest = Math.min(fewest, k);
+        for (const u of g.units) if (u.status.fear > 0) scared++;
+        steps++;
+      }
+      times.sort((a, b) => a - b);
+      return { mean: times.reduce((s, x) => s + x, 0) / n, p95: times[Math.floor(n * 0.95)] };
+    };
+    const fine = timeAt(1 / 60, 600);
+    const coarse = timeAt(1 / 30, 300);
+    const fighting = g.units.filter((u) => u.tgt).length;
+    const onCrow = Math.round(lured / steps);
+    assert.ok(g.units.length >= 400, `${g.units.length} units`);
+    assert.ok(fighting > 200, `${fighting} fighting`);
+    assert.ok(fewest > 0 && onCrow < fighting / 2, `a Scarecrow lures some all the while (at least ${fewest}), and most fight on (${onCrow} of ${fighting} lured)`);
+    assert.equal(g.walls.filter((w) => !w.dead && w.built >= 1).length, g.players.length, 'the walls stand all the while');
+    if (newest.length) assert.ok(scared > 0, 'the Howls frightened some');
+    assert.ok(fine.mean < 1.5 && coarse.mean < 1.5, `${fine.mean.toFixed(3)} and ${coarse.mean.toFixed(3)} ms`);
+    console.log(`# 400 units of ${lineup.join(', ')}; ${fighting} fighting (${onCrow} on a Scarecrow, on average), ` +
+      `${g.walls.length} walls, ${g.areas.length} areas: ` +
+      `${fine.mean.toFixed(3)} ms a step at 1/60 (p95 ${fine.p95.toFixed(3)}), ${coarse.mean.toFixed(3)} ms at 1/30 (p95 ${coarse.p95.toFixed(3)})`);
+  }
 });

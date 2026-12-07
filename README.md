@@ -1,6 +1,6 @@
 # Catapult My Heart
 
-The Catapults are the worst band in the land. Everybody loves them anyway. They play one show a year, and they play it for whoever wins the war. Six factions want the show, so there is a war.
+The Catapults are the worst band in the land. Everybody loves them anyway. They play one show a year, and they play it for whoever wins the war. Nine factions want the show, so there is a war.
 
 Nobody dies in it. A beaten unit goes home for a snack.
 
@@ -62,6 +62,7 @@ A few more:
 - In a fight, Back is the super, so it does not pause. Start does. On the keyboard, Tab still pauses and shows the controls.
 - RT on the action or the super's badge picks it up, and the next RT sets it off at the cursor. A super that works anywhere goes off at once.
 - Overgrowth and Gerald land at the cursor, and are never spent where they would find no enemy building. The hint line says where to point them, and the gold circle shows Overgrowth's reach.
+- Call Mom flies from your keep over the cursor and on past it. A dashed gold line shows her way, and she is never spent where it crosses no enemy.
 - Push the cursor past the edge of your window, and the window scrolls. The mouse does the same at the edge.
 - The little map is in the top right. Point at it and press RT, or click it, to jump there.
 - Between rounds, left and right choose a card, and A takes it. On the keyboard, Space or Enter takes it, or click one.
@@ -71,7 +72,7 @@ A PlayStation or Switch pad is shown its own buttons. This page uses the Xbox na
 
 ## The factions
 
-Every faction has its own money, and the same seven common units under its own names: a fighter, a shooter, a veteran who hits hard, a mage who throws hexes, a rider, a ram, and a catapult. A hex may set its target alight, slow it down, or make it hit softer, and one time in ten it turns it into a frog for two seconds. It gets better. It has the same four common buildings, too: a barracks, a tower, a mine, and a wall. What makes each one different is a gift that is always on, an action on the A button, a super on the Back button, three special units, and two special buildings. The action comes back after a while. The super comes back after a long while.
+There are nine. Every faction has its own money, its own keep, and the same seven common units under its own names: a fighter, a shooter, a veteran who hits hard, a mage who throws hexes, a rider, a ram, and a catapult. A hex may set its target alight, slow it down, or make it hit softer, and one time in ten it turns it into a frog for two seconds. It gets better. It has the same four common buildings, too: a barracks, a tower, a mine, and a wall. What makes each one different is a gift that is always on, an action on the A button, a super on the Back button, three special units, and two special buildings. The action comes back after a while. The super comes back after a long while.
 
 | Faction | Money | Always | A button | Special units | Special building |
 | --- | --- | --- | --- | --- | --- |
@@ -81,8 +82,11 @@ Every faction has its own money, and the same seven common units under its own n
 | Orcs | Teeth | **Horde.** Units cost less, and there is room for more. | **Frenzy.** Your units, and your friends' units, go fast for a while. | Berserker, who hits faster as he gets hurt. Three Goblins in a Coat, who hop out when the coat falls. Ogre, who hits everything near what he hits. | **War Drums.** Your units near it walk and attack faster. |
 | Woodland Creatures | Acorns | **Regrowth.** Units heal when they have not fought for a moment. | **Tangle.** Roots grab and squeeze enemies in a circle, and they hit softer. | Bear, who swipes everything near what she swipes. Skunk, whose stink cloud makes enemies hit softer. Old Mossy, a walking tree. | **Beehive.** Bees sting and slow every enemy near it. |
 | Elementals | Sparks | **Unstable.** A unit sent home goes off bang on the way, and hurts enemies near it. | **Meteor.** A moment later, a meteor lands at the cursor. | Frostling, whose ice slows. Magma Brute, who sets enemies near it alight. Stormcaller, whose spark jumps to two more. | **Storm Spire.** Zaps enemies, and the spark jumps on. |
+| Nutria Tamers | Carrots | **Orange Teeth.** Your units are extra hard on buildings. | **Nutria Swarm.** A crowd of wild nutria pops up at the cursor, bites whatever is near, and wanders off. Anywhere but inside an enemy wall. | Wrangler, whose net holds what it hits still. Mama Nutria, who has Pups as she goes. Capybara, very calm, who mends friends near it. | **Nutria Hutch.** Four nutria keep guard round it, and bite whoever comes near. |
+| Werewolves | Biscuits | **Midnight Snack.** Units get back some health from the harm their blows do. | **Howl.** Enemies in a circle run away from it for a few seconds. | Alpha, who leads the pack. Friends near it hit harder. Wolf in Sheep's Clothing, whom nobody notices till its first bite. Big Bad, who huffs, puffs, and blows over everything near what it hits. | **Moon Dial.** Your units near it hit harder. |
+| Mythical Creatures | Wishes | **Hard to Believe.** Some blows and shots go right through your units, as if they were not there. | **Rainbow.** For a few seconds, friends under it mend, and enemies under it hit softer. | Phoenix, who comes straight back the first time it is beaten. Griffin, who flies over walls and buildings. Baby Dragon, whose fire sets things alight. | **Wishing Well.** Earns Wishes, and friends near it mend. |
 
-And the new toys:
+And the rest of each one's kit:
 
 | Faction | Veteran and mage | Wall | Second special building | Super |
 | --- | --- | --- | --- | --- |
@@ -92,6 +96,9 @@ And the new toys:
 | Orcs | Bruiser and Shaman | Spiky Fence | **Rude Totem.** Enemies near it hit softer. It makes faces at them. | **The Whole Family.** Twelve free Grunts pour out of your gate and march on the nearest enemy keep. |
 | Woodland Creatures | Badger and Wise Toad | Bramble Ring | **Scarecrow.** Very sturdy. Enemies near it go for it first, unless they are busy fighting. | **Overgrowth.** Vines wrap the enemy buildings in a big circle, and they do nothing for a while. Mines dig on. |
 | Elementals | Crag and Wisp | Ring of Rocks | **Humming Crystal.** Your action and your super come back sooner. | **Static Shock.** Every enemy unit on the map gets a jolt, and stands there stunned. |
+| Nutria Tamers | Head Tamer and Bog Witch | Reed Fence | **Mud Wallow.** Enemies near it get stuck in the mud, and walk slower. | **The Big Chew.** For a few seconds, your units chew through buildings at three times the usual rate. |
+| Werewolves | Graymuzzle and Moon Gazer | Picket Fence | **Dog Groomer.** Your units walk faster, fresh from a bath. One is plenty. | **Full Moon.** Night falls for a while. All your units, everywhere, hit harder, walk faster, and snack twice as much. |
+| Mythical Creatures | Bigfoot and Fairy Godmother | Storybook Wall | **Sphinx.** Now and then it asks a riddle, and enemies near it stop to think. | **Call Mom.** A very large dragon flies from your keep over the cursor and on, scorching every enemy she passes over. |
 
 The title page shows each faction's gift, action, super, and specials as you pick, and the pause card reminds you.
 
@@ -173,7 +180,7 @@ npm run balance -- styles      # one probe, at full size
 npm run balance -- factions --games 2   # a quick look, with fewer games
 ```
 
-`npm run smoke -- --only keys,pad` walks only some of it: `title`, `seats`, `keys`, `pad`, `four`, `three`, `cards`, `super`, `couch`, and `demos`.
+`npm run smoke -- --only keys,pad` walks only some of it: `title`, `seats`, `keys`, `pad`, `four`, `three`, `cards`, `super`, `couch`, `newest` (a game as each of the three newest factions, picked on the title page), and `demos`.
 
 The balance tool plays the game thousands of times with no screen, and says what looks lopsided. Its probes:
 
@@ -212,9 +219,9 @@ The pages in `tools/` show one piece of the game at a time. Open them on `npm st
 | `gallery.html` | The art: every unit and building of a faction, standing, walking, and swinging. `?faction=kit` shows the wall pieces and the frog, and `&check=1` checks that every picture fits its box. |
 | `terrainview.html` | A map's ground, roads, and scenery |
 | `mapview.html` | A map as a plain diagram: roads, zones, each seat's routes, and where each zone's wall and gates would go |
-| `worldview.html` | A battle, as the renderer draws it, with no buttons on top. It can wall every zone (`&wall=1`), knock a wall down (`&breach=1`), set off supers (`&super=all`), and hold the Wall card (`&armed=wall`). |
+| `worldview.html` | A battle, as the renderer draws it, with no buttons on top. It can wall every zone (`&wall=1`), knock a wall down (`&breach=1`), set off supers (`&super=all`), hold the Wall card (`&armed=wall`), and show one of each of the three newest factions' special things (`&newest=1`). |
 | `hudview.html` | The buttons and panels on top, with a small game to try them in. `&armed=wall`, `&hover=super`, and `&ready=1` show the new bits. |
-| `lobbyview.html` | The title page, the pause card, and the ending. `&faction=orcs&super=1` shows the pause card's super line, and `&super=next` the line for one not yet taken after round 3. |
+| `lobbyview.html` | The title page, the pause card, and the ending. `&factions=nutria,mythical` sits the devices down as those factions. `&faction=orcs&super=1` shows the pause card's super line, and `&super=next` the line for one not yet taken after round 3. |
 | `jukebox.html` | Every song and sound. `?check=1` checks the whole mix, and `?check=sfx` only the sound effects. |
 
 For a picture of any page, `node tools/shot.mjs "/index.html?demo=snow&t=60" out.png` takes a screenshot in headless Chrome. `tools/browser.mjs` drives a page with keys, clicks, and a fake gamepad, and `tools/match.mjs` plays one whole game in Node and says how it went.
@@ -225,7 +232,7 @@ The numbers were tuned over many thousands of games with no screen. Bots playing
 
 On fresh seeds:
 
-- The six factions each win 47% to 56% of their games one on one, with bots in both seats.
+- Before the three newest came, the six factions each won 47% to 56% of their games one on one, with bots in both seats.
 - The scripted child beats easy about two games in three.
 - The scripted parent beats easy every time, normal about half the time, and hard about one game in fourteen.
 - A parent and a child together beat two easy bots about four games in five, and two normal bots about half the time.
@@ -236,6 +243,7 @@ What is known to be rough:
 - A child who only builds towers loses. Towers guard home. War parties win the war.
 - Two people who send everything at one normal bot usually win. Its friends come to help, but early on they have little to bring.
 - Games of bots alone on the 2 against 2 map run long. About one in six ends on the clock.
+- The three newest factions, the Nutria Tamers, the Werewolves, and the Mythical Creatures, have not had their balance pass yet. Their numbers are a first guess.
 
 ## Where things live
 

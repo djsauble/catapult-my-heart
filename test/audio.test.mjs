@@ -2,6 +2,7 @@
 // The songs are data, so most of this reads the score: the notes that will be played, step by step.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { TRACKS, TRACK_ORDER, DRUMS, BASS, PADS } from '../src/audio/songs.js';
 import { compileSong, songStep, lyricAt } from '../src/audio/score.js';
 import {
@@ -10,12 +11,12 @@ import {
 } from '../src/audio/theory.js';
 import {
   EVENT_TYPES, soundsFor, lookups, SILENT, PROJECTILES, BOOM_KINDS, ACTION_IDS, SUPER_IDS, FACTION_IDS, BUILDING_KINDS,
-  LAUNCH_SOUND, LANDING_SOUND, BUILDING_HIT, BOOM_SOUND, ACTION_SOUND, SUPER_SOUND, Throttle, SFX_RULES,
+  LAUNCH_SOUND, LANDING_SOUND, BUILDING_HIT, BOOM_SOUND, ACTION_SOUND, SUPER_SOUND, Throttle, SFX_RULES, BIG_UNITS, BIG_SKINS,
 } from '../src/audio/events.js';
 import { SFX, SFX_NAMES, SUPER_LABELS } from '../src/audio/sfx.js';
 import { measure, db } from '../src/audio/meter.js';
 import { GameAudio, TRACKS as AUDIO_TRACKS } from '../src/audio/audio.js';
-import { FACTIONS, PROJECTILES as RULES_PROJECTILES, BUILDING_KINDS as RULES_BUILDING_KINDS } from '../src/sim/config.js';
+import { FACTIONS, FACTION_ORDER, PROJECTILES as RULES_PROJECTILES, BUILDING_KINDS as RULES_BUILDING_KINDS } from '../src/sim/config.js';
 
 const scores = Object.fromEntries(TRACK_ORDER.map((id) => [id, compileSong(TRACKS[id])]));
 const MAP_SONGS = ['meadow', 'desert', 'snow', 'volcano', 'castle', 'piggy'];
@@ -438,7 +439,7 @@ test('every projectile, blast, and faction action has its own sound', () => {
   assert.equal(soundsFor({ type: 'hit', kind: 'melee', building: true })[0].name, 'thud');
   for (const kind of BOOM_KINDS) assert.ok(SFX_NAMES.includes(soundsFor({ type: 'boom', kind, r: 100 })[0].name), kind);
   const actions = ACTION_IDS.map((id) => soundsFor({ type: 'action', id, player: 0 })[0].name);
-  assert.equal(new Set(actions).size, ACTION_IDS.length, 'six actions, six sounds');
+  assert.equal(new Set(actions).size, ACTION_IDS.length, 'every action has a sound of its own');
   for (const name of actions) assert.ok(SFX_NAMES.includes(name));
 });
 
@@ -998,10 +999,13 @@ test('the band says when it is waiting for a key or a click, and sleeps while th
 // Tamers, the Werewolves, and the Mythical Creatures.
 // ---------------------------------------------------------------------------------------------------
 
-// The names the rules use for them, copied here on purpose. When the rules have them too, the test
-// that reads the rules (above) checks the sound's lists against them as well.
+// The names the rules use for them, copied here on purpose. When the rules have them too, the tests
+// that read the rules check the sound's lists against them as well. Until then, these are the only
+// names the sound may know that the rules do not.
 const WORLD = {
+  events: ['dungeon', 'hazard'],
   hazards: ['fireballs', 'geese', 'sandstorm', 'snowballs', 'fog', 'stampede'],
+  hits: ['peck', 'trample', 'fireball', 'snowball'],
   booms: ['fireball', 'snowball', 'puff'],
   projectiles: ['mud', 'turnip', 'net', 'stick', 'puff', 'glitter'],
   factions: { nutria: ['swarm', 'chew'], werewolves: ['howl', 'moon'], mythical: ['rainbow', 'mom'] },
@@ -1203,10 +1207,179 @@ test('three new factions: a horn, an action, and a super each, and shots that so
   // Big folk go home with the big poof. Bigfoot is a Veteran, but only his is big.
   const poof = (faction, unitType) => soundsFor({ type: 'death', unit: 3, owner: 0, faction, unitType, x: 1, y: 1, by: 1 })[0].name;
   for (const [faction, type] of [['nutria', 'capybara'], ['nutria', 'mama'], ['werewolves', 'bigbad'], ['werewolves', 'alpha'],
-    ['mythical', 'dragon'], ['mythical', 'veteran'], ['mythical', 'ram'], ['mythical', 'catapult']]) {
+    ['mythical', 'dragon'], ['mythical', 'griffin'], ['mythical', 'veteran'], ['mythical', 'ram'], ['mythical', 'catapult']]) {
     assert.equal(poof(faction, type), 'poof_big', `${faction} ${type}`);
   }
   for (const [faction, type] of [['men', 'veteran'], ['nutria', 'pup'], ['nutria', 'nutria'], ['werewolves', 'sheep'], ['mythical', 'phoenix']]) {
     assert.equal(poof(faction, type), 'poof', `${faction} ${type}`);
   }
+});
+
+// ---------------------------------------------------------------------------------------------------
+// The sound, checked against the rules themselves. The sound keeps its own copies of the rules'
+// names, so it never has to load the rules. These read the rules, and fail the day the two drift
+// apart: something the rules have that the sound does not, or a sound for something that is not there.
+// ---------------------------------------------------------------------------------------------------
+
+// The rules' own code, with its whole-line comments taken out, file by file. Some names live only
+// in the code: what each blast is called, what each kind of harm is called, and every event type.
+const SIM = new URL('../src/sim/', import.meta.url);
+const simCode = () => readdirSync(SIM).filter((f) => f.endsWith('.js'))
+  .map((f) => readFileSync(new URL(f, SIM), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, ''));
+const namesIn = (code, re) => new Set(code.flatMap((text) => [...text.matchAll(re)].map((m) => m[1])));
+
+test('everything the rules have, the sound has too, and nothing the rules do not', async () => {
+  const { ACTIONS, SUPERS } = await import('../src/sim/specials.js');
+  const sorted = (list) => [...new Set(list)].sort();
+  const units = FACTION_ORDER.flatMap((f) => Object.values(FACTIONS[f].units).map((u) => ({ f, ...u })));
+  const buildings = FACTION_ORDER.flatMap((f) => Object.values(FACTIONS[f].buildings).map((b) => ({ f, ...b })));
+  // The factions, their actions, and their supers: one horn, one action sound, and one super sound
+  // each, under the very ids the rules use.
+  assert.deepEqual(sorted(FACTION_IDS), sorted(FACTION_ORDER));
+  assert.deepEqual(sorted(ACTION_IDS), sorted(FACTION_ORDER.map((f) => FACTIONS[f].action.id)));
+  assert.deepEqual(sorted(ACTION_IDS), sorted(Object.keys(ACTIONS)));
+  assert.deepEqual(sorted(SUPER_IDS), sorted(FACTION_ORDER.map((f) => FACTIONS[f].super.id)));
+  assert.deepEqual(sorted(SUPER_IDS), sorted(Object.keys(SUPERS)));
+  for (const f of FACTION_ORDER) assert.ok(SFX_NAMES.includes(`horn_${f}`), `${f} has a horn`);
+  for (const id of ACTION_IDS) assert.ok(SFX_NAMES.includes(ACTION_SOUND[id]), `the action ${id} has ${ACTION_SOUND[id]}`);
+  for (const id of SUPER_IDS) assert.ok(SFX_NAMES.includes(SUPER_SOUND[id]), `the super ${id} has ${SUPER_SOUND[id]}`);
+  // Every kind of shot: a sound to let go of it, and a landing decided on a unit and on a building.
+  assert.deepEqual(sorted(PROJECTILES), sorted(Object.keys(RULES_PROJECTILES)));
+  assert.deepEqual(sorted(Object.keys(LAUNCH_SOUND)), sorted(PROJECTILES), 'a launch for every shot, and no launch for a shot that is not');
+  for (const u of units) if (u.projectile) assert.ok(PROJECTILES.includes(u.projectile), `${u.f} ${u.key} throws a ${u.projectile}`);
+  for (const b of buildings) if (b.shoots) assert.ok(PROJECTILES.includes(b.shoots.projectile), `${b.f} ${b.kind} throws a ${b.shoots.projectile}`);
+  // Every blast: a shot that splashes is a 'rock' unless it says otherwise, a building's splash is a
+  // 'cannon', and the special rules name the rest where they set them off.
+  const code = simCode();
+  const booms = new Set([...namesIn(code, /emit\(game, 'boom', \{[^}]*kind: '([a-z_]+)'/g), ...namesIn(code, /\bboom: [^,}\n]*'([a-z_]+)'/g)]);
+  for (const u of units) if (u.traits.splash && u.range > 0) booms.add(u.traits.boom || 'rock');
+  for (const b of buildings) if (b.shoots && b.shoots.splash) booms.add('cannon');
+  for (const kind of ['quake', 'meteor', 'keg', 'burst', 'cannon', 'rock', 'hex', 'puff']) assert.ok(booms.has(kind), `the scan finds the ${kind} blast`);
+  for (const kind of booms) assert.ok(BOOM_KINDS.includes(kind) && SFX_NAMES.includes(BOOM_SOUND[kind]), `a ${kind} blast has its sound`);
+  for (const kind of BOOM_KINDS) assert.ok(booms.has(kind) || WORLD.booms.includes(kind), `the rules make no ${kind} blast`);
+  assert.deepEqual(sorted(Object.keys(BOOM_SOUND)), sorted(BOOM_KINDS));
+  // Every kind of harm: a blow, every shot, and every kind the special rules name. Each is decided,
+  // on a unit and on a building: a sound, or null for quiet on purpose. Not decided, a unit would
+  // be quiet by chance, and a building would thud.
+  const hits = new Set(['melee', ...PROJECTILES, ...namesIn(code, /\bkind: '([a-z_]+)', via:/g)]);
+  for (const kind of ['quake', 'tangle', 'meteor', 'dragon', 'bees', 'keg', 'burst', 'burn', 'spark', 'arrow']) assert.ok(hits.has(kind), `the scan finds ${kind} harm`);
+  for (const kind of hits) {
+    assert.ok(kind === 'melee' || kind in LANDING_SOUND, `${kind} landing on a unit is decided`);
+    assert.ok(kind in BUILDING_HIT, `${kind} landing on a building is decided`);
+    for (const name of [LANDING_SOUND[kind], BUILDING_HIT[kind]]) if (name) assert.ok(SFX_NAMES.includes(name), `${kind}: ${name}`);
+  }
+  for (const kind of new Set([...Object.keys(LANDING_SOUND), ...Object.keys(BUILDING_HIT)])) {
+    assert.ok(hits.has(kind) || WORLD.hits.includes(kind), `the rules do no ${kind} harm`);
+  }
+  // Every event the rules send has a sound, or a reason to be quiet (the test near the top).
+  const events = namesIn(code, /\bemit\(game, '([a-z_]+)'/g);
+  for (const type of ['hit', 'boom', 'death', 'super', 'dodge', 'zap']) assert.ok(events.has(type), `the scan finds the ${type} event`);
+  for (const type of events) assert.ok(EVENT_TYPES.includes(type), `the rules send ${type}, so it is in EVENT_TYPES`);
+  for (const type of EVENT_TYPES) assert.ok(events.has(type) || WORLD.events.includes(type), `the rules send no ${type}`);
+  // Big folk: everyone who takes two places in a party, or more, goes home with the big poof. And
+  // every big one is somebody.
+  const keys = new Set(units.map((u) => u.key));
+  for (const u of units) {
+    const big = soundsFor({ type: 'death', unit: 1, owner: 0, faction: u.f, unitType: u.key, x: 1, y: 1, by: 1 })[0].name === 'poof_big';
+    if (u.pop >= 2) assert.ok(big, `${u.f} ${u.key} (${u.name}) is big`);
+  }
+  for (const key of BIG_UNITS) assert.ok(keys.has(key), `${key} is a unit`);
+  for (const skin of BIG_SKINS) {
+    const [f, key] = skin.split('/');
+    assert.ok(FACTIONS[f] && FACTIONS[f].units[key], `${skin} is a unit`);
+  }
+});
+
+test("Call Mom sounds like a whoosh of flame that follows her across the map, and it never drowns the fight", async () => {
+  const { createGame, spawnUnit } = await import('../src/sim/game.js');
+  const { TINY } = await import('./helpers/tinymap.mjs');
+  const g = createGame({ map: TINY, seed: 7, players: TINY.slots.map((s, i) => ({ faction: ['mythical', 'men'][i], kind: 'human' })) });
+  for (const p of g.players) g.unlock(p.id, 'all');
+  // Three crowds of seven on her way, far from both keeps, standing still and fighting nobody.
+  const crowds = [1300, 1000, 700];
+  for (const y of crowds) {
+    for (let i = 0; i < 7; i++) {
+      const u = spawnUnit(g, 1, 'conscript', 658 + i * 14, y, { post: { x: 658 + i * 14, y } });
+      u.def = { ...u.def, dmg: 0 };
+      u.fights = false;
+      u.maxHp = u.hp = 1e7;
+    }
+  }
+  g.takeEvents();
+  g.players[0].super.cooldown = 0;
+  assert.ok(g.command(0, { type: 'super', x: 700, y: 900 }).ok);
+  // Heard frame by frame, as audio.onEvents hears them, through the throttle.
+  const look = lookups(g);
+  const throttle = new Throttle();
+  const seconds = new Map(SFX_NAMES.map((n) => [n, 0.5]));
+  const heard = [];
+  let scorched = 0, burns = 0;
+  for (let f = 0; f < 60 * 5; f++) {
+    const now = f / 60;
+    for (const ev of g.takeEvents()) {
+      const sounds = soundsFor(ev, look);
+      if (ev.type === 'hit' && ev.kind === 'dragon') {
+        scorched++;
+        assert.deepEqual(sounds.map((s) => [s.name, s.where]), [['scorch', 'world']]);
+      }
+      if (ev.type === 'hit' && ev.kind === 'burn') { burns++; assert.deepEqual(sounds, [], 'a burn ticking is quiet'); }
+      if (ev.type === 'super') assert.deepEqual(sounds.map((s) => [s.name, s.where]), [['super_mom', 'ui']]);
+      for (const s of sounds) if (throttle.allow(s.name, now)) { throttle.started(s.name, now, seconds.get(s.name)); heard.push([s.name, now]); }
+    }
+    g.step(1 / 60);
+  }
+  assert.equal(scorched, 21, 'she scorched all three crowds');
+  assert.ok(burns > 0, 'and they burned a while');
+  // One whoosh for each crowd she goes over, not one for each unit, and each later than the last.
+  const whooshes = heard.filter(([name]) => name === 'scorch').map(([, at]) => at);
+  assert.equal(whooshes.length, crowds.length, `whooshes at ${whooshes.map((t) => t.toFixed(2))}`);
+  for (let i = 1; i < whooshes.length; i++) assert.ok(whooshes[i] - whooshes[i - 1] > 0.4, 'they follow her across');
+  // A building she goes over says so too.
+  assert.equal(soundsFor({ type: 'hit', kind: 'dragon', target: 9, building: true, x: 1, y: 1, dmg: 140 })[0].name, 'scorch');
+  // Soft: news, so it gets through a busy fight, but well under a sword landing, and under the
+  // flame an Ember or a Phoenix throws. And no longer than half a second.
+  assert.equal(SFX_RULES.scorch.level, 1);
+  assert.ok(SFX_RULES.scorch.gap >= 0.2 && SFX_RULES.scorch.max === 1);
+  const scorch = pretendAudio().play('scorch');
+  assert.deepEqual(scorch.problems, []);
+  assert.ok(scorch.loudness < pretendAudio().play('thwack').loudness, `a scorch (${scorch.loudness.toFixed(2)}) is softer than a thwack`);
+  assert.ok(scorch.loudness < pretendAudio().play('fwoosh').loudness, 'and than a fwoosh');
+  assert.ok(scorch.seconds > 0.2 && scorch.seconds <= 0.5, `it is short: ${scorch.seconds} s`);
+});
+
+test('a Phoenix that comes back says so, the once, and nobody else who turns up does', async () => {
+  const { createGame, spawnUnit, kill } = await import('../src/sim/game.js');
+  const { TINY } = await import('./helpers/tinymap.mjs');
+  const g = createGame({ map: TINY, seed: 7, players: TINY.slots.map((s, i) => ({ faction: ['mythical', 'men'][i], kind: 'human' })) });
+  for (const p of g.players) g.unlock(p.id, 'all');
+  g.takeEvents();
+  const look = lookups(g);
+  const heard = () => g.takeEvents().flatMap((ev) => soundsFor(ev, look).map((s) => `${ev.type}:${s.name}`));
+  // Just as the rules send it: beaten, it goes home, and comes straight back in the same step.
+  const bird = spawnUnit(g, 0, 'phoenix', 700, 1200, { post: { x: 700, y: 1200 } });
+  const gnome = spawnUnit(g, 0, 'conscript', 760, 1200, { post: { x: 760, y: 1200 } });
+  assert.deepEqual(heard(), [], 'turning up is quiet');
+  kill(g, bird, 1);
+  assert.deepEqual(heard(), ['death:poof', 'spawn:reborn']);
+  // The second time, it stays home.
+  const again = g.units.find((u) => u.type === 'phoenix' && !u.dead);
+  assert.ok(again && again.reborn);
+  kill(g, again, 1);
+  assert.deepEqual(heard(), ['death:poof']);
+  // A Phoenix that leaves unbeaten does not come back, and anybody else beaten stays home too.
+  const other = spawnUnit(g, 0, 'phoenix', 700, 1300, { post: { x: 700, y: 1300 } });
+  g.takeEvents();
+  kill(g, other, null, true);
+  assert.deepEqual(heard(), ['death:poof_home']);
+  kill(g, gnome, 1);
+  assert.deepEqual(heard(), ['death:poof']);
+  // With no game to ask, nobody came back.
+  assert.deepEqual(soundsFor({ type: 'spawn', unit: 1, owner: 0, x: 1, y: 1 }), []);
+  // Heard where somebody is looking. News, but a short piece of it.
+  const rise = soundsFor({ type: 'spawn', unit: again.id, owner: 0, x: 1, y: 1 }, lookups({ players: g.players, unitById: () => again }))[0];
+  assert.deepEqual([rise.name, rise.where], ['reborn', 'world']);
+  assert.equal(SFX_RULES.reborn.level, 1);
+  const got = pretendAudio().play('reborn');
+  assert.deepEqual(got.problems, []);
+  assert.ok(got.seconds > 0.4 && got.seconds < 1.2, `reborn rings for ${got.seconds} s`);
 });

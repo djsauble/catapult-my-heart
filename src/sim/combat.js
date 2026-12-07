@@ -65,7 +65,7 @@ export function damage(game, target, amount, hit) {
       if (from.status.weak > 0) dmg *= RULES.status.weak;
       const def = from.def;
       if (!unit) {
-        dmg *= def.vsBuildings;
+        dmg *= def.vsBuildings * owner.mods.buildingDmg;
         // A keep's walls are thick: siege does it only this share of its harm.
         if (target.kind === 'keep' && def.tags.includes('siege') && RULES.keep.vsSiege !== undefined) dmg *= RULES.keep.vsSiege;
       }

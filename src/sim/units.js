@@ -5,8 +5,10 @@
 //   job 'post'   walks a path to a post (or straight there if it is close), then holds it.
 //   job 'free'   stands where it is. Summoned things, and everyone once the war is won.
 // On the way, a unit fights what it meets: the nearest enemy within its notice range. It will
-// not chase farther than the leash from where it left its path (its anchor, ax and ay), and it
-// goes back to its path when the fight is over.
+// not chase farther than its leash (u.leash, RULES.leash but for a Nutria Hutch's guards) from
+// where it left its path (its anchor, ax and ay), and it goes back to its path when the fight is
+// over. Nobody picks a fight with a unit that is hidden (u.hidden: a Wolf in Sheep's Clothing that
+// has not yet landed a blow or been hurt), though blasts and splashes hurt it as they hurt anyone.
 //
 // WALLS (game.walls, see game.js) are rings round zones. Once a wall's gates are all up, a unit of
 // another team that began a step outside its ring may not end the step inside: it walks round the
@@ -16,12 +18,18 @@
 // walks in and out as it likes. A melee unit outside cannot fight anything inside but a gate of
 // that wall; a shooter shoots over it, at what is in range. A unit held at a ring with nothing
 // else to fight (u.walled, for half a second after) goes for the nearest gate, round the ring if
-// need be. A unit that flies (traits.flies) takes no notice of walls or buildings.
+// need be. A unit that flies (traits.flies) takes no notice of walls, and goes over buildings, but
+// does not stop on one: one that did not walk this step is pushed off it like anyone (separate),
+// or a Griffin crowded onto an enemy keep would bite it from where no defender can reach.
 //
 // STATUSES (u.status, seconds left of each): stun (stands still and does nothing), frog (a frog,
 // for now: it does nothing either, just like a stun, wherever a stun is read), root (cannot walk),
-// slow, haste, cheer (swings faster), weak (hits softer), burn (hurts now and then), and mend (it
-// was mended just now, for the picture). The longer one wins (addStatus in combat.js).
+// slow, haste, cheer (swings faster), weak (hits softer), burn (hurts now and then), fear (a Howl:
+// it lets go of its fight and runs straight away from u.fearX, u.fearY, at its own speed, round
+// buildings and walls; a stun or a root still holds it, and when the fear wears off it picks up its
+// march or its post again, or, with neither, walks back to where it stood when the fear began:
+// u.back, u.backX, u.backY), and mend (it was mended just now, for the picture). The longer one
+// wins (addStatus in combat.js).
 //
 // DECOYS (game.decoys, the Scarecrows standing): a unit that fights goes for a finished enemy decoy
 // near enough before anything else, wall rules and all, but only while it has no enemy unit in
@@ -46,7 +54,7 @@ let SX = 0, SY = 0, SDX = 1, SDY = 0; // the last point sampled on a path, and t
 // Making units, and telling them where to go
 // ------------------------------------------------------------------------------------------------
 
-// A unit steps onto the map. opts: { party, source, life, lane, post: { x, y }, points, goal, job }.
+// A unit steps onto the map. opts: { party, source, life, lane, post: { x, y }, points, goal, job, leash, wild }.
 // With post it holds that spot. With points it walks them (job 'march' by default, toward `goal`,
 // a keep building). With neither it stands where it is.
 export function spawnUnit(game, ownerId, key, x, y, opts = {}) {
@@ -67,8 +75,12 @@ export function spawnUnit(game, ownerId, key, x, y, opts = {}) {
     anim: 'idle', animT: 0, attackDur: 0.4,   // the picture: 'idle' | 'walk' | 'attack', and seconds into it
     idleT: 0,                                 // the picture: seconds since it last took a step
     target: null,
-    status: { stun: 0, frog: 0, root: 0, slow: 0, haste: 0, cheer: 0, weak: 0, burn: 0, mend: 0 },
+    status: { stun: 0, frog: 0, root: 0, slow: 0, haste: 0, cheer: 0, weak: 0, burn: 0, fear: 0, mend: 0 },
+    fearX: x, fearY: y,                       // what a frightened unit runs from
+    back: false, backX: x, backY: y,          // a frightened unit with no path or post: where it goes back to
+    hidden: !!def.traits.sneaky,              // nobody picks a fight with it, for now (a Wolf in Sheep's Clothing)
     life: opts.life || 0,
+    wild: !!opts.wild,                        // nobody's at all: zones take no notice of it (the Nutria Swarm's)
     source: opts.source ?? null,
     cheering: false,          // the war is won, and it is very pleased about it
     // The rest is for the rules.
@@ -86,6 +98,7 @@ export function spawnUnit(game, ownerId, key, x, y, opts = {}) {
     job: 'free', path: null, cum: null, plen: 0, pd: 0, pi: 0, resume: false, arrived: false, stuck: 0,
     post: null, atPost: false, goal: null,
     ax: x, ay: y,                            // its anchor, for the leash
+    leash: opts.leash || RULES.leash,        // how far from its anchor it will chase
     calm: 99,                                // seconds since it last swung or was hit
     boost: { speed: 1, rate: 1, dmg: 1 },    // aura multipliers, reset to 1 every step
     burnBy: null, burnT: 0,
@@ -97,6 +110,9 @@ export function spawnUnit(game, ownerId, key, x, y, opts = {}) {
     mark: null,                              // the Keg Runner: what he is running at
     walled: null, walledT: 0,                // the enemy wall it was held at lately, and how long ago
     flies: false,                            // over walls and buildings (refreshUnit sets it)
+    aura: null,                              // the Alpha: its friends near it, looked for now and then
+    pups: null, litterT: 0, born: 0,         // Mama Nutria: her pups about, seconds to the next, and how many so far
+    reborn: false,                           // the Phoenix: it has come back once already
   };
   refreshUnit(game, u);
   game.units.push(u);
@@ -283,6 +299,7 @@ function stepUnit(game, u, dt) {
   if (s.cheer > 0) s.cheer = Math.max(0, s.cheer - dt);
   if (s.weak > 0) s.weak = Math.max(0, s.weak - dt);
   if (s.burn > 0) s.burn = Math.max(0, s.burn - dt);
+  if (s.fear > 0) s.fear = Math.max(0, s.fear - dt);
   if (s.mend > 0) s.mend = Math.max(0, s.mend - dt);
   if (u.walled !== null && ((u.walledT += dt) > HELD || u.walled.dead)) u.walled = null;
 
@@ -304,6 +321,8 @@ function stepUnit(game, u, dt) {
     setAnim(u, 'idle');
     return;
   }
+  // Frightened: no swinging, no shooting, and no thinking. Away it runs.
+  if (s.fear > 0) { flee(game, u, dt); settleAnim(u, dt); return; }
   if (hooks.act(game, u, dt)) { settleAnim(u, dt); return; }
 
   // A blow in progress lands halfway through the swing, once everyone has moved (stepUnits).
@@ -327,6 +346,29 @@ function stepUnit(game, u, dt) {
     if (u.tgt) READY.push(u);
   } else travel(game, u, dt, speed);
   settleAnim(u, dt);
+}
+
+// A step straight away from what frightened it, round buildings, and round the ring of an enemy
+// wall. It lets go of its fight, and picks its path up again once the fear wears off, or goes back
+// to its post. One with neither (Gerald, say, or a march at its end) remembers where it stood when
+// the fear began, and goes back there (travel), or it would stand about wherever it ran to, with
+// what it was busy with out of sight. Running into an enemy wall is not trying to get in: it is
+// not held there (u.walled), so it does not go for a gate when the fear wears off.
+function flee(game, u, dt) {
+  u.windup = -1;
+  if (u.tgt) dropTarget(u); else u.resume = true;
+  if (!u.back && !(u.path && !u.arrived) && !(u.job === 'post' && u.post)) {
+    u.back = true;
+    u.backX = u.x;
+    u.backY = u.y;
+  }
+  let dx = u.x - u.fearX, dy = u.y - u.fearY;
+  let d = Math.sqrt(dx * dx + dy * dy);
+  if (d < 0.01) { const a = u.id * 2.399963; dx = Math.cos(a); dy = Math.sin(a); d = 1; }
+  const walled = u.walled, walledT = u.walledT;
+  moveToward(game, u, u.x + (dx / d) * 60, u.y + (dy / d) * 60, moveSpeed(game, u), dt, null, Infinity);
+  u.walled = walled;
+  u.walledT = walledT;
 }
 
 function setAnim(u, anim) {
@@ -428,7 +470,7 @@ function acquire(game, u) {
   const tr = u.def.traits;
   const notice = u.notice;
   const pad = u.ranged ? 0 : u.radius;
-  const limit = RULES.leash + (u.ranged ? u.range : u.reach + u.radius) + 24;
+  const limit = u.leash + (u.ranged ? u.range : u.reach + u.radius) + 24;
   const lim2 = limit * limit;
   const minRange = u.minRange;
   const ax = u.ax, ay = u.ay, team = u.team;
@@ -453,7 +495,7 @@ function acquire(game, u) {
         const c = cy * cols + cx;
         for (let k = start[c], end = start[c + 1]; k < end; k++) {
           const v = units[items[k]];
-          if (v.team === team || v.dead) continue;
+          if (v.team === team || v.dead || v.hidden) continue;
           const dx = v.px - u.x, dy = v.py - u.y; // where it stood when the step began (see stepUnits)
           const gap = Math.sqrt(dx * dx + dy * dy) - v.radius - pad;
           if (gap > notice) continue;
@@ -508,7 +550,7 @@ function shutFor(game, u) {
 function lureFor(game, u, shut) {
   const decoys = game.decoys;
   const pad = u.ranged ? 0 : u.radius;
-  const limit = RULES.leash + (u.ranged ? u.range : u.reach + u.radius) + 24;
+  const limit = u.leash + (u.ranged ? u.range : u.reach + u.radius) + 24;
   const minRange = u.minRange, reachOver = u.ranged ? u.range : -Infinity;
   let lure = null, lureGap = Infinity;
   for (let i = 0; i < decoys.length; i++) {
@@ -578,7 +620,7 @@ function engage(game, u, dt, speed) {
   if (u.minRange > 0 && gap < u.minRange) {
     if (speed <= 0 || cd < 0.01 || u.windup >= 0) { u.vx = 0; u.vy = 0; return; }
     const lx = u.x - u.ax, ly = u.y - u.ay;
-    if (!u.sieging && lx * lx + ly * ly > RULES.leash * RULES.leash) { dropTarget(u); travel(game, u, dt, speed); return; }
+    if (!u.sieging && lx * lx + ly * ly > u.leash * u.leash) { dropTarget(u); travel(game, u, dt, speed); return; }
     moveToward(game, u, u.x - (dx / cd) * 60, u.y - (dy / cd) * 60, speed, dt, null, Infinity);
     if (dx > 1) u.facing = 1; else if (dx < -1) u.facing = -1;
     return;
@@ -594,7 +636,7 @@ function engage(game, u, dt, speed) {
   // Out of reach: close in, but not past the leash.
   if (!u.sieging) {
     const lx = u.x - u.ax, ly = u.y - u.ay;
-    if (lx * lx + ly * ly > RULES.leash * RULES.leash) { dropTarget(u); travel(game, u, dt, speed); return; }
+    if (lx * lx + ly * ly > u.leash * u.leash) { dropTarget(u); travel(game, u, dt, speed); return; }
   }
   // A melee unit closes a little past the edge of its reach, and farther on a target walking
   // away, so it is still in reach when that target has taken its own step.
@@ -649,9 +691,18 @@ function release(game, u, t) {
   if (def.traits.splash) splash(game, t.x, t.y, def.traits.splash, def.dmg, hit, t);
 }
 
-// No target: walk the path, go back to the post, or stand.
+// No target: walk the path, go back to the post, go back to where a fright found it, or stand.
 function travel(game, u, dt, speed) {
-  if (u.path && !u.arrived) { followPath(game, u, dt, speed); return; }
+  if (u.path && !u.arrived) { u.back = false; followPath(game, u, dt, speed); return; }
+  if (u.back && !(u.job === 'post' && u.post)) {
+    const dx = u.backX - u.x, dy = u.backY - u.y;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    if (d > Math.max(14, u.radius + 2)) {
+      moveToward(game, u, u.backX, u.backY, speed, dt, null, d);
+      return;
+    }
+  }
+  u.back = false;
   if (u.job === 'post' && u.post) {
     u.ax = u.post.x; u.ay = u.post.y;
     const dx = u.post.x - u.x, dy = u.post.y - u.y;
@@ -838,7 +889,8 @@ function moveToward(game, u, tx, ty, speed, dt, ignore, maxStep) {
 
 // ------------------------------------------------------------------------------------------------
 // The crowd: units push apart gently, buildings are solid, the map has edges, and nobody steps
-// into an enemy wall from outside. Gates are not solid. Fliers go over buildings and walls.
+// into an enemy wall from outside. Gates are not solid. Fliers go over buildings and walls, but a
+// flier that did not walk this step (it is fighting, or holding its post) is pushed off a building.
 // ------------------------------------------------------------------------------------------------
 
 export function separate(game, dt) {
@@ -882,7 +934,7 @@ export function separate(game, dt) {
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
     if (u.dead) continue;
-    const list = u.flies ? NONE : buildingsAt(game.bgrid, u.x, u.y);
+    const list = u.flies && u.moved ? NONE : buildingsAt(game.bgrid, u.x, u.y);
     for (let j = 0; j < list.length; j++) {
       const b = list[j];
       if (b.dead || b.kind === 'wall') continue;

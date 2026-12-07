@@ -6,12 +6,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createGame, raze, kill, spawnUnit, holdAt } from '../src/sim/game.js';
-import { createBots, STYLES } from '../src/sim/bots.js';
-import { DIFFICULTY, DIFFICULTY_ORDER, FACTIONS, RULES } from '../src/sim/config.js';
+import { createBots, STYLES, SHOPPER_TRAITS } from '../src/sim/bots.js';
+import { DIFFICULTY, DIFFICULTY_ORDER, FACTIONS, FACTION_ORDER, RULES } from '../src/sim/config.js';
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
 import { playMatch } from '../tools/match.mjs';
 
 const FACTIONS6 = ['men', 'orcs', 'elves', 'dwarves', 'woodland', 'elementals'];
+// All nine: the six, then the three newest.
+const NEWEST = ['nutria', 'werewolves', 'mythical'];
+const FACTIONS9 = [...FACTIONS6, ...NEWEST];
 const COMMAND_KINDS = ['build', 'wall', 'recruit', 'march', 'order', 'assign', 'action', 'super', 'pick'];
 
 // A game with every seat filled. kinds and levels go round if short.
@@ -88,6 +91,34 @@ for (const mapId of MAP_ORDER) {
     assert.ok(refused <= sent * 0.02, `rarely refused: ${refused} of ${sent}`);
   });
 }
+
+test('the three newest factions play every map to an ending, with no errors and nothing nonsensical', () => {
+  // Every seat goes to the three in turn. The desert has two seats, so it is played twice, and
+  // each of the three plays every map.
+  const games = [];
+  for (const mapId of MAP_ORDER) {
+    const n = MAPS[mapId].slots.length;
+    for (let first = 0; first < 3; first += n) games.push({ mapId, factions: Array.from({ length: n }, (_, i) => NEWEST[(first + i) % 3]) });
+  }
+  const played = new Map(NEWEST.map((f) => [f, new Set()]));
+  for (const { mapId, factions } of games) {
+    const r = playMatch({ map: mapId, factions, difficulty: 'normal', seed: 5, dt: 1 / 30 });
+    assert.deepEqual(r.errors, [], `${mapId} ${factions}`);
+    assert.ok(['conquest', 'time', 'draw'].includes(r.kind), `${mapId} ${factions}: the game ended (${r.kind})`);
+    let sent = 0, refused = 0;
+    for (const p of r.players) {
+      played.get(p.faction).add(mapId);
+      assert.equal(p.refused.bad || 0, 0, `${mapId}: seat ${p.id} (${p.faction}) sent nonsense`);
+      assert.equal(p.refused.wall || 0, 0, `${mapId}: seat ${p.id} (${p.faction}) aimed inside an enemy wall`);
+      for (const n of Object.values(p.commands)) sent += n;
+      for (const n of Object.values(p.refused)) refused += n;
+      assert.ok(p.stats.trained > 10, `${mapId}: seat ${p.id} trained an army`);
+      assert.ok(p.actionsUsed > 0, `${mapId}: seat ${p.id} (${p.faction}) used its action`);
+    }
+    assert.ok(refused <= sent * 0.02, `${mapId}: rarely refused: ${refused} of ${sent}`);
+  }
+  for (const [f, maps] of played) assert.deepEqual([...maps].sort(), [...MAP_ORDER].sort(), `${f} played every map`);
+});
 
 test('over a game, a bot uses every kind of command', () => {
   // A game long enough for both to see trouble at home (a wall) and get their supers (round 3).
@@ -218,20 +249,23 @@ test('styles: rush and turtle play whole games too', () => {
 });
 
 test('bots.step is cheap', () => {
-  const game = make('volcano', { difficulty: 'hard', seed: 2 });
-  const bots = createBots(game);
-  let ms = 0, calls = 0;
-  const dt = 1 / 30;
-  while (game.phase !== 'over' && game.time < 600) {
-    game.step(dt);
-    const t = performance.now();
-    bots.step(dt);
-    ms += performance.now() - t;
-    calls++;
-    game.takeEvents();
+  // The six, then the three newest twice over: their actions and supers look round more.
+  for (const factions of [FACTIONS6, [...NEWEST, ...NEWEST]]) {
+    const game = make('volcano', { difficulty: 'hard', seed: 2, factions });
+    const bots = createBots(game);
+    let ms = 0, calls = 0;
+    const dt = 1 / 30;
+    while (game.phase !== 'over' && game.time < 600) {
+      game.step(dt);
+      const t = performance.now();
+      bots.step(dt);
+      ms += performance.now() - t;
+      calls++;
+      game.takeEvents();
+    }
+    const each = ms / calls;
+    assert.ok(each < 0.05, `six hard bots (${factions}) cost ${each.toFixed(4)} ms a call`);
   }
-  const each = ms / calls;
-  assert.ok(each < 0.05, `six hard bots cost ${each.toFixed(4)} ms a call`);
 });
 
 test('an exiled bot keeps playing from its host keep', () => {
@@ -309,7 +343,7 @@ test('with a ram unlocked, a bot still fields catapults, since the two do differ
   const tune = { firstWave: 1e9, zoneFrom: 1e9, wave: 12, waveGrow: 0, hold: 6, maxMines: 1, maxBarracks: 0, towerCap: 0, push: false, feed: false };
   const army = { total: 15, ranged: 0.35, mounted: 0.04, siege: 0.08, melee: 0.53, pikes: 0.02 };
   const counts = {};
-  for (const faction of FACTIONS6) {
+  for (const faction of FACTIONS9) {
     const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', faction], seed: 3 });
     const bots = createBots(game, { tune });
     const brain = bots.brains.get(1);
@@ -324,12 +358,13 @@ test('with a ram unlocked, a bot still fields catapults, since the two do differ
   assert.ok(total('catapult') > 0, `catapults are bought too: ${JSON.stringify(counts)}`);
 });
 
-test('a party wants one helper: bots field Treesingers, Bards, and Skunks, and only one a party', () => {
+test('a party wants one helper: bots field Treesingers, Bards, Skunks, and Wranglers, and only one a party', () => {
   // Helpers do not add up when there are many, so a party of three or more wants exactly one. The
-  // Skunk's cloud counts as help, not as a shooter.
+  // Skunk's cloud and the Wrangler's net count as help, not as shooters. Counted as a shooter, the
+  // Wrangler was never bought.
   const tune = { firstWave: 1e9, zoneFrom: 1e9, wave: 12, waveGrow: 0, hold: 6, maxMines: 1, maxBarracks: 0, towerCap: 0, push: false, feed: false };
   const army = { total: 15, ranged: 0.35, mounted: 0.04, siege: 0.08, melee: 0.53, pikes: 0.02 };
-  for (const [faction, key] of [['elves', 'treesinger'], ['men', 'bard'], ['woodland', 'skunk']]) {
+  for (const [faction, key] of [['elves', 'treesinger'], ['men', 'bard'], ['woodland', 'skunk'], ['nutria', 'wrangler']]) {
     const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', faction], seed: 3 });
     const bots = createBots(game, { tune });
     const brain = bots.brains.get(1);
@@ -339,6 +374,133 @@ test('a party wants one helper: bots field Treesingers, Bards, and Skunks, and o
     const per = game.players[1].parties.map((pt) => pt.reserve.filter((k) => k === key).length);
     assert.ok(per.some((n) => n === 1), `${faction}: ${key} in a party: ${per}`);
     assert.ok(per.every((n) => n <= 1), `${faction}: one ${key} a party at most: ${per}`);
+  }
+});
+
+test('the shopper knows every trait a unit for sale can have', () => {
+  // A trait the shopper does not know is shopped for as if the unit had none. Mama Nutria, the
+  // Capybara, the Wrangler, the Phoenix, and the Griffin came in that way, and bots that took their
+  // cards hardly ever bought them. A new trait goes in SHOPPER_TRAITS once the shopper weighs it.
+  const unknown = [];
+  for (const id of FACTION_ORDER) {
+    for (const [key, u] of Object.entries(FACTIONS[id].units)) {
+      if (!u.buyable) continue;
+      for (const t of Object.keys(u.traits)) if (!SHOPPER_TRAITS.has(t)) unknown.push(`${id} ${key}: ${t}`);
+    }
+  }
+  assert.deepEqual(unknown, []);
+});
+
+test('rich bots with every card buy every special unit of the three newest factions', () => {
+  // Money no object, against a usual army, for a minute and a half of filling parties. Each special
+  // unit is bought at least once in three games, not just its card taken.
+  const tune = { firstWave: 1e9, zoneFrom: 1e9, wave: 12, waveGrow: 0, hold: 6, maxMines: 1, maxBarracks: 0, towerCap: 0, push: false, feed: false };
+  const army = { total: 15, ranged: 0.35, mounted: 0.04, siege: 0.08, melee: 0.53, pikes: 0.02 };
+  for (const faction of ['nutria', 'werewolves', 'mythical']) {
+    const bought = {};
+    for (let seed = 1; seed <= 3; seed++) {
+      const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', faction], seed });
+      const bots = createBots(game, { tune });
+      const brain = bots.brains.get(1);
+      game.unlock(1, 'all');
+      game.grant(1, 20000);
+      const command = game.command;
+      game.command = (id, cmd) => {
+        const res = command(id, cmd);
+        if (res.ok && id === 1 && cmd.type === 'recruit') bought[cmd.unit] = (bought[cmd.unit] || 0) + 1;
+        return res;
+      };
+      for (let t = 0; t < 90 && game.phase === 'fight'; t++) { brain.seen = { ...army }; run(game, bots, 1); }
+    }
+    const f = FACTIONS[faction];
+    const specials = f.unitOrder.filter((key) => f.units[key].base === null);
+    assert.equal(specials.length, 3);
+    for (const key of specials) assert.ok(bought[key] > 0, `${faction}: never bought a ${f.units[key].name}: ${JSON.stringify(bought)}`);
+  }
+});
+
+test('in whole games, each of the three newest factions fields all its units, builds both special buildings, and uses its action and super', () => {
+  // A hard bot against a bot of another faction, over three games each. It has its buildings and
+  // its super from the start, with some money in hand, and every other card after two and a half
+  // minutes: a shooter it can buy from the start is no match for a Big Bad, and is not bought once
+  // there is one to buy. Otherwise it plays as it likes: nothing is chosen for it.
+  const foes = ['men', 'orcs', 'elves'];
+  for (const faction of NEWEST) {
+    const bought = {}, built = {};
+    let actions = 0, supers = 0, wallRefused = 0;
+    for (let seed = 1; seed <= 3; seed++) {
+      const game = make('desert', { factions: [faction, foes[seed - 1]], difficulty: 'hard', seed });
+      const bots = createBots(game);
+      for (const key of ['special', 'special2', 'super']) game.unlock(0, key);
+      game.grant(0, 1500);
+      const command = game.command;
+      game.command = (id, cmd) => {
+        const res = command(id, cmd);
+        if (id === 0 && res.ok && cmd.type === 'recruit') bought[cmd.unit] = (bought[cmd.unit] || 0) + 1;
+        if (id === 0 && res.ok && cmd.type === 'build') built[cmd.kind] = (built[cmd.kind] || 0) + 1;
+        if (id === 0 && !res.ok && res.reason === 'wall') wallRefused++;
+        return res;
+      };
+      run(game, bots, 150);
+      game.unlock(0, 'all');
+      run(game, bots, 8 * 60);
+      actions += game.players[0].stats.actions;
+      supers += game.players[0].stats.supers;
+    }
+    const f = FACTIONS[faction];
+    const never = f.unitOrder.filter((key) => f.units[key].buyable && !bought[key]);
+    assert.deepEqual(never, [], `${faction} never bought these: ${JSON.stringify(bought)}`);
+    assert.ok(built.special > 0, `${faction} built a ${f.buildings.special.name}`);
+    assert.ok(built.special2 > 0, `${faction} built a ${f.buildings.special2.name}`);
+    assert.ok(actions >= 3, `${faction} used ${f.action.name} ${actions} times`);
+    assert.ok(supers >= 1, `${faction} set off ${f.super.name} ${supers} times`);
+    assert.equal(wallRefused, 0, `${faction} was told no for aiming inside an enemy wall`);
+  }
+});
+
+test('the Howl goes on a crowd fighting its own, from their side, and the Rainbow on its own hurt crowd', () => {
+  // Two crowds fight in the open, away from both keeps: the bot's own (seat 1) and the person's
+  // (seat 0), who cannot be beaten. The bot's action is ready, and it is quick to use it.
+  const hardy = (u) => { u.maxHp = u.hp = 1e6; return u; };
+  for (const [faction, unit] of [['werewolves', 'conscript'], ['mythical', 'conscript']]) {
+    const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', faction], difficulty: 'hard', seed: 4 });
+    const bots = createBots(game, { tune: { actionUse: 1, actionMin: 20, firstWave: 1e9, zoneFrom: 1e9 } });
+    game.players[0].gold = 0;
+    const W = game.map.width, H = game.map.height;
+    const mid = { x: W / 2, y: H / 2 };
+    const theirs = [], ours = [];
+    for (let i = 0; i < 8; i++) {
+      const x = mid.x - 70 + (i % 4) * 40, y = mid.y - 40 + Math.floor(i / 4) * 30;
+      theirs.push(hardy(spawnUnit(game, 0, 'conscript', x, y, { post: { x, y } })));
+      const ox = mid.x - 70 + (i % 4) * 40, oy = mid.y + 60 + Math.floor(i / 4) * 30;
+      const u = spawnUnit(game, 1, unit, ox, oy, { post: { x: ox, y: oy } });
+      u.hp = u.maxHp * 0.4;
+      ours.push(u);
+    }
+    game.players[1].action.cooldown = 0;
+    let shot = null;
+    const command = game.command;
+    game.command = (id, cmd) => {
+      const res = command(id, cmd);
+      if (id === 1 && res.ok && cmd.type === 'action' && !shot) shot = { x: cmd.x, y: cmd.y };
+      return res;
+    };
+    for (let t = 0; t < 20 && !shot; t++) run(game, bots, 0.5);
+    assert.ok(shot, `${faction} used ${FACTIONS[faction].action.name}`);
+    const centre = (list) => {
+      const live = list.filter((u) => !u.dead);
+      return { x: live.reduce((s, u) => s + u.x, 0) / live.length, y: live.reduce((s, u) => s + u.y, 0) / live.length };
+    };
+    const them = centre(theirs), us = centre(ours);
+    const r = FACTIONS[faction].action.radius;
+    if (faction === 'werewolves') {
+      assert.ok(Math.hypot(shot.x - them.x, shot.y - them.y) < r, 'the Howl is on their crowd');
+      // On our side of their middle: they run away from us.
+      assert.ok((shot.x - them.x) * (us.x - them.x) + (shot.y - them.y) * (us.y - them.y) > 0, 'from our side of it');
+    } else {
+      const under = ours.filter((u) => !u.dead && Math.hypot(u.x - shot.x, u.y - shot.y) < r).length;
+      assert.ok(under >= 5, `the Rainbow is over our hurt crowd: ${under} of ${ours.length} under it`);
+    }
   }
 });
 
@@ -468,7 +630,7 @@ test('a bot takes the Veteran and Mage cards over plain boosts: neither is a uni
   // Against a usual army, the way it rates them for shopping. A unit it rated as outclassed would
   // lose 4 off its card, and lose to Faster Boots.
   const army = { total: 15, ranged: 0.35, mounted: 0.04, siege: 0.08, melee: 0.53, pikes: 0.02 };
-  for (const faction of FACTIONS6) {
+  for (const faction of FACTIONS9) {
     for (const [card, key] of [['u_veteran', 'veteran'], ['u_mage', 'mage']]) {
       const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', faction], difficulty: 'hard', seed: 5 });
       const bots = createBots(game, { tune: { pickSense: 1 } });
@@ -483,7 +645,7 @@ test('a bot takes the Veteran and Mage cards over plain boosts: neither is a uni
 });
 
 test('a bot puts its second special building where it works: up front, among its buildings, or out of the way', () => {
-  for (const faction of FACTIONS6) {
+  for (const faction of FACTIONS9) {
     const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', faction], difficulty: 'hard', seed: 3 });
     const bots = createBots(game);
     game.unlock(1, 'special2');
@@ -502,10 +664,48 @@ test('a bot puts its second special building where it works: up front, among its
       const near = game.buildings.filter((bd) => !bd.dead && bd.owner === 1 && bd !== b && bd.kind !== 'keep'
         && Math.hypot(bd.x - b.x, bd.y - b.y) - bd.radius < def.traits.repairAura.range);
       assert.ok(near.length >= 1, `the ${def.name} mends something`);
-    } else if (def.traits.decoy || def.traits.scare || def.traits.volley) {
+    } else if (def.traits.decoy || def.traits.scare || def.traits.volley || def.traits.mire || def.traits.riddle) {
       assert.ok(ahead(b) > middle, `the ${def.name} stands toward the front`);
     } else {
       assert.ok(ahead(b) < middle, `the ${def.name} stands toward the back`);
+    }
+  }
+});
+
+test('a bot puts its first special building where it works: up front, out of the way, or where its parties gather', () => {
+  // The Market and the Wishing Well work from anywhere, and go to the back. The Moon Dial helps only
+  // those near it, so it goes nearest where party B guards the gate. The rest fight, or help
+  // fighters, and go to the front. On every map, so the dial is seen next to the gate everywhere.
+  for (const mapId of MAP_ORDER) {
+    for (const faction of FACTIONS9) {
+      const game = make(mapId, { kinds: ['human', 'bot'], factions: ['men', faction], difficulty: 'hard', seed: 3 });
+      const bots = createBots(game);
+      game.unlock(1, 'special');
+      game.grant(1, 600);
+      run(game, bots, 30);
+      const def = FACTIONS[faction].buildings.special;
+      const b = game.buildings.find((bd) => !bd.dead && bd.owner === 1 && bd.kind === 'special');
+      assert.ok(b, `${mapId}: ${faction} put up a ${def.name}`);
+      const keep = game.slotKeeps[1];
+      let foe = null;
+      for (const k of game.slotKeeps) if (game.map.slots[k.slot].team !== game.map.slots[1].team && (!foe || Math.hypot(k.x - keep.x, k.y - keep.y) < Math.hypot(foe.x - keep.x, foe.y - keep.y))) foe = k;
+      const d = Math.hypot(foe.x - keep.x, foe.y - keep.y);
+      const ahead = (s) => ((s.x - keep.x) * (foe.x - keep.x) + (s.y - keep.y) * (foe.y - keep.y)) / d;
+      const spots = game.spots.filter((s) => game.zones[s.zone].home === 1);
+      const home = spots.map(ahead).sort((m, n) => m - n);
+      const middle = (home[2] + home[3]) / 2;
+      if (def.traits.moonlight) {
+        // Where party B stands: just out of the gate, toward the enemy.
+        const gate = game.nav.nodes.get(game.map.slots[1].node);
+        const guard = { x: gate.x + ((foe.x - keep.x) / d) * 60, y: gate.y + ((foe.y - keep.y) / d) * 60 };
+        const near = Math.min(...spots.map((s) => Math.hypot(s.x - guard.x, s.y - guard.y)));
+        assert.ok(Math.hypot(b.x - guard.x, b.y - guard.y) <= near + 1, `${mapId}: the ${def.name} stands as near the guard as a spot can`);
+        assert.ok(Math.hypot(b.x - guard.x, b.y - guard.y) < def.traits.moonlight.range, `${mapId}: and the guard is in its light`);
+      } else if (faction === 'men' || def.traits.income) {
+        assert.ok(ahead(b) < middle, `${mapId}: the ${def.name} stands toward the back`);
+      } else {
+        assert.ok(ahead(b) > middle, `${mapId}: the ${def.name} stands toward the front`);
+      }
     }
   }
 });
@@ -772,7 +972,7 @@ test('a hard bot walls its home once trouble has come calling, and an easy bot n
 test('a bot offered the super takes it, and sets it off when its moment comes', () => {
   // Taking it: on purpose, at every level and for every faction, over two good boosts.
   for (const level of DIFFICULTY_ORDER) {
-    for (const faction of FACTIONS6) {
+    for (const faction of FACTIONS9) {
       const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', faction], difficulty: level, seed: 2 });
       const bots = createBots(game, { tune: { pickSense: 1 } });
       game.skipTo('intermission');
@@ -782,29 +982,45 @@ test('a bot offered the super takes it, and sets it off when its moment comes', 
       assert.ok(p.super.unlocked, `${level} ${faction} passed over ${FACTIONS[faction].super.name}`);
     }
   }
-  // Setting it off: whole games, all six factions. Every seat takes the card after round 3, and
-  // sets it off. Gerald and Overgrowth are aimed at enemy buildings; the rest go off anywhere.
-  for (const pair of [['elves', 'dwarves'], ['men', 'orcs'], ['woodland', 'elementals']]) {
-    const game = make('desert', { factions: pair, difficulty: 'hard', seed: 1 });
+  // Setting it off: whole games. Every seat takes the card after round 3, and sets it off. Gerald
+  // and Overgrowth are aimed at enemy buildings, and Call Mom over enemies (her flights scorch
+  // something); the rest go off anywhere.
+  const play = (pair, seed) => {
+    const game = make('desert', { factions: pair, difficulty: 'hard', seed });
     const log = watch(game);
     const bots = createBots(game);
     const aimed = [];
+    let moms = 0, scorched = 0;
     const dt = 1 / 30;
     while (game.phase !== 'over' && game.time < 40 * 60) {
       game.step(dt);
       bots.step(dt);
       for (const e of game.takeEvents()) {
+        if (e.type === 'hit' && e.kind === 'dragon') scorched++;
+        if (e.type === 'super' && e.id === 'mom') moms++;
         if (e.type !== 'super' || (e.id !== 'gerald' && e.id !== 'overgrowth')) continue;
         const near = Math.min(...game.buildings.filter((b) => !b.dead && b.team !== game.players[e.player].team).map((b) => Math.hypot(b.x - e.x, b.y - e.y) - b.radius));
         aimed.push(`${e.id} ${Math.round(near)}`);
       }
     }
     for (const p of game.players) {
-      assert.equal(p.upgrades.u_super, 1, `${p.faction} took its super's card`);
-      assert.ok(p.stats.supers >= 1, `${p.faction} set off ${FACTIONS[p.faction].super.name}`);
-      assert.ok(!log.some((c) => c.id === p.id && c.type === 'super' && !c.ok), `${p.faction} was never told no`);
+      if (game.round > RULES.superRound) assert.equal(p.upgrades.u_super, 1, `${pair} seed ${seed}: ${p.faction} took its super's card`);
+      assert.ok(!log.some((c) => c.id === p.id && c.type === 'super' && !c.ok), `${pair} seed ${seed}: ${p.faction} was never told no`);
     }
     for (const a of aimed) assert.ok(Number(a.split(' ')[1]) < 120, `${a}: next to an enemy building`);
+    assert.ok(scorched >= moms, `${pair} seed ${seed}: ${moms} flights of Mom scorched ${scorched} things`);
+    return game;
+  };
+  // The six, in pairs: each sets its super off in one game.
+  for (const pair of [['elves', 'dwarves'], ['men', 'orcs'], ['woodland', 'elementals']]) {
+    for (const p of play(pair, 1).players) assert.ok(p.stats.supers >= 1, `${p.faction} set off ${FACTIONS[p.faction].super.name}`);
+  }
+  // The three newest, each against the Men, in at least one of three games. A game a bot loses in
+  // round 4 or 5 leaves it little time, and The Big Chew waits for its units to reach buildings.
+  for (const faction of NEWEST) {
+    let supers = 0;
+    for (const seed of [1, 2, 3]) supers += play([faction, 'men'], seed).players[0].stats.supers;
+    assert.ok(supers >= 1, `${faction} set off ${FACTIONS[faction].super.name} in none of three games`);
   }
 });
 
@@ -872,7 +1088,7 @@ test('a bot sends more siege at a keep with a wall round it', () => {
   const army = { total: 15, ranged: 0.35, mounted: 0.04, siege: 0.08, melee: 0.53, pikes: 0.02 };
   const siege = (walled) => {
     let n = 0, all = 0;
-    for (const faction of FACTIONS6) {
+    for (const faction of FACTIONS9) {
       const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', faction], seed: 3 });
       if (walled) { game.grant(0, 1000); assert.ok(game.command(0, { type: 'wall', zone: game.zones.findIndex((z) => z.home === 0) }).ok); }
       const bots = createBots(game, { tune });

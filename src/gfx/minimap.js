@@ -1,8 +1,10 @@
 // The little map in the corner: the whole map at a glance, with zones tinted by owner (a walled zone
 // gets a second ring, where its wall stands), buildings as squares (a wall's gates as small ones),
-// units as dots, trouble blinking, and a frame for every window looking at it. For
-// the view's own player it also shows the road being picked, the roads its parties are marching,
-// and its war parties as bigger dots in the party colors.
+// units as dots, Mom on the wing (a line of fire the way she came, and a dot where she is), trouble
+// blinking, and a frame for every window looking at it. For the view's own player it also shows the
+// road being picked, the roads its parties are marching, and its war parties as bigger dots in the
+// party colors. A Wolf in Sheep's Clothing nobody has noticed yet (u.hidden) is a dot only on its
+// own side's map: to everyone else, and on the big map, it is just a sheep.
 //
 //   import { createMinimap } from './gfx/minimap.js';
 //   const minimap = createMinimap(terrain);                  // terrain: the renderer's
@@ -125,11 +127,13 @@ export function createMinimap(terrain) {
       // party's color (B red, Y gold, X blue) with a dark edge, so a child can find them.
       const dot = big ? Math.max(3, 34 * s) : Math.max(2.2, 30 * s);
       const units = game.units || [];
+      const myTeam = me !== null ? game.players[me].team : null;
       for (let pi = 0; pi < (game.players || []).length; pi++) {
         ctx.fillStyle = colorAt(colorIndexOf(game, pi)).main;
         for (const u of units) {
           if (u.owner !== pi || u.dead || !finite(u.x)) continue;
           if (pi === me && Number.isInteger(u.party)) continue;
+          if (u.hidden && u.team !== myTeam) continue;
           ctx.fillRect(X(u.x) - dot / 2, Y(u.y) - dot / 2, dot, dot);
         }
       }
@@ -160,6 +164,18 @@ export function createMinimap(terrain) {
         if (keep) { ctx.fillStyle = c.light; ctx.fillRect(X(b.x) - sz / 4, Y(b.y) - sz / 4, sz / 2, sz / 2); }
       }
       ctx.globalAlpha = 1;
+
+      // Mom on the wing ('dragon' areas): the way she has come, in fire, and a dot where she is.
+      for (const a of game.areas || []) {
+        if (!a || a.kind !== 'dragon' || a.cancelled || !finite(a.fromX) || !finite(a.fromY) || !finite(a.x) || !finite(a.y)) continue;
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(X(a.fromX), Y(a.fromY)); ctx.lineTo(X(a.x), Y(a.y));
+        ctx.lineWidth = big ? 6 : 4; ctx.strokeStyle = OUTLINE; ctx.stroke();
+        ctx.lineWidth = big ? 3.5 : 2.2; ctx.strokeStyle = '#ff8a2a'; ctx.stroke();
+        ctx.beginPath(); ctx.arc(X(a.x), Y(a.y), big ? 6 : 4.5, 0, TAU);
+        ctx.fillStyle = '#c9a9f0'; ctx.fill();
+        ctx.lineWidth = 2; ctx.strokeStyle = OUTLINE; ctx.stroke();
+      }
 
       // This view's own war parties, over everything, so they never hide under their own keep.
       if (me !== null) {

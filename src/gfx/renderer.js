@@ -21,18 +21,30 @@
 //   the ground and its glow; zone rings, capture arcs, and the footing of each wall; scorch marks,
 //   cracks, and molehills; build spots (a For Sale sign, or a glow and a ghost when a building card
 //   is armed); with the Wall card in hand, the rings this player could wall and where their gates
-//   would go; route lines, and the roads this player's parties are marching; areas (vines for
-//   Overgrowth among them); ground shadows and owner rings; props, buildings, units, and the pieces
-//   of every wall, sorted by y (units standing behind a building or a wall piece are drawn again
-//   over it, see-through; a frog is drawn in a unit's place; a building in vines has vines on);
-//   projectiles; puffs and sparks; the bolts and sparkles of supers. Then, in screen pixels so they
-//   stay readable at any zoom: a moonlit or lightning wash, zone names, party pennants, health bars
-//   (a building going up gets a progress bar), status marks (and a lunch box over every unit of a
-//   player whose Packed Lunch is out), order flags, floating words and speech bubbles, a sign on the
-//   edge for each party out of sight, alerts, the gates' health bars again (on top: they are the
-//   only sign of how hurt a wall is), the action's and the super's rings at this player's cursor
-//   while each is ready (only the one in hand, with one in hand), and other humans' cursors. Signs
-//   that must be seen keep clear of the HUD (see safeArea).
+//   would go; route lines, and the roads this player's parties are marching; the strip Mom scorched
+//   and the fire behind her, and her shadow; areas (vines for Overgrowth, a Nutria Swarm's holes,
+//   and the ground under a Rainbow among them); ground shadows and owner rings, a Nutria Hutch's
+//   burrows, and the hearts round a Capybara; props, buildings, units, and the pieces of every wall,
+//   sorted by y (units standing behind a building or a wall piece are drawn again over it,
+//   see-through; a frog is drawn in a unit's place; a building in vines has vines on); projectiles;
+//   puffs and sparks; the bolts and sparkles of supers; then what is in the air over everything: the
+//   arc of a Rainbow and the sparkles on those it mends, and Mom. Then, in screen pixels so they
+//   stay readable at any zoom: a moonlit or lightning wash (and Full Moon's night, with the moon in
+//   the window's top corner), zone names, party pennants, health bars (a building going up gets a
+//   progress bar), status marks (and a lunch box over every unit of a player whose Packed Lunch is
+//   out, a glint on every unit of one whose Full Moon is up, a net over a unit a Wrangler caught,
+//   mud on the feet of one slowed by a Mud Wallow, a "?" over a Sphinx asking its riddle and over
+//   whoever stopped to think, and a frightened unit's sweat and its dust), order flags, floating
+//   words and speech bubbles, a sign on the edge for each party out of sight, alerts, the gates'
+//   health bars again (on top: they are the only sign of how hurt a wall is), the action's and the
+//   super's rings at this player's cursor while each is ready (only the one in hand, with one in
+//   hand; Call Mom shows her way instead), and other humans' cursors. Signs that must be seen keep
+//   clear of the HUD (see safeArea).
+//
+// A Wolf in Sheep's Clothing that nobody has noticed yet (u.hidden) is drawn by its art, a sheep,
+// in every window. Only in its own side's windows does it have its owner's ring and a little mark
+// that says it is a wolf; everyone else sees just a sheep (no ring, no bar, no marks, no cursor
+// over it, and no dot on the minimap), like the sheep in the meadow.
 //
 // WALLS. A wall (game.walls) is a footing on the ground, its gates (buildings of kind 'wall', drawn
 // like any building), and short pieces stood round the ring between the gates. Where the pieces go
@@ -54,7 +66,9 @@ import {
 import { createTerrain, THEMES } from './terrain.js';
 import { createFx, sprite, blit, PICS, goblinPicture, BREACH_WAVE } from './fx.js';
 import { createMinimap } from './minimap.js';
-import { PLAYER_COLORS, PARTIES, RULES } from '../sim/config.js';
+import { fullMoon } from './art/werewolves.js';
+import { momDragon } from './art/mythical.js';
+import { PLAYER_COLORS, PARTIES, RULES, FACTIONS } from '../sim/config.js';
 import {
   OUTLINE, TAU, artFrame, paint, star, rrect, ellipse, circle, limb, line, flag, shade, alpha, glow,
   rpoly, soft, sparkle, blobPath, clamp, hash, easeIn, easeOut,
@@ -87,6 +101,21 @@ const TUMBLE = 0.45;
 const FROG_TOP = -40;
 const frogScale = (u) => clamp((u.radius || 12) / 12, 1, 1.5);
 const isFrog = (u) => !!(u.status && u.status.frog > 0);
+// The three newest factions. Full Moon's night is this blue, multiplied over the window with a
+// little midnight laid on top, and it comes and goes over FADE seconds. Mom is MOM_SIZE world units
+// wide, flies MOM_ALT up, and beats her wings in MOM_FRAMES pictures. The strip she scorched fades
+// TRAIL_FADE seconds after she has gone. A net is drawn over a rooted unit a Wrangler caught in the
+// last NET_SHOW seconds.
+const MOON_Y = '#f6d76b';
+const NIGHT = '#4a5aa6';
+const NIGHT_SKY = '#1d2552';
+// How deep that night is, by theme: the volcano's rock is dark already.
+const NIGHT_DEPTH = { meadow: 0.62, desert: 0.64, snow: 0.66, volcano: 0.42 };
+const FADE = 1;
+const MOM_SIZE = 360, MOM_ALT = 230, MOM_FRAMES = 8;
+const TRAIL_FADE = 2.5;
+const NET_SHOW = 2;
+const RAINBOW = ['#ff6b6b', '#ffa94d', '#ffe066', '#6fd08c', '#5cb4ff', '#a98cff'];
 
 // The part of a window the HUD does not cover, in CSS px: { x0, y0, x1, y1 }. Signs that must be
 // seen (trouble, and where your parties went) are kept inside it. The HUD may say what it leaves
@@ -335,8 +364,67 @@ const MARKS = {
     rrect(g, -9, -4, 18, 11, 2.5, '#e0453a', { lw: 1.6, shade: '#b53328' });
     rrect(g, -2, -1.5, 4, 3, 0.8, '#f2c230', { lw: 1.1, light: false, shade: false });
   }),
+  // Frightened by a Howl: three startled lines and a big drop of sweat.
+  fear: () => sprite('m|fear', 26, 24, 12, 12, (g) => {
+    for (const [x0, y0, x1, y1] of [[-8, -1, -11, -7], [-3, -3, -3.5, -10], [2, -1, 5, -7]]) {
+      line(g, [[x0, y0], [x1, y1]], OUTLINE, 3.4, { raw: true });
+      line(g, [[x0, y0], [x1, y1]], '#ffffff', 1.6, { raw: true });
+    }
+    paint(g, (c) => { c.moveTo(8, -3); c.quadraticCurveTo(12.5, 3, 11.5, 5.5); c.arc(8, 5.5, 3.5, 0, Math.PI); c.quadraticCurveTo(3.5, 3, 8, -3); c.closePath(); }, '#8fd3ff', { lw: 1.5, light: false, sd: 1 });
+    circle(g, 6.8, 4.6, 0.9, '#ffffff', { outline: false, light: false, shade: false });
+  }),
+  // A Wolf in Sheep's Clothing nobody has noticed yet, for its own side: a tuft of wool with a
+  // wolf's ears poking out.
+  sneak: () => sprite('m|sneak', 24, 22, 12, 12, (g) => {
+    for (const s of [-1, 1]) {
+      rpoly(g, [[s * 1.5, -1], [s * 6.5, -10], [s * 8.5, -1]], 0.8, '#7d8aa5', { lw: 1.4 });
+      rpoly(g, [[s * 3.6, -2], [s * 6.3, -7], [s * 7.2, -2]], 0.5, '#d99aa8', { outline: false, light: false, shade: false });
+    }
+    paint(g, (c) => blobPath(c, 0, 2.5, 9, 5.5, 7, 0.22, 3), '#f7f3e8', { lw: 1.5, shade: '#d8d1c2' });
+    for (const x of [-3, 3]) circle(g, x, 2, 1.1, OUTLINE, { outline: false, light: false, shade: false });
+  }),
+  // A Wrangler's net, over a unit it caught: a dome of rope with weights round the bottom. Its
+  // foot is the anchor; it is drawn 44 tall and scaled to the unit.
+  net: () => sprite('m|net', 46, 52, 23, 47, (g) => {
+    const dome = (c) => { c.moveTo(-19, 0); c.bezierCurveTo(-21, -30, -11, -44, 0, -44); c.bezierCurveTo(11, -44, 21, -30, 19, 0); c.closePath(); };
+    g.save();
+    g.beginPath(); dome(g); g.clip();
+    g.fillStyle = 'rgba(232,216,176,0.12)';
+    g.fillRect(-23, -47, 46, 52);
+    g.lineCap = 'round';
+    for (const [w, col] of [[2.4, 'rgba(43,36,32,0.55)'], [1.2, '#e8d8b0']]) {
+      g.lineWidth = w; g.strokeStyle = col;
+      g.beginPath();
+      for (let i = -48; i <= 48; i += 8) { g.moveTo(i, 4); g.lineTo(i + 52, -48); g.moveTo(i, 4); g.lineTo(i - 52, -48); }
+      g.stroke();
+    }
+    g.restore();
+    g.beginPath(); g.moveTo(-19, 0); g.bezierCurveTo(-21, -30, -11, -44, 0, -44); g.bezierCurveTo(11, -44, 21, -30, 19, 0);
+    g.lineWidth = 3.2; g.strokeStyle = OUTLINE; g.stroke();
+    g.lineWidth = 1.6; g.strokeStyle = '#c9a874'; g.stroke();
+    for (let x = -17; x <= 17; x += 8.5) circle(g, x, 0, 2.2, '#6f7a82', { lw: 1.2, light: false, sd: 0.6 });
+    circle(g, 0, -45, 2.4, '#c9a874', { lw: 1.2, light: false, shade: false });
+  }),
+  // Stuck in a Mud Wallow: mud round the feet, and a drop or two flying.
+  mud: () => sprite('m|mud', 44, 22, 22, 14, (g) => {
+    paint(g, (c) => blobPath(c, 0, 3, 17, 5.5, 9, 0.22, 6), '#7a5a3e', { lw: 1.4, shade: '#5e4330', light: '#9a7654', sd: 1.4 });
+    for (const [x, y, r] of [[-12, -5, 1.8], [11, -7, 1.5], [3, -9, 1.2]]) circle(g, x, y, r, '#7a5a3e', { lw: 1.1, light: false, shade: false });
+  }),
+  // A Sphinx's riddle: a big gold "?" over it, and small ones over whoever stopped to think.
+  riddle: () => sprite('m|riddle', 40, 48, 20, 24, (g) => {
+    g.font = `bold 42px ${SERIF}`;
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+    g.lineWidth = 7; g.strokeStyle = OUTLINE; g.strokeText('?', 0, 3);
+    g.fillStyle = '#f2c94c'; g.fillText('?', 0, 3);
+  }),
+  think: () => sprite('m|think', 20, 24, 10, 12, (g) => {
+    g.font = `bold 20px ${SERIF}`;
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+    g.lineWidth = 4.5; g.strokeStyle = OUTLINE; g.strokeText('?', 0, 2);
+    g.fillStyle = '#fff3b0'; g.fillText('?', 0, 2);
+  }),
 };
-const MARK_ORDER = ['stun', 'burn', 'slow', 'weak', 'haste', 'cheer', 'mend'];
+const MARK_ORDER = ['stun', 'fear', 'burn', 'slow', 'weak', 'haste', 'cheer', 'mend'];
 
 const alertSign = () => sprite('alert', 30, 30, 15, 15, (g) => {
   circle(g, 0, 0, 11, '#e0453a', { lw: 2.4, shade: '#b53328' });
@@ -424,9 +512,68 @@ const PROJ = {
     star(g, 0, 0, 4.6, '#efd9ff', { outline: false, light: false, shade: false, rot: 0.2 });
     sparkle(g, 0, 0, 3, '#ffffff');
   }),
+  // The three newest factions' shots. Mud, with a drip or two trailing behind.
+  mud: () => sprite('p|mud', 24, 16, 13, 8, (g) => {
+    for (const [x, y, r] of [[-11, -1.5, 1.2], [-8, 1.8, 1.7]]) circle(g, x, y, r, '#7a5a3e', { lw: 1.1, light: false, shade: false });
+    paint(g, (c) => blobPath(c, 0, 0, 5.8, 4.8, 6, 0.22, 4), '#7a5a3e', { lw: 1.5, shade: '#5e4330', light: '#9a7654' });
+  }),
+  // A turnip, leaves and all. It tumbles (SPINS), so the leaves go round after it.
+  turnip: () => sprite('p|turnip', 26, 30, 13, 15, (g) => {
+    for (const [a, c] of [[-0.55, '#5aa63f'], [0.05, '#6fb64a'], [0.6, '#8ed05c']]) {
+      g.save(); g.translate(0, -4); g.rotate(a);
+      soft(g, [[0, 0], [-3.2, -5], [0, -11.5], [3.2, -5]], c, { lw: 1.3 });
+      g.restore();
+    }
+    const bulb = (c) => { c.moveTo(0, 9); c.bezierCurveTo(-8, 4, -7.5, -5, 0, -5); c.bezierCurveTo(7.5, -5, 8, 4, 0, 9); c.closePath(); };
+    paint(g, bulb, '#f6eef8', { lw: 1.6, shade: '#e2d2ea', light: false });
+    paint(g, (c) => { c.moveTo(-6.9, -1); c.bezierCurveTo(-6, -5.2, 6, -5.2, 6.9, -1); c.quadraticCurveTo(0, 2.2, -6.9, -1); c.closePath(); }, '#b65fb0', { outline: false, light: false, shade: false });
+    paint(g, bulb, null, { lw: 1.6 });
+    line(g, [[0, 9], [0.8, 12.5]], '#c9b8cc', 1.2);
+  }),
+  // A Wrangler's net, thrown open: rope in a ring, mesh across it, weights round the edge. It opens
+  // as it flies (see drawProjectiles).
+  net: () => sprite('p|net', 30, 30, 15, 15, (g) => {
+    g.save();
+    g.beginPath(); g.arc(0, 0, 10.5, 0, TAU); g.clip();
+    g.fillStyle = 'rgba(232,216,176,0.18)';
+    g.fillRect(-12, -12, 24, 24);
+    for (const [w, col] of [[2, 'rgba(43,36,32,0.5)'], [1, '#e8d8b0']]) {
+      g.lineWidth = w; g.strokeStyle = col;
+      g.beginPath();
+      for (let i = -12; i <= 12; i += 4.5) { g.moveTo(i, -12); g.lineTo(i, 12); g.moveTo(-12, i); g.lineTo(12, i); }
+      g.stroke();
+    }
+    g.restore();
+    g.beginPath(); g.arc(0, 0, 10.5, 0, TAU);
+    g.lineWidth = 3.2; g.strokeStyle = OUTLINE; g.stroke();
+    g.lineWidth = 1.6; g.strokeStyle = '#c9a874'; g.stroke();
+    for (let i = 0; i < 8; i++) circle(g, Math.cos((i / 8) * TAU) * 10.5, Math.sin((i / 8) * TAU) * 10.5, 1.7, '#6f7a82', { lw: 1, light: false, shade: false });
+  }),
+  // A good stick, with a fork and one leaf. It goes end over end (SPINS).
+  stick: () => sprite('p|stick', 32, 18, 16, 9, (g) => {
+    limb(g, [[-12, 1.5], [0, 0], [12, -1]], 3, '#a8703d', { lw: 1.4 });
+    limb(g, [[3, 0], [8, -5]], 2, '#a8703d', { lw: 1.2 });
+    soft(g, [[8, -5], [10.5, -9], [13.5, -7], [11, -4]], '#6aa344', { lw: 1.1 });
+  }),
+  // A ball of breath, huffed: white, soft, curled up inside. It rolls (SPINS, slowly), and a few
+  // smaller puffs trail it (see drawProjectiles).
+  puff: () => sprite('p|puff', 30, 30, 15, 15, (g) => {
+    paint(g, (c) => blobPath(c, 0, 0, 10, 9.4, 7, 0.14, 7), '#fbf8f0', { lw: 1.6, shade: '#ddd7cb', light: false, line: '#8f887f' });
+    line(g, [[-5, 2], [-2.5, -3.5], [2.5, -3.5], [4.5, 0.5], [1.5, 3], [-1, 0.5]], '#c9c2b6', 1.4, { smooth: true });
+  }),
+  // A handful of glitter: sparkles in pink, gold, and lilac, a little apart.
+  glitter: () => sprite('p|glitter', 36, 28, 18, 14, (g) => {
+    for (const [x, y, r, c] of [[6, 0, 8.5, '#ff8fd0'], [-3, -6, 6, '#ffd23f'], [-4, 6, 5.4, '#b89cff'], [-11, -1, 4, '#ff8fd0'], [-15.5, 4, 3, '#ffd23f']]) {
+      sparkle(g, x, y, r + 1.8, 'rgba(43,36,32,0.75)');
+      sparkle(g, x, y, r, c);
+      sparkle(g, x, y, r * 0.4, '#ffffff');
+    }
+  }),
 };
-const SPINS = { rock: 1, boulder: 1, cannonball: 1, acorn: 1, log: 1, stink: 1, pod: 1, goblin: 1 };
-const LOBBED = { rock: 1, cannonball: 1, acorn: 1, log: 1, stink: 1, pod: 1, goblin: 1, note: 1 };
+// How fast each spinning shot turns, in radians a second. A goblin flails more slowly; a stick goes
+// end over end; a puff only rolls.
+const SPINS = { rock: 10, boulder: 10, cannonball: 10, acorn: 10, log: 10, stink: 10, pod: 10, goblin: 7, turnip: 8, stick: 16, puff: 3 };
+const LOBBED = { rock: 1, cannonball: 1, acorn: 1, log: 1, stink: 1, pod: 1, goblin: 1, note: 1, mud: 1, turnip: 1, net: 1, stick: 1, puff: 1 };
 
 const meteorRock = () => sprite('meteor', 90, 90, 30, 60, (g) => {
   for (let i = 0; i < 3; i++) {
@@ -477,6 +624,27 @@ const moonPic = () => sprite('moon', 80, 80, 40, 40, (g) => {
   for (const s of [-1, 1]) line(g, [[s * 7 - 3, -1], [s * 7, 1], [s * 7 + 3, -1]], OUTLINE, 1.5, { smooth: true });
   line(g, [[-5, 6], [0, 9], [5, 6]], OUTLINE, 1.5, { smooth: true });
   for (const s of [-1, 1]) { g.fillStyle = 'rgba(255,140,150,0.4)'; g.beginPath(); g.arc(s * 11, 4, 2.6, 0, TAU); g.fill(); }
+});
+
+// Full Moon: the Werewolves' own moon, in screen px.
+const fullMoonPic = () => sprite('fullmoon', 132, 132, 66, 66, (g) => fullMoon(g, 120), 2);
+
+// Mom, at one moment of a wing beat (0 to MOM_FRAMES - 1), facing right, MOM_SIZE wide.
+const momPic = (i) => sprite(`mom|${i}`, MOM_SIZE + 40, MOM_SIZE * 0.7 + 40, (MOM_SIZE + 40) / 2, (MOM_SIZE * 0.7 + 40) / 2,
+  (g) => momDragon(g, MOM_SIZE, i / MOM_FRAMES), 2);
+
+// A hole in the ground, with its heap of dirt: where a wild nutria came up, or where a Hutch's guard
+// lives.
+const burrow = () => sprite('burrow', 40, 24, 20, 12, (g) => {
+  paint(g, (c) => blobPath(c, 0, 1, 16, 7.5, 9, 0.18, 5), '#8a6a4a', { lw: 1.6, shade: '#6b4f36', light: '#a8865f', sd: 1.6 });
+  ellipse(g, 0, 1.5, 9.5, 4.2, '#2e221b', { lw: 1.3, light: false, shade: false });
+  for (const [x, y, r] of [[-15, -2, 2.2], [14, -1, 1.9], [9, -6, 1.6], [-8, -6, 1.5]]) circle(g, x, y, r, '#7a5a3e', { lw: 1.1, light: false, shade: false });
+});
+
+// One flame of the fire Mom leaves behind her. Its foot is the anchor.
+const flame = () => sprite('flame', 28, 40, 14, 37, (g) => {
+  paint(g, (c) => { c.moveTo(0, 0); c.bezierCurveTo(-12, -1, -11, -14, -3, -26); c.bezierCurveTo(-2, -18, 3, -19, 2, -33); c.bezierCurveTo(12, -22, 13, -4, 0, 0); c.closePath(); }, '#ff8a2a', { lw: 1.8, shade: '#e25a1c' });
+  paint(g, (c) => { c.moveTo(0, -2); c.bezierCurveTo(-6, -3, -5, -10, 0, -17); c.bezierCurveTo(5, -10, 6, -3, 0, -2); c.closePath(); }, '#ffe08a', { outline: false, light: false, shade: false });
 });
 
 // Vines wrapped round a building (Overgrowth), w wide and h tall, the base at the anchor. A few
@@ -564,7 +732,9 @@ export function createRenderer(canvas) {
   const wasBuilt = new Set();          // spots that have had a building: their sign says AGAIN
   const told = new Set();
   const problems = [];
-  const stats = { units: 0, buildings: 0, props: 0, pieces: 0, projectiles: 0, particles: 0, windows: 0, ms: 0, worldMs: 0 };
+  // night: how dark Full Moon has made the world (0 to 1). flights: Mom's flights being drawn (the
+  // strip she scorched stays a while after her).
+  const stats = { units: 0, buildings: 0, props: 0, pieces: 0, projectiles: 0, particles: 0, windows: 0, ms: 0, worldMs: 0, night: 0, flights: 0 };
 
   // Reused every frame, so the hot loops make no garbage.
   const pool = [];
@@ -588,6 +758,19 @@ export function createRenderer(canvas) {
   const pOpts = { built: 1, hurt: 0, variant: 0, scale: 1, alpha: 1 };
   const lunchOn = [];                 // player id -> Packed Lunch is out, this frame
   const wrapSeen = new Map();         // building id -> when it was first seen in vines
+  // The three newest factions, looked at once a frame (begin): how strongly each player's Full Moon
+  // is up (0 to 1, fading in and out) and the darkest night of them, the Sphinxes and Mud Wallows at
+  // work, and the Rainbows, whose arcs are drawn in the air. Mom's flights are kept a while after
+  // she has gone, so the strip she scorched can fade. A Nutria Swarm's holes are where its nutria
+  // first stood.
+  const moonOn = [];                  // player id -> 0..1
+  let night = 0;
+  const riddlers = [];                // Sphinx buildings
+  const wallows = [];                 // Mud Wallow buildings
+  const air = [];                     // rainbow areas
+  const trails = [];                  // { id, fromX, fromY, heading, length, speed, r, d, gone, seen }
+  const holeCache = new WeakMap();    // swarm area -> [x, y, x, y, ...]
+  let viewTeam = null;                // the team of the window being drawn (null: nobody's window)
   // Scenery in a wall's line. terrain.js keeps props off a zone's edge, but a wall stands
   // RULES.wall.pad farther out, so a tree or a rock could stand up through it. Once a zone has had
   // a wall this game, the props along its ring are gone for good: the builders cleared the way.
@@ -737,6 +920,7 @@ export function createRenderer(canvas) {
     game = g || null;
     wasBuilt.clear();
     layouts.clear(); wrapSeen.clear(); walledOnce.clear(); cleared.clear();
+    trails.length = 0; air.length = 0; riddlers.length = 0; wallows.length = 0; moonOn.length = 0; night = 0;
     fx = createFx({ seed, theme: game && game.map ? game.map.theme : 'meadow' });
     plans = game && typeof game.wallPlan === 'function' && Array.isArray(game.zones) ? game.zones.map((z, i) => game.wallPlan(i)) : [];
     if (!game) return;
@@ -764,6 +948,8 @@ export function createRenderer(canvas) {
     colors = game ? game.players.map((p) => (Number.isInteger(p.color) ? p.color : p.id)) : [];
     lunchOn.length = 0;
     if (game) for (const p of game.players) lunchOn.push(!!(p.super && p.super.id === 'lunch' && p.super.active > 0));
+    fenced('newest', () => lookAround(game));
+    stats.night = night; stats.flights = trails.length;
     if (wrapSeen.size) for (const id of wrapSeen.keys()) { const b = game && game.buildingById ? game.buildingById(id) : null; if (!b || !(b.wrapT > 0)) wrapSeen.delete(id); }
     if (game && game.spots) for (const s of game.spots) if (s.building !== null && s.building !== undefined) wasBuilt.add(s.index);
     if (game && game.walls && game.walls.length) {
@@ -783,6 +969,72 @@ export function createRenderer(canvas) {
     if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     stats.particles = fx.count;
     stats.ms = now() - frameStart;
+  }
+
+  // Once a frame: what the three newest factions have going on (see moonOn and the rest above).
+  function lookAround(g) {
+    moonOn.length = 0; night = 0;
+    riddlers.length = 0; wallows.length = 0; air.length = 0;
+    for (const t of trails) t.seen = false;
+    if (g) {
+      for (const p of g.players) {
+        const sp = p.super;
+        let m = 0;
+        if (sp && sp.id === 'moon' && sp.active > 0) {
+          const dur = FACTIONS[p.faction] && FACTIONS[p.faction].super.duration > 0 ? FACTIONS[p.faction].super.duration : sp.active;
+          m = clamp(Math.min(sp.active / FADE, (dur - sp.active) / FADE), 0, 1);
+        }
+        moonOn.push(m);
+        if (m > night) night = m;
+      }
+      for (const b of g.buildings) {
+        const tr = b.def && b.def.traits;
+        if (!tr || b.dead || !(b.built >= 1) || b.wrapT > 0) continue;
+        if (tr.riddle) riddlers.push(b);
+        else if (tr.mire) wallows.push(b);
+      }
+      for (const a of g.areas) {
+        if (!a || a.cancelled) continue;
+        if (a.kind === 'rainbow') air.push(a);
+        else if (a.kind === 'swarm') holesOf(a, g);
+        else if (a.kind === 'dragon' && Number.isFinite(a.fromX) && Number.isFinite(a.heading)) trailOf(a);
+      }
+    }
+    // Mom has gone: the strip she scorched fades, and then it is forgotten.
+    for (let i = trails.length - 1; i >= 0; i--) {
+      const t = trails[i];
+      if (t.seen) continue;
+      if (t.gone < 0 || t.gone > time) { t.gone = time; t.d = t.length; }
+      if (time - t.gone > TRAIL_FADE) trails.splice(i, 1);
+    }
+  }
+
+  // Mom's flight, by the area that flies her.
+  function trailOf(a) {
+    let t = null;
+    for (const o of trails) if (o.id === a.id) { t = o; break; }
+    if (!t) {
+      t = { id: a.id, fromX: a.fromX, fromY: a.fromY, heading: a.heading, length: a.length > 0 ? a.length : 1, speed: a.speed > 0 ? a.speed : 400, r: a.r > 0 ? a.r : 90, d: 0, gone: -1, seen: true };
+      trails.push(t);
+    }
+    if (Number.isFinite(a.d)) t.d = clamp(a.d, 0, t.length);
+    t.seen = true;
+    t.gone = -1;
+    return t;
+  }
+
+  // Where a Nutria Swarm's holes are: the posts its nutria were given, kept from the first look.
+  function holesOf(a, g) {
+    let h = holeCache.get(a);
+    if (h) return h;
+    h = [];
+    for (const id of Array.isArray(a.units) ? a.units : []) {
+      const u = g.unitById ? g.unitById(id) : null;
+      const at = u && u.post && Number.isFinite(u.post.x) ? u.post : u;
+      if (at && Number.isFinite(at.x) && Number.isFinite(at.y)) h.push(at.x, at.y);
+    }
+    holeCache.set(a, h);
+    return h;
   }
 
   // ---- one window ---------------------------------------------------------------------------------
@@ -820,6 +1072,7 @@ export function createRenderer(canvas) {
     const ts = clamp(Math.min(rect.w / 960, rect.h / 540), 0.62, 1.25);
     const S = { g, view, me, rect, zoom, ox, oy, wr, A, E, F, k, ts, cursorUnit: null, safe: null, clear: null };
     if (me !== null) { S.safe = safeArea(view, g, rect); S.clear = safeArea(view, g, rect, { toasts: true }); }
+    viewTeam = me !== null ? g.players[me].team : null;
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -838,6 +1091,7 @@ export function createRenderer(canvas) {
     fenced('spots', () => drawSpots(S));
     if (me !== null && armedWall(view)) fenced('wall plans', () => drawWallPlans(S));
     fenced('lines', () => drawLines(S));
+    if (trails.length) fenced('scorch', () => drawScorch(S));
     fenced('areas', () => drawAreas(S));
     ctx.setTransform(A, 0, 0, A, E, F);
     ctx.globalAlpha = 1;
@@ -856,12 +1110,17 @@ export function createRenderer(canvas) {
       ctx.setTransform(A, 0, 0, A, E, F);
       fenced('supers', () => drawSupers(S));
     }
+    if (air.length || trails.length) {
+      ctx.setTransform(A, 0, 0, A, E, F);
+      ctx.globalAlpha = 1;
+      fenced('air', () => drawAir(S));
+    }
 
     // From here on, CSS px.
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;
     artFrame(ctx);
-    if (fx.supers.length) fenced('washes', () => drawWashes(S));
+    if (fx.supers.length || night > 0) fenced('washes', () => drawWashes(S));
     ctx.globalAlpha = 1;
     fenced('zone names', () => drawZoneNames(S));
     if (me !== null) fenced('pennants', () => drawPennants(S));
@@ -1352,6 +1611,7 @@ export function createRenderer(canvas) {
     const { g, wr, A, E, F } = S;
     for (const a of g.areas) {
       if (!a || a.cancelled || !Number.isFinite(a.x) || !Number.isFinite(a.r)) continue;
+      if (a.kind === 'dragon') continue;   // Mom is drawn from her flight: drawScorch and drawAir
       if (outside(wr, a.x, a.y, a.r + 160)) continue;
       const c = colorAt(colorIndexOf(a.owner));
       const dur = a.duration > 0 ? a.duration : 1;
@@ -1525,6 +1785,38 @@ export function createRenderer(canvas) {
           flag(ctx, a.x + 1, a.y - 53, 30, 20, c.main, time * 0.9, { shape: 'swallowtail', dark: c.dark, light: c.light });
           break;
         }
+        case 'swarm': {
+          // A ring of holes where the wild nutria came up. They stay while the swarm does.
+          const s = burrow();
+          const holes = holesOf(a, g);
+          if (!s || !holes.length) break;
+          const dig = easeOut(clamp((dur - left) / 0.3, 0, 1));
+          ctx.globalAlpha = fade;
+          for (let i = 0; i < holes.length; i += 2) blit(ctx, s, holes[i], holes[i + 1] - 1, 0.7 + 0.55 * dig);
+          break;
+        }
+        case 'rainbow': {
+          // The ground under the rainbow: a warm glow, and rings in its colors that ripple out.
+          // The arc itself is in the air (drawAir).
+          const grow = easeOut(clamp((dur - left) / 0.5, 0, 1));
+          const rr = a.r * (0.4 + 0.6 * grow);
+          ctx.globalAlpha = 0.16 * fade;
+          ctx.fillStyle = '#fff3c4';
+          ctx.beginPath(); ctx.arc(a.x, a.y, rr, 0, TAU); ctx.fill();
+          ctx.lineWidth = 3.5;
+          for (let i = 0; i < RAINBOW.length; i++) {
+            const f = ((time * 0.35 + i / RAINBOW.length) % 1);
+            ctx.globalAlpha = 0.7 * fade * (1 - f);
+            ctx.strokeStyle = RAINBOW[i];
+            ctx.beginPath(); ctx.arc(a.x, a.y, rr * (0.25 + 0.75 * f), 0, TAU); ctx.stroke();
+          }
+          ctx.globalAlpha = 0.8 * fade;
+          ctx.setLineDash([14, 10]); ctx.lineDashOffset = -time * 20;
+          ctx.lineWidth = 4; ctx.strokeStyle = c.light;
+          ctx.beginPath(); ctx.arc(a.x, a.y, rr, 0, TAU); ctx.stroke();
+          ctx.setLineDash([]);
+          break;
+        }
         default: break;
       }
       ctx.globalAlpha = 1;
@@ -1556,7 +1848,7 @@ export function createRenderer(canvas) {
       if (u.x < x0 - 70 || u.x > x1 + 70 || u.y < y0 - 30 || u.y > y1 + 130) continue;
       const e = entry(n++); e.y = u.y; e.t = 2; e.o = u; list.push(e);
       visUnits.push(u);
-      if (cur) {
+      if (cur && !sheepHere(u)) {
         const dx = u.x - cur.x, dy = u.y - 22 - cur.y;
         const d = dx * dx + dy * dy;
         if (d < bd && d < (u.radius + 20) * (u.radius + 20)) { bd = d; best = u; }
@@ -1638,6 +1930,11 @@ export function createRenderer(canvas) {
     ghostAt.clear();
   }
 
+  // A Wolf in Sheep's Clothing nobody has noticed yet is just a sheep to the other side: no ring, no
+  // bar, no cursor (in a window that is nobody's, too).
+  const sheepHere = (u) => !!u.hidden && u.team !== viewTeam;
+  const ringOf = (u) => colors[u.owner] ?? u.owner;
+
   function drawFeet() {
     const sh = softShadow();
     if (sh) {
@@ -1648,8 +1945,32 @@ export function createRenderer(canvas) {
       }
     }
     ctx.globalAlpha = 1;
+    // A Nutria Hutch's burrows, one at each guard's post.
+    const hole = burrow();
+    if (hole) for (const b of visBuildings) {
+      if (!Array.isArray(b.guards) || !(b.built >= 1)) continue;
+      for (const p of b.guards) if (p && Number.isFinite(p.x)) blit(ctx, hole, p.x, p.y + 4, 0.85);
+    }
+    // A Capybara's calm: a faint ring as far as it mends, with a few hearts drifting round it.
     for (const u of visUnits) {
-      const s = footDisc(colors[u.owner] ?? u.owner, footBucket(u.radius));
+      const m = u.def && u.def.traits ? u.def.traits.mendAura : null;
+      if (!m || !(m.range > 0)) continue;
+      ctx.globalAlpha = 0.22;
+      ctx.setLineDash([6, 12]); ctx.lineDashOffset = -time * 6;
+      ctx.lineWidth = 3; ctx.strokeStyle = '#ffb3c8';
+      ctx.beginPath(); ctx.arc(u.x, u.y, m.range, 0, TAU); ctx.stroke();
+      ctx.setLineDash([]);
+      const hs = PICS.heart('#ff7fa6');
+      if (hs) for (let i = 0; i < 5; i++) {
+        const a = time * 0.25 + (i / 5) * TAU + u.id;
+        ctx.globalAlpha = 0.75 + 0.2 * Math.sin(time * 2 + i);
+        blit(ctx, hs, u.x + Math.cos(a) * m.range, u.y + Math.sin(a) * m.range - 6, 1.1);
+      }
+    }
+    ctx.globalAlpha = 1;
+    for (const u of visUnits) {
+      if (sheepHere(u)) { if (sh) blit(ctx, sh, u.x + 2, u.y + 2, (u.radius || 12) / 26); continue; }
+      const s = footDisc(ringOf(u), footBucket(u.radius));
       if (!s) continue;
       const lift = u.cheering ? Math.abs(Math.sin(time * 7 + u.id * 1.7)) : 0;
       blit(ctx, s, u.x, u.y + 1, (u.radius || 12) / FOOT_SIZES[footBucket(u.radius)] * (1 - lift * 0.15));
@@ -1705,7 +2026,7 @@ export function createRenderer(canvas) {
 
   // A unit drawn again over what hides it, see-through, with its owner's ring.
   function ghost(u) {
-    const foot = footDisc(colors[u.owner] ?? u.owner, footBucket(u.radius));
+    const foot = sheepHere(u) ? null : footDisc(ringOf(u), footBucket(u.radius));
     ctx.globalAlpha = 0.55;
     if (foot) blit(ctx, foot, u.x, u.y + 1, (u.radius || 12) / FOOT_SIZES[footBucket(u.radius)]);
     ctx.globalAlpha = 1;
@@ -1840,20 +2161,34 @@ export function createRenderer(canvas) {
       else if (kind === 'rock' && p.splash > 0) { s = PROJ.boulder(); }
       else { const make = PROJ[kind] || PROJ.arrow; s = make(); }
       if (!s) continue;
-      if (SPINS[kind]) rot = time * (kind === 'goblin' ? 7 : 10) + p.id;
+      if (SPINS[kind]) rot = time * SPINS[kind] + p.id;
       else if (kind === 'note') rot = Math.sin(time * 8 + p.id) * 0.4;
       else if (kind === 'hex') { rot += Math.sin(time * 13 + p.id) * 0.3; k = 1.2 + 0.16 * Math.sin(time * 21 + p.id * 1.7); }
+      // A net opens as it flies; glitter glints.
+      else if (kind === 'net') { rot = Math.sin(time * 6 + p.id) * 0.3; k = 0.5 + 0.7 * easeOut(clamp(p.t, 0, 1)); }
+      else if (kind === 'glitter') { rot += Math.sin(time * 9 + p.id) * 0.25; k = 1 + 0.15 * Math.sin(time * 25 + p.id); }
       if (LOBBED[kind] && z > 4 && shadow) {
         ctx.globalAlpha = clamp(0.5 - z / 600, 0.15, 0.5);
         blit(ctx, shadow, p.x, p.y, 0.28);
         ctx.globalAlpha = 1;
       }
       const sy = p.y - z;
+      // A ball of breath leaves smaller puffs behind it, back the way it came.
+      if (kind === 'puff') {
+        const wisp = PICS.puff('#fbf8f0');
+        const ba = Number.isFinite(p.angle) ? p.angle : 0;
+        if (wisp) for (let j = 1; j <= 2; j++) {
+          ctx.globalAlpha = 0.6 - j * 0.2;
+          blit(ctx, wisp, p.x - Math.cos(ba) * 13 * j, sy - Math.sin(ba) * 13 * j, 0.7 - j * 0.18);
+        }
+        ctx.globalAlpha = 1;
+      }
       const co = Math.cos(rot) * A, si = Math.sin(rot) * A;
       ctx.setTransform(co, si, -si, co, E + A * p.x, F + A * sy);
       ctx.drawImage(s.img, -s.ax * k, -s.ay * k, s.w * k, s.h * k);
+      // Back to the world, so the next shot's shadow lands under it and not under this one.
+      ctx.setTransform(A, 0, 0, A, E, F);
     }
-    ctx.setTransform(A, 0, 0, A, E, F);
     // Meteors on their way down, from up and to the right.
     const m = meteorRock();
     for (const a of g.areas) {
@@ -1922,10 +2257,175 @@ export function createRenderer(canvas) {
     ctx.globalAlpha = 1;
   }
 
+  // ---- the three newest factions, on the ground and in the air ------------------------------------------
+
+  // Where Mom has been (her 'dragon' area, kept in trails): a scorched strip along her way, spots of
+  // soot, the fire she leaves behind her dying down, and her shadow under her. On the ground, under
+  // everybody.
+  function drawScorch(S) {
+    const { wr } = S;
+    const soot = PICS.scorch(), fl = flame(), sh = softShadow();
+    for (const t of trails) {
+      const c = Math.cos(t.heading), s = Math.sin(t.heading);
+      const age = t.gone < 0 ? 0 : time - t.gone;
+      const fade = clamp(1 - age / TRAIL_FADE, 0, 1);
+      const x0 = t.fromX, y0 = t.fromY, x1 = x0 + c * t.d, y1 = y0 + s * t.d;
+      const m = t.r + 80;
+      const inView = !(Math.max(x0, x1) < wr.x - m || Math.min(x0, x1) > wr.x + wr.w + m || Math.max(y0, y1) < wr.y - m || Math.min(y0, y1) > wr.y + wr.h + m);
+      if (inView && t.d > 1 && fade > 0) {
+        ctx.lineCap = 'round';
+        ctx.globalAlpha = 0.2 * fade;
+        ctx.lineWidth = t.r * 1.3; ctx.strokeStyle = '#2a1d16';
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+        if (soot) for (let d = 30, i = 0; d < t.d; d += 64, i++) {
+          const off = (hash(t.id * 7 + i) - 0.5) * t.r * 1.1;
+          const px = x0 + c * d - s * off, py = y0 + s * d + c * off;
+          if (outside(wr, px, py, 60)) continue;
+          ctx.globalAlpha = fade * (0.6 + 0.4 * hash(i * 3 + t.id));
+          blit(ctx, soot, px, py, 0.9 + 0.7 * hash(t.id + i * 5));
+        }
+        // The fire behind her: tall where she is, lower and fainter the farther back, and dying down
+        // once she has gone. Each flame keeps its place on the ground as she flies on.
+        const burn = t.gone < 0 ? 1 : clamp(1 - age / 1.2, 0, 1);
+        if (fl && burn > 0) {
+          for (let i = Math.floor(t.d / 18); i >= 0; i--) {
+            const d = i * 18, back = t.d - d;
+            if (back > 340) break;
+            const off = (hash(t.id * 3 + i) - 0.5) * t.r * 1.1;
+            const px = x0 + c * d - s * off, py = y0 + s * d + c * off;
+            if (outside(wr, px, py, 60)) continue;
+            const f = 1 - back / 340;
+            ctx.globalAlpha = burn * Math.min(1, f * 1.6);
+            blit(ctx, fl, px, py, (0.6 + 1.1 * f) * (0.85 + 0.15 * Math.sin(time * 19 + i * 2.3)) * (0.4 + 0.6 * burn));
+          }
+        }
+      }
+      // Her shadow, under her, or under where she flies off to.
+      const at = momAt(t);
+      if (sh && at && !outside(wr, at.gx, at.gy, 200)) {
+        ctx.globalAlpha = 0.6 * at.alpha;
+        blit(ctx, sh, at.gx, at.gy, 5.2 * at.k);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Where Mom is now, for one flight: on the ground (gx, gy), in the air (x, y), how big (k, as she
+  // climbs from the keep), and how there (alpha: once her flight is done she flies on, and fades).
+  // A reused object; null once she has quite gone.
+  const momSpot = { gx: 0, gy: 0, x: 0, y: 0, k: 1, alpha: 1 };
+  function momAt(t) {
+    let d = t.d, al = 1;
+    if (t.gone >= 0) {
+      const since = time - t.gone;
+      d = t.length + since * t.speed;
+      al = clamp(1 - since / 0.8, 0, 1);
+      if (!(al > 0)) return null;
+    }
+    const lift = easeOut(clamp(d / 260, 0, 1));
+    momSpot.gx = t.fromX + Math.cos(t.heading) * d;
+    momSpot.gy = t.fromY + Math.sin(t.heading) * d;
+    momSpot.x = momSpot.gx;
+    momSpot.y = momSpot.gy - MOM_ALT * (0.5 + 0.5 * lift);
+    momSpot.k = 0.8 + 0.2 * lift;
+    momSpot.alpha = al;
+    return momSpot;
+  }
+
+  // In world units, over everything: the arc of every Rainbow (and a sparkle on each friend it is
+  // mending), and Mom, wings beating, facing the way she flies.
+  function drawAir(S) {
+    for (const a of air) rainbowArc(S, a);
+    for (const t of trails) momFlying(S, t);
+    ctx.globalAlpha = 1;
+  }
+
+  // Two arcs from a rainbow's feet, (x - rx, y) and (x + rx, y), up toward its top, each `sweep`
+  // of the way (PI / 2 meets in the middle).
+  function arcPair(x, y, rx, ry, sweep) {
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, 0, Math.PI, Math.PI + sweep);
+    ctx.moveTo(x + Math.cos(TAU - sweep) * rx, y + Math.sin(TAU - sweep) * ry);
+    ctx.ellipse(x, y, rx, ry, 0, TAU - sweep, TAU);
+  }
+
+  function rainbowArc(S, a) {
+    const { wr } = S;
+    if (!Number.isFinite(a.x) || !(a.r > 0) || outside(wr, a.x, a.y - a.r * 0.5, a.r * 1.6)) return;
+    const dur = a.duration > 0 ? a.duration : 1;
+    const left = Number.isFinite(a.timeLeft) ? a.timeLeft : 0;
+    const fade = clamp(left / 0.5, 0, 1);
+    // It grows up from both feet, and meets at the top.
+    const sweep = easeOut(clamp((dur - left) / 0.6, 0, 1)) * Math.PI / 2;
+    const n = RAINBOW.length, band = Math.max(5, a.r * 0.06);
+    const rx = a.r * 0.96, ry = a.r * 1.08, mid = ((n - 1) / 2) * band;
+    ctx.lineCap = 'butt';
+    // A dark edge round the whole of it first, so it reads on snow.
+    ctx.globalAlpha = 0.3 * fade;
+    ctx.lineWidth = band * n + 3; ctx.strokeStyle = OUTLINE;
+    arcPair(a.x, a.y, rx - mid, ry - mid, sweep); ctx.stroke();
+    ctx.globalAlpha = 0.62 * fade;
+    for (let i = 0; i < n; i++) {
+      ctx.lineWidth = band + 0.6; ctx.strokeStyle = RAINBOW[i];
+      arcPair(a.x, a.y, rx - i * band, ry - i * band, sweep); ctx.stroke();
+    }
+    ctx.lineCap = 'round';
+    // A sparkle on each friend it is mending, in its colors.
+    let shown = 0;
+    for (const u of visUnits) {
+      if (u.team !== a.team || !(u.status && u.status.mend > 0)) continue;
+      const dx = u.x - a.x, dy = u.y - a.y, rr = a.r + (u.radius || 12);
+      if (dx * dx + dy * dy > rr * rr) continue;
+      const ph = (time * 0.9 + hash(u.id * 1.3)) % 1;
+      const s = PICS.sparkle(RAINBOW[(u.id + Math.floor(time * 2)) % n]);
+      ctx.globalAlpha = fade * Math.sin(ph * Math.PI);
+      blit(ctx, s, u.x + Math.sin(time * 4 + u.id) * 9, u.y + headOf(u) * 0.55 - ph * 22, 1.15);
+      if (++shown >= 80) break;
+    }
+  }
+
+  function momFlying(S, t) {
+    const { wr, A, E, F } = S;
+    const at = momAt(t);
+    if (!at || outside(wr, at.x, at.y, MOM_SIZE * 0.6)) return;
+    const f = Math.floor((((time * 1.6 + t.id * 0.37) % 1) + 1) % 1 * MOM_FRAMES) % MOM_FRAMES;
+    const pic = momPic(f);
+    if (!pic) return;
+    // She faces the way she flies, and dips her nose when she is going down the map.
+    const c = Math.cos(t.heading), s = Math.sin(t.heading);
+    const mx = c < -0.05 ? -1 : 1;
+    const tilt = clamp(s * 0.35, -0.35, 0.35) * mx;
+    const co = Math.cos(tilt) * A * at.k, si = Math.sin(tilt) * A * at.k;
+    ctx.globalAlpha = at.alpha;
+    ctx.setTransform(co * mx, si * mx, -si, co, E + A * at.x, F + A * at.y);
+    ctx.drawImage(pic.img, -pic.ax, -pic.ay, pic.w, pic.h);
+    ctx.setTransform(A, 0, 0, A, E, F);
+  }
+
   // In screen px, over the whole window: Moonrise's pale wash and its moon (kept clear of the
-  // HUD), and Static Shock's flash.
+  // HUD), Static Shock's flash, and Full Moon's night, with the moon hung in the window's top left
+  // corner. Two Full Moons at once make one night.
   function drawWashes(S) {
     const { rect, ts } = S;
+    if (night > 0) {
+      const depth = NIGHT_DEPTH[S.g.map && S.g.map.theme] || NIGHT_DEPTH.meadow;
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.globalAlpha = depth * night;
+      ctx.fillStyle = NIGHT;
+      ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 0.22 * depth * night;
+      ctx.fillStyle = NIGHT_SKY;
+      ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+      const m = fullMoonPic();
+      if (m) {
+        const box = S.clear || { x0: rect.x, y0: rect.y, x1: rect.x + rect.w, y1: rect.y + rect.h };
+        const k = 0.95 * ts;
+        ctx.globalAlpha = night;
+        blit(ctx, m, Math.max(box.x0, rect.x) + 70 * k, Math.max(box.y0, rect.y) + 68 * k + (1 - night) * 30 * k, k);
+      }
+      ctx.globalAlpha = 1;
+    }
     for (const r of fx.supers) {
       if (r.id === 'moonrise') {
         const f = r.age < 0.35 ? r.age / 0.35 : clamp(1 - (r.age - 0.35) / (r.life - 0.35), 0, 1);
@@ -2048,8 +2548,8 @@ export function createRenderer(canvas) {
     if (gatesOnly) return;
     const cu = S.cursorUnit;
     for (const u of visUnits) {
-      if (!(u.hp < u.maxHp - 0.5) && u !== cu) continue;
-      const c = colorAt(colors[u.owner] ?? u.owner);
+      if ((!(u.hp < u.maxHp - 0.5) && u !== cu) || sheepHere(u)) continue;
+      const c = colorAt(ringOf(u));
       const top = headOf(u);
       // Unit bars shrink with the zoom, so a crowd seen from far off is not all bars.
       const w = Math.max(12, Math.round((16 + (u.radius || 12)) * Math.min(k, zoom * 1.05))), h = Math.max(3, Math.round(4 * Math.min(1, zoom + 0.2)));
@@ -2077,20 +2577,56 @@ export function createRenderer(canvas) {
     ctx.globalAlpha = 1;
   }
 
+  // Is this unit in the mud of an enemy Mud Wallow?
+  function inMire(u) {
+    for (let i = 0; i < wallows.length; i++) {
+      const b = wallows[i], m = b.def.traits.mire;
+      if (b.team !== u.team && Math.hypot(u.x - b.x, u.y - b.y) - (u.radius || 12) <= m.range) return true;
+    }
+    return false;
+  }
+
+  // Is this unit stopped to think about an enemy Sphinx's riddle, asked just now?
+  function thinking(u) {
+    for (let i = 0; i < riddlers.length; i++) {
+      const b = riddlers[i], r = b.def.traits.riddle;
+      const age = r.every - b.auraT;
+      if (b.team !== u.team && age >= 0 && age < r.stun + 0.15 && Math.hypot(u.x - b.x, u.y - b.y) - (u.radius || 12) <= r.range) return true;
+    }
+    return false;
+  }
+
   function drawMarks(S) {
     const { me, zoom, ox, oy, k } = S;
+    const nets = fx.nets, clockNow = fx.clock;
     for (const u of visUnits) {
       const st = u.status;
-      if (!st) continue;
+      // A Wolf in Sheep's Clothing nobody has noticed is a plain sheep to the other side: no marks.
+      if (!st || sheepHere(u)) continue;
       const sx = ox + u.x * zoom, footY = oy + u.y * zoom;
-      if (st.root > 0) {
-        const s = MARKS.roots();
-        ctx.globalAlpha = 1;
-        blit(ctx, s, sx, footY + 2 * zoom, zoom * (u.radius / 12) * 0.95);
+      // A Wrangler's net goes over the unit it caught; other roots grab its feet.
+      const netted = st.root > 0 && nets.size > 0 && clockNow - (nets.get(u.id) ?? -99) < NET_SHOW;
+      ctx.globalAlpha = 1;
+      if (st.root > 0 && !netted) blit(ctx, MARKS.roots(), sx, footY + 2 * zoom, zoom * (u.radius / 12) * 0.95);
+      if (st.slow > 0 && wallows.length && inMire(u)) blit(ctx, MARKS.mud(), sx, footY + 2 * zoom, zoom * (u.radius / 12) * 0.9);
+      if (netted) blit(ctx, MARKS.net(), sx, footY + 3 * zoom, zoom * clamp(-headOf(u) * 0.95, 26, 110) / 44);
+      // Frightened: a puff of dust at its heels and lines behind it, the way it is running.
+      if (st.fear > 0) dashLines(u, sx, footY, zoom, k);
+      // Full Moon: a moon-yellow glint now and then on every unit of the player whose moon is up.
+      const moon = moonOn[u.owner] || 0;
+      if (moon > 0 && !sheepHere(u)) {
+        const tw = Math.sin(time * 3.1 + u.id * 1.37);
+        if (tw > 0.2) {
+          ctx.globalAlpha = moon * (tw - 0.2) / 0.8;
+          blit(ctx, PICS.sparkle(MOON_Y), sx + ((u.id * 7) % 9 - 4) * zoom, oy + (u.y + headOf(u) * 0.62) * zoom, k * (0.8 + 0.4 * tw));
+          ctx.globalAlpha = 1;
+        }
       }
-      // Packed Lunch: a lunch box at the end of the row, for as long as it lasts.
+      // Packed Lunch: a lunch box at the end of the row, for as long as it lasts. And a Wolf in
+      // Sheep's Clothing nobody has noticed yet: its wolf's ears, for its own side only.
       const lunch = lunchOn[u.owner] === true;
-      let n = lunch ? 1 : 0;
+      const sneak = !!u.hidden && viewTeam !== null && u.team === viewTeam;
+      let n = (lunch ? 1 : 0) + (sneak ? 1 : 0);
       for (const m of MARK_ORDER) if (st[m] > 0) n++;
       if (!n) continue;
       const top = headOf(u);
@@ -2099,13 +2635,19 @@ export function createRenderer(canvas) {
       let i = 0;
       if (lunch) {
         const s = MARKS.lunch();
-        blit(ctx, s, sx + (n - 1 - (n - 1) / 2) * 17 * k, y - 2 * k + Math.sin(time * 3 + u.id) * 2.2 * k, k);
+        blit(ctx, s, sx + (n - (sneak ? 2 : 1) - (n - 1) / 2) * 17 * k, y - 2 * k + Math.sin(time * 3 + u.id) * 2.2 * k, k);
       }
+      if (sneak) blit(ctx, MARKS.sneak(), sx + (n - 1 - (n - 1) / 2) * 17 * k, y + Math.sin(time * 2.4 + u.id) * 1.5 * k, k);
       for (const m of MARK_ORDER) {
         if (!(st[m] > 0)) continue;
         const x = sx + (i - (n - 1) / 2) * 17 * k;
         i++;
         if (m === 'stun') {
+          // Stopped to think, by a Sphinx: a "?" bobs over it. Otherwise, stars go round.
+          if (riddlers.length && thinking(u)) {
+            blit(ctx, MARKS.think(), x, y - 4 * k - Math.abs(Math.sin(time * 4 + u.id)) * 4 * k, k * (1.35 + 0.08 * Math.sin(time * 9 + u.id)));
+            continue;
+          }
           const s = MARKS.stun();
           for (let j = 0; j < 3; j++) {
             const a = time * 5 + j * 2.09;
@@ -2114,14 +2656,51 @@ export function createRenderer(canvas) {
           continue;
         }
         const s = MARKS[m]();
-        let kk = k, dy = 0;
+        let kk = k, dx = 0, dy = 0;
         if (m === 'burn') kk *= 1 + Math.sin(time * 18 + u.id) * 0.08;
         else if (m === 'cheer') dy = Math.sin(time * 6 + u.id) * 2.5 * k;
         else if (m === 'mend') dy = -((time * 0.8 + u.id * 0.13) % 1) * 5 * k;
         else if (m === 'weak') dy = Math.sin(time * 2 + u.id) * 1.2 * k;
-        blit(ctx, s, x, y + dy, kk);
+        else if (m === 'fear') { kk *= 1.15; dx = Math.sin(time * 31 + u.id) * 1.3 * k; dy = -Math.abs(Math.sin(time * 11 + u.id)) * 3.5 * k; }
+        blit(ctx, s, x + dx, y + dy, kk);
       }
     }
+    // A Sphinx asking its riddle: a big gold "?" pops up over it, and fades.
+    for (const b of visBuildings) {
+      const r = b.def && b.def.traits ? b.def.traits.riddle : null;
+      if (!r || !(b.built >= 1) || b.wrapT > 0) continue;
+      const age = r.every - b.auraT;
+      if (!(age >= 0 && age < 1.6)) continue;
+      const pop = age < 0.12 ? 0.4 + (age / 0.12) * 0.75 : age < 0.24 ? 1.15 - ((age - 0.12) / 0.12) * 0.15 : 1;
+      ctx.globalAlpha = age < 1.1 ? 1 : 1 - (age - 1.1) / 0.5;
+      const top = topOf(b.faction, b.kind, true);
+      blit(ctx, MARKS.riddle(), ox + b.x * zoom, oy + (b.y + top) * zoom - 34 * k - age * 10 * k, k * 1.25 * pop);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // A frightened unit runs: three lines behind it and a scuff of dust at its heels, pointing back
+  // at what frightened it (u.fearX, u.fearY). In screen px.
+  function dashLines(u, sx, footY, zoom, k) {
+    let dx = u.x - u.fearX, dy = u.y - u.fearY;
+    const d = Math.hypot(dx, dy);
+    if (!(d > 0.01)) return;
+    dx /= d; dy /= d;
+    const r = (u.radius || 12) * zoom, midY = footY - r * 1.3;
+    ctx.lineCap = 'round';
+    for (let j = 0; j < 3; j++) {
+      const side = (j - 1) * 7 * k, len = (15 + 6 * ((j + 1) % 2)) * k * (0.8 + 0.2 * Math.sin(time * 23 + u.id + j));
+      const bx = sx - dx * (r + 5 * k) - dy * side, by = midY - dy * (r + 5 * k) * 0.6 + dx * side;
+      ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx - dx * len, by - dy * len * 0.6);
+      ctx.globalAlpha = 0.6;
+      ctx.lineWidth = 4.6 * k; ctx.strokeStyle = OUTLINE; ctx.stroke();
+      ctx.globalAlpha = 0.95;
+      ctx.lineWidth = 2.4 * k; ctx.strokeStyle = OFF_WHITE; ctx.stroke();
+    }
+    const dust = PICS.puff('#e2cda0');
+    const f = (time * 3 + u.id * 0.31) % 1;
+    ctx.globalAlpha = 0.7 * (1 - f);
+    blit(ctx, dust, sx - dx * (r + 8 * k + f * 10 * k), footY - 3 * k - f * 4 * k, k * (0.45 + 0.4 * f));
     ctx.globalAlpha = 1;
   }
 
@@ -2259,9 +2838,16 @@ export function createRenderer(canvas) {
 
   function aimRing(S, what, gold) {
     const { view, me, zoom, ox, oy } = S;
-    if (!what || !(what.cooldown <= 0) || !(what.radius > 0)) return;
+    if (!what || !(what.cooldown <= 0)) return;
+    if (what.id === 'mom') { momWay(S); return; }
+    // A Nutria Swarm has no circle of its own: its ring is where its holes will be.
+    const p = S.g.players[me];
+    const f = p ? FACTIONS[p.faction] : null;
+    const radius = what.id === 'swarm' && f && f.action.id === 'swarm'
+      ? RULES.postSpacing * Math.sqrt(what.strong ? f.action.strongCount : f.action.count) + 24 : what.radius;
+    if (!(radius > 0)) return;
     const c = colorAt(colors[me] ?? me);
-    const sx = ox + view.cursor.x * zoom, sy = oy + view.cursor.y * zoom, r = what.radius * zoom;
+    const sx = ox + view.cursor.x * zoom, sy = oy + view.cursor.y * zoom, r = radius * zoom;
     ctx.globalAlpha = 0.55;
     ctx.setLineDash(gold ? [18, 9] : [12, 9]);
     ctx.lineDashOffset = -time * 24;
@@ -2271,6 +2857,46 @@ export function createRenderer(canvas) {
     ctx.lineWidth = gold ? 3.5 : 2.5; ctx.strokeStyle = gold ? '#f2c230' : c.light;
     ctx.stroke();
     ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+
+  // Call Mom has no circle. Her way is shown instead, the way the rules will fly her: from the home
+  // keep over the cursor and on past it, as far as she goes, and no farther than the map's edge.
+  function momWay(S) {
+    const { g, view, me, zoom, ox, oy, k } = S;
+    const p = g.players[me];
+    const home = p ? g.buildingById(p.home) : null;
+    const s = p && FACTIONS[p.faction] ? FACTIONS[p.faction].super : null;
+    if (!home || !s || !(s.length > 0)) return;
+    const W = g.map.width, H = g.map.height;
+    let dx = view.cursor.x - home.x, dy = view.cursor.y - home.y, d = Math.hypot(dx, dy);
+    if (d < 1) { dx = W / 2 - home.x; dy = H / 2 - home.y; d = Math.hypot(dx, dy); }
+    if (d < 1) { dx = 1; dy = 0; d = 1; }
+    const ux = dx / d, uy = dy / d;
+    let edge = Infinity;
+    if (ux > 1e-9) edge = Math.min(edge, (W - home.x) / ux); else if (ux < -1e-9) edge = Math.min(edge, -home.x / ux);
+    if (uy > 1e-9) edge = Math.min(edge, (H - home.y) / uy); else if (uy < -1e-9) edge = Math.min(edge, -home.y / uy);
+    const len = Math.max(1, Math.min(s.length, d + (s.beyond || 0), Math.max(0, edge)));
+    const x0 = ox + home.x * zoom, y0 = oy + home.y * zoom, x1 = ox + (home.x + ux * len) * zoom, y1 = oy + (home.y + uy * len) * zoom;
+    const reach = (s.reach > 0 ? s.reach : 90) * zoom;
+    // Her way, dashed, in gold. With the super in hand, the band she scorches too, faint.
+    ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
+    if (view.aiming && view.aimingSuper) {
+      ctx.globalAlpha = 0.14;
+      ctx.lineWidth = reach * 2; ctx.strokeStyle = '#ff8a2a';
+      ctx.stroke();
+    }
+    ctx.setLineDash([18, 9]);
+    ctx.lineDashOffset = -time * 40;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 6; ctx.strokeStyle = OUTLINE;
+    ctx.stroke();
+    ctx.globalAlpha = 0.9;
+    ctx.lineWidth = 3.5; ctx.strokeStyle = '#f2c230';
+    ctx.stroke();
+    ctx.setLineDash([]);
+    arrowHead(x1, y1, Math.atan2(uy, ux), k, '#f2c230');
     ctx.globalAlpha = 1;
   }
 
@@ -2321,6 +2947,15 @@ export function createRenderer(canvas) {
     const top = Math.round(pad * 1.6 + ts);
     const inner = { x: rect.x + pad, y: rect.y + top, w: rect.w - pad * 2, h: rect.h - top - pad };
     if (minimap && g && inner.w > 10 && inner.h > 10) fenced('overview', () => minimap.draw(ctx, inner, g, null, { views: views || seenViews, time, big: true }));
+    // Full Moon reaches the whole map, so the whole map gets its night too, a little lighter.
+    if (night > 0) {
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.globalAlpha = 0.65 * (NIGHT_DEPTH[theme] || NIGHT_DEPTH.meadow) * night;
+      ctx.fillStyle = NIGHT;
+      ctx.fillRect(inner.x, inner.y, inner.w, inner.h);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+    }
     ctx.restore();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }

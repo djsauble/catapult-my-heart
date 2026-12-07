@@ -27,7 +27,8 @@
 //                 Takes its unit's card when offered. Until then it takes any other unlock card,
 //                 which makes its own card turn up sooner.
 //   spam-action   A rusher who presses A the moment it lights up: at the biggest clump of enemies
-//                 it can see, or at its own party for Call to Arms and Frenzy.
+//                 it can see, or at its own party for Call to Arms, Frenzy, and the Rainbow. It
+//                 knows the Nutria Swarm cannot go inside an enemy wall.
 //   kid           A small child. Looks round every 2 to 4 seconds. Buys whatever is lit, at random.
 //                 Sends parties of 1 to 3 down the same road every time: the one the road picker
 //                 offers first. Once it has its first ten units, it walls home the first time it has
@@ -39,7 +40,8 @@
 //                 mines over the first five minutes, a tower when attacked, a home guard sent to meet
 //                 trouble (and the other parties called back when it is a crowd), mixed parties of 6
 //                 down each road in turn, the action used on fights, and the super on the biggest
-//                 fight (6 or more of its own in it). Picks the super first, then unlocks.
+//                 fight (6 or more of its own in it; The Big Chew once 4 of its own are knocking on
+//                 buildings). Picks the super first, then unlocks.
 //   idle          Has put the controller down to make a sandwich. Does nothing at all.
 //   flood         A cheap trick: one mine, a barracks on every spot it may build (all pointed at the
 //                 nearest enemy keep), a guard of 3, then conscripts and archers sent in lumps of 10,
@@ -61,6 +63,7 @@
 import { FACTIONS, UPGRADES, DIFFICULTY } from '../src/sim/config.js';
 import { makeRng } from '../src/sim/rng.js';
 import { createBots } from '../src/sim/bots.js';
+import { wallAt } from '../src/sim/units.js';
 
 const B = 0, Y = 1, X = 2;   // the war parties, in button order
 
@@ -167,6 +170,9 @@ function hands(game, id, name) {
       return cmd({ type: 'order', party, x, y }).ok;
     },
     ready: () => p.action.cooldown <= 0,
+    // True where an enemy wall stands round the spot: the Nutria Swarm cannot go there, and a
+    // person sees the wall.
+    walled: (x, y) => wallAt(game, p.team, x, y),
     act(x, y) {
       if (p.action.cooldown > 0 || !Number.isFinite(x) || !Number.isFinite(y)) return false;
       return cmd({ type: 'action', x, y }).ok;
@@ -242,9 +248,10 @@ function shell(game, id, name, { every = [1, 1], think = null, tick = null, pick
 // Bits more than one strategy uses
 // ------------------------------------------------------------------------------------------------
 
-// The biggest clump of enemy units within r of one another: { x, y, n }, or null.
-function biggestClump(k, r) {
-  const foes = k.foes();
+// The biggest clump of enemy units within r of one another: { x, y, n }, or null. outside: only
+// enemies outside any enemy wall.
+function biggestClump(k, r, outside = false) {
+  const foes = outside ? k.foes().filter((u) => !k.walled(u.x, u.y)) : k.foes();
   if (!foes.length) return null;
   let best = null;
   const stride = Math.max(1, Math.floor(foes.length / 60));   // a crowd of 200 should not make this slow
@@ -276,16 +283,19 @@ function frontOf(k) {
 }
 
 // Where a button-masher aims its action: the biggest clump of enemies, or the enemy building
-// nearest its own army, or its own army for the actions that help friends.
+// nearest its own army, or its own army for the actions that help friends. Not inside an enemy
+// wall for the Nutria Swarm, which cannot go there.
 function mashSpot(k) {
   const id = k.p.action.id;
-  if (id === 'call' || id === 'frenzy') return frontOf(k);
-  const clump = biggestClump(k, k.p.action.radius || 130);
-  if (clump) return clump;
+  if (id === 'call' || id === 'frenzy' || id === 'rainbow') return frontOf(k);
+  const outside = id === 'swarm';
+  const clump = biggestClump(k, k.p.action.radius || 130, outside);
+  if (clump && !(outside && k.walled(clump.x, clump.y))) return clump;
   const from = frontOf(k);
   if (!from) return null;
   let best = null, bestD = Infinity;
   for (const b of k.foeBuildings()) {
+    if (outside && k.walled(b.x, b.y)) continue;
     const d = Math.hypot(b.x - from.x, b.y - from.y);
     if (d < bestD) { bestD = d; best = b; }
   }
@@ -315,12 +325,19 @@ function biggestFight(k, least) {
 
 // The super, the way a sensible person uses it: at the biggest fight, once 6 or more of its own are
 // in it. Gerald goes to the enemy building nearest the fight (he only knocks on buildings), and
-// Overgrowth onto the enemy shooter nearest it. The others work anywhere, so the fight will do.
+// Overgrowth onto the enemy shooter nearest it. Call Mom flies from home over the fight. The others
+// work anywhere, so the fight will do. The Big Chew is only for buildings: once 4 or more of its own
+// are knocking on them.
 function superAtFight(k) {
   if (!k.superReady()) return;
+  const id = k.p.super.id;
+  if (id === 'chew') {
+    const at = k.units().filter((u) => u.tgt && !u.tgt.dead && u.tgt.kind !== undefined);
+    if (at.length >= 4) k.sup(at[0].x, at[0].y);
+    return;
+  }
   const fight = biggestFight(k, 6);
   if (!fight) return;
-  const id = k.p.super.id;
   if (id === 'gerald' || id === 'overgrowth') {
     let best = null, bestD = id === 'gerald' ? 600 : 500;
     for (const b of k.foeBuildings()) {
@@ -740,21 +757,23 @@ function parent(game, id) {
           st.calledAt = game.time;
         }
       }
-      // The action, on a fight.
+      // The action, on a fight. The ones that help friends go on its own, and the Nutria Swarm,
+      // which cannot go inside an enemy wall, beside its own when the fight is in there.
       if (k.ready()) {
         const fighting = k.units().filter((u) => u.tgt && !u.tgt.dead && u.tgt.type !== undefined);
         if (fighting.length >= 3) {
-          const helpers = p.action.id === 'call' || p.action.id === 'frenzy';
+          const id = p.action.id;
+          const helpers = id === 'call' || id === 'frenzy' || id === 'rainbow';
           const pts = helpers ? fighting : fighting.map((u) => u.tgt);
           let x = pts.reduce((s, u) => s + u.x, 0) / pts.length;
           let y = pts.reduce((s, u) => s + u.y, 0) / pts.length;
-          if (helpers) {
+          if (helpers || (id === 'swarm' && k.walled(x, y))) {
             // The fight may be in two places. Shout at the one of ours nearest the middle.
             let best = fighting[0];
             for (const u of fighting) if (Math.hypot(u.x - x, u.y - y) < Math.hypot(best.x - x, best.y - y)) best = u;
             x = best.x; y = best.y;
           }
-          k.act(x, y);
+          if (!(id === 'swarm' && k.walled(x, y))) k.act(x, y);
         }
       }
       // The super, at the biggest fight.
@@ -891,8 +910,9 @@ function waitingAtHome(k) {
 
 // The action, the way a person watching their own fights uses it: on the worthiest clump of 4 or
 // more enemies near its own units or buildings (2 or more, once it has waited 20 s), Earthshaker and
-// Meteor also on a building three of ours are knocking on, Frenzy with 8 fighting, and Call to Arms on
-// a fight of 3 or more, or on a crowd of 4 at home.
+// Meteor also on a building three of ours are knocking on, Frenzy with 8 fighting, Call to Arms on
+// a fight of 3 or more, or on a crowd of 4 at home, and the Rainbow on the middle of 4 or more of its
+// own fighting. The Nutria Swarm only on enemies outside their walls.
 function actNear(k, st) {
   if (!k.ready()) { st.readyAt = null; return; }
   if (st.readyAt === null) st.readyAt = k.game.time;
@@ -902,6 +922,15 @@ function actNear(k, st) {
   const fighting = mine.filter((u) => u.tgt && !u.tgt.dead);
   const home = k.home();
   if (a === 'frenzy') { if (fighting.length >= 8 && home) k.act(home.x, home.y); return; }
+  if (a === 'rainbow') {
+    if (fighting.length < 4) return;
+    const cx = fighting.reduce((s, u) => s + u.x, 0) / fighting.length;
+    const cy = fighting.reduce((s, u) => s + u.y, 0) / fighting.length;
+    let best = fighting[0];
+    for (const u of fighting) if (Math.hypot(u.x - cx, u.y - cy) < Math.hypot(best.x - cx, best.y - cy)) best = u;
+    k.act(best.x, best.y);
+    return;
+  }
   if (a === 'call') {
     if (fighting.length >= 3) {
       const cx = fighting.reduce((s, u) => s + u.tgt.x, 0) / fighting.length;
@@ -917,7 +946,8 @@ function actNear(k, st) {
   }
   const r = (p.action.radius || 130) * 0.9;
   const ours = mine.concat(game.buildings.filter((b) => !b.dead && b.owner === k.id));
-  const pool = k.foes().filter((f) => ours.some((u) => Math.hypot(u.x - f.x, u.y - f.y) < 450));
+  const outside = a === 'swarm';
+  const pool = k.foes().filter((f) => ours.some((u) => Math.hypot(u.x - f.x, u.y - f.y) < 450) && !(outside && k.walled(f.x, f.y)));
   let clump = null;
   for (const c of pool) {
     let n = 0, sx = 0, sy = 0, v = 0;
@@ -927,6 +957,7 @@ function actNear(k, st) {
     }
     if (!clump || v > clump.v) clump = { x: sx / n, y: sy / n, n, v };
   }
+  if (clump && outside && k.walled(clump.x, clump.y)) clump = null;
   if (clump && clump.n >= 4) { k.act(clump.x, clump.y); return; }
   if (a === 'quake' || a === 'meteor') {
     const hit = new Map();

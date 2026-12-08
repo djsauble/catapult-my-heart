@@ -347,7 +347,9 @@ test('the waller walls home first, then every zone it takes, puts towers inside,
 });
 
 test('the kid walls home once and mashes the super; the parent takes the super and sets it off at a fight', () => {
-  const r = runMatch({ map: 'desert', factions: ['woodland', 'men'], levels: 'easy', drivers: ['kid', null], seed: 9 });
+  // On seed 9, after the second balance pass for all nine factions, the game was over in under eight
+  // minutes, with one super. Eleven of the twelve seeds from 1 run long enough for two.
+  const r = runMatch({ map: 'desert', factions: ['woodland', 'men'], levels: 'easy', drivers: ['kid', null], seed: 10 });
   const kid = r.players[0];
   assert.equal(kid.walls.up, 1, 'one wall, put up once');
   assert.equal(kid.built.wall, 1, 'counted once, though it has gates');
@@ -355,8 +357,10 @@ test('the kid walls home once and mashes the super; the parent takes the super a
   assert.ok(kid.stats.supers >= 2, `it set off its super ${kid.stats.supers} times`);
   assert.equal(kid.refused.locked || 0, 0, 'never before it had the card');
   assert.equal(kid.refused.cooldown || 0, 0, 'nor before it was ready');
-  // On seed 7 the parent won in round 3, with the desert's sandstorm, before the card came.
-  const game = createGame({ map: MAPS.desert, seed: 8, players: [{ faction: 'dwarves', kind: 'human' }, { faction: 'men', kind: 'bot', difficulty: 'easy' }] });
+  // On seed 7 the parent won in round 3, with the desert's sandstorm, before the card came. On seed 8,
+  // after the balance pass for all nine factions, it won in round 4, 24 seconds after Gerald was
+  // ready, before a fight big enough for him. On seed 11 the game runs to round 8, and he goes twice.
+  const game = createGame({ map: MAPS.desert, seed: 11, players: [{ faction: 'dwarves', kind: 'human' }, { faction: 'men', kind: 'bot', difficulty: 'easy' }] });
   const supers = [];
   const command = game.command;
   game.command = (id, cmd) => {
@@ -401,17 +405,20 @@ test('the usage probe counts walls, supers, and dungeons, and the cards probe ca
 });
 
 test('the couch probe: a parent and a child together beat two easy bots more often than not', async () => {
-  // 48 games: the true rate is about 60% on the meadow with its geese (about 70% without), and on 24
-  // the first seeds gave exactly half.
+  // 384 games. The true rate was about 60% on the meadow with its geese (about 70% without), before
+  // the bots went into dungeons. Now it is closer to half: 57% of 768 games (base seeds 1 and 2)
+  // before the balance pass for all nine factions, and 53% after. That is too close for a short
+  // count: on 24 the first seeds gave exactly half, on 48 too after the balance pass for the supers,
+  // and on 96 they gave 48 before the pass for all nine and 45 after. 384 gave 203 on both base seeds.
   // The six factions the balance passes have looked at. The three newest (nutria, werewolves, and
   // mythical) are a first pass: with all nine in the draw, 24 of these seeds gave 10, and 96 gave 62.
   // Put them in once a balance pass has been over them.
   const { data, text } = await runProbes('couch', {
-    strategies: ['parent+kid'], difficulty: 'easy', games: 48, workers: 4, factions: FACTION_ORDER.slice(0, 6),
+    strategies: ['parent+kid'], difficulty: 'easy', games: 384, workers: 8, factions: FACTION_ORDER.slice(0, 6),
   });
   const row = data.probes.couch.rows.find((r) => r.id === 'parent+kid');
-  assert.equal(row.levels.easy.n, 48);
-  assert.ok(row.levels.easy.w > 24, `won ${row.levels.easy.w} of 48`);
+  assert.equal(row.levels.easy.n, 384);
+  assert.ok(row.levels.easy.w > 192, `won ${row.levels.easy.w} of 384`);
   assert.match(text, /COUCH/);
 });
 
@@ -430,10 +437,10 @@ test('the pacing probe covers the castle and the piggy, with their dungeons and 
 
 test('the kid, the parent, and the delver each go into dungeons their own way', () => {
   // Who went in when: the scripted person in seat 0, against a bot.
-  const play = (name, seed, minutes = 14, level = 'easy') => {
+  const play = (name, seed, minutes = 14, level = 'easy', tune = null) => {
     const game = createGame({ map: MAPS.desert, seed, players: [{ faction: 'men', kind: 'human' }, { faction: 'orcs', kind: 'bot', difficulty: level }] });
     const me = strategy(name)(game, 0);
-    const bots = createBots(game);
+    const bots = createBots(game, tune ? { tune } : {});
     const trips = [];
     let wins = 0, inside = false;
     for (let i = 0; i < 30 * 60 * minutes && game.phase !== 'over'; i++) {
@@ -451,8 +458,11 @@ test('the kid, the parent, and the delver each go into dungeons their own way', 
   // The kid finds the doors in round 3, and goes in with its biggest party.
   const kid = play('kid', 4);
   assert.ok(kid.trips.length >= 1 && kid.trips.every((t) => t.round >= 3), `the kid went in: ${JSON.stringify(kid.trips)}`);
-  // The parent only from round 5. Against a hard bot, so the game lasts that long.
-  const parent = play('parent', 2, 20, 'hard');
+  // The parent only from round 5. Against a hard bot, so the game lasts that long, but one without its
+  // answers to cheap tricks, and with its barracks as they were: with them, it seldom leaves a
+  // first-timer a whole party to spare.
+  const parent = play('parent', 2, 20, 'hard', { punishBuy: 0, floodTowers: 0, holdHome: 0, fallBack: 0,
+    barracksAt: 35 / 0.9, barracksEvery: null, maxBarracks: 3, barracksFirst: Infinity });
   assert.ok(parent.trips.length >= 1 && parent.trips.every((t) => t.round >= 5), `the parent went in: ${JSON.stringify(parent.trips)}`);
   assert.ok(parent.wins >= 1, 'and won');
   // The delver lives on it: trip after trip, and loot from most of them.

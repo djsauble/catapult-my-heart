@@ -126,8 +126,10 @@ test('the three newest factions play every map to an ending, with no errors and 
 test('over a game, a bot uses every kind of command', () => {
   // A game long enough for both to see trouble at home (a wall) and get their supers (round 3). The
   // seed goes with the bots: as they change, a game that ran long may not any more (on seed 4 the
-  // desert's sandstorm cut it short, and on seeds 1 and 10 its dungeons did). Seed 8 runs long.
-  const r = playMatch({ map: 'desert', factions: ['men', 'dwarves'], difficulty: 'normal', seed: 8 });
+  // desert's sandstorm cut it short, and on seeds 1 and 10 its dungeons did; on seed 8, after the
+  // balance pass for all nine factions, Men won in nine minutes before the dwarves walled). About one
+  // seed in six or seven runs long enough, before the pass and after. Seed 9 runs eighteen minutes.
+  const r = playMatch({ map: 'desert', factions: ['men', 'dwarves'], difficulty: 'normal', seed: 9 });
   for (const p of r.players) {
     for (const type of COMMAND_KINDS) assert.ok((p.commands[type] || 0) > 0, `seat ${p.id} never sent ${type}`);
   }
@@ -431,13 +433,15 @@ test('in whole games, each of the three newest factions fields all its units, bu
   // there is one to buy. Otherwise it plays as it likes: nothing is chosen for it. Its foe has the
   // same money in hand, so the game lasts long enough to see it all: with dungeons to spend a head
   // start in (two free cards in its first minute), the Mythical Creatures won in three to six minutes.
-  // A Werewolf's Mage and a Nutria's Veteran are each bought in about one game in four or five, so the
-  // seeds are three where they are.
+  // A Werewolf's Mage is bought in about one game in eight, and a Werewolf's or a Nutria's Veteran in
+  // one in three or four (seeds 1 to 90), so the seeds are three where they are. Seed 8 was one, till
+  // the balance pass for all nine factions: there its werewolves bought neither. Seed 7 was one, till
+  // the second pass: there they bought no Mage, and no Veteran. On seeds 1 to 36, four bought a Mage.
   const foes = ['men', 'orcs', 'elves'];
   for (const faction of NEWEST) {
     const bought = {}, built = {};
     let actions = 0, supers = 0, wallRefused = 0;
-    for (const seed of [2, 7, 8]) {
+    for (const seed of [2, 20, 59]) {
       const game = make('desert', { factions: [faction, foes[(seed - 1) % 3]], difficulty: 'hard', seed });
       const bots = createBots(game);
       for (const key of ['special', 'special2', 'super']) game.unlock(0, key);
@@ -1036,8 +1040,9 @@ test('a bot offered the super takes it, and sets it off when its moment comes', 
 
 test("a bot's wave that meets a wall knocks a gate down and goes on, and the bot does not wait for it", () => {
   // The person (seat 0) walls home at once and does nothing else. The gates are made very strong,
-  // so the waves are held at a gate for a good while.
-  const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', 'orcs'], difficulty: 'hard', seed: 4 });
+  // so the waves are held at a gate for a good while. On seed 4, after the second balance pass for all
+  // nine factions, the gate fell before the orc bot sent another wave. On seven seeds in ten it sends two.
+  const game = make('desert', { kinds: ['human', 'bot'], factions: ['men', 'orcs'], difficulty: 'hard', seed: 5 });
   const log = watch(game);
   const bots = createBots(game);
   game.grant(0, 1000);

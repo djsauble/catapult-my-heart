@@ -371,10 +371,10 @@ function volcano() {
 // Four roads into the castle, and four ways for each side to march (waysEach): both fronts and
 // both loops. The routes finder looks for three ways to each enemy unless told otherwise.
 //
-// It plays fair (tools/balance.mjs, mirror): each seat wins 40% to 60% with the same faction in
-// both. The castle's gates are 0.6 times as tough as a wall's, and there is no zone in the middle:
-// with one there, the castle took it early and held it, and with hard bots on both sides it won
-// four games in five, walls or no walls.
+// It plays fair (tools/balance.mjs, mirror): each seat wins 42% to 58% with the same faction in
+// both. The castle's gates are nearly as tough as any wall's, and there is no zone in the middle:
+// with one there, the castle took it early and held it, and with hard bots on both sides it won four
+// games in five, walls or no walls.
 function castle() {
   const W = 3200, H = 3800, cx = W / 2;
   const k = kit({
@@ -407,7 +407,13 @@ function castle() {
     k.dungeon(t, { id: `den${q}`, name: dens[q], x: cx - 200, y: 1900 });
   });
   k.zone(same, {
-    id: 'home0', name: 'the Courtyard', x: cx, y: 3290, r: 360, home: 0, startWall: { hp: 0.6 },
+    // startWall hp was 0.6 (gates of 660), from before bots went into dungeons. Once they did, the
+    // camp's waves went in past Pennant Corner while the castle's stayed home to mind its weak gates,
+    // and with hard bots on both sides the castle won 41% to 48%. At 1, a wall like anybody's, hard
+    // came out even, but normal bots in the castle, safe behind it, raided the camp's fields and won
+    // 54% to 61%. At 0.9 (gates of 990) the castle wins 52% to 54% at normal and 46% at hard. The
+    // two levels always sit about eight points apart, so this is about the middle of what fits.
+    id: 'home0', name: 'the Courtyard', x: cx, y: 3290, r: 360, home: 0, startWall: { hp: 0.9 },
     spots: around(cx, 3260, 255, [50, 130, 202, [255, 300], [285, 300], 338]),
   });
   k.zone(same, {
@@ -451,9 +457,10 @@ function castle() {
 // as tough. A little shorter than the loops is right: as long, and the top and the bottom go for
 // each other and leave the middle to win on time when easy bots play; 3% shorter, and the middle
 // wins one game in five. The fields matter too: 100 nearer the loops, and hard bots passing by took
-// them, and the middle won one game in seven. As it is, each seat wins 30% to 38% at every level
-// (tools/balance.mjs, mirror, two seeds). The nearest enemy is about 4350 away by road, where on
-// the others it is 2600 to 3400.
+// them, and the middle won one game in seven. As it is, with nine factions, each seat wins 25% to
+// 39% at normal and hard (tools/balance.mjs, mirror, two seeds), and the middle 32% on the whole.
+// The nearest enemy is about 4330 away by road, where on the others it is 2600 to 3400, so its
+// games run long: hard bots end only about three in five by conquest.
 function piggy() {
   const W = 3600, H = 3600, cx = W / 2, cy = H / 2;
   const k = kit({
@@ -474,7 +481,12 @@ function piggy() {
   const dens = ['the Piggy Bank', 'the Big Mud Cave'];
   // Up out of the bottom yard, then three runs across, a hairpin at each turn, then up into the
   // middle's yard. S is how far out the hairpins swing, and R how far apart the runs are.
-  const S = 795, R = 280;
+  // S was 795, and R 280 (lanes of 4346). With nine factions, and bots that go into dungeons and keep
+  // a zone, the middle won 41% to 44% and the bottom 25% to 30%. Now the lanes are 4324, about as short
+  // as the test lets them be (99% of a loop), so the top and the bottom look at the middle a little
+  // more. R is 278 and not 280 for the names: at 280 the middle's two long ways round both went by
+  // the same loop, so two of its routes had the same name.
+  const S = 790, R = 278;
   const y1 = H - 760, y2 = y1 - R, y3 = y2 - R;
   const lane = [
     { x: cx, y: H - 640 },
@@ -512,8 +524,11 @@ function piggy() {
   k.road(same, 'g1', 'fL', [], 'Acorn Alley');
   for (const t of ends) k.road(t, 'g1', 'r', [{ x: cx + 60, y: cy + 200 }, { x: cx + 240, y: cy + 280 }, { x: cx + 430, y: cy + 200 }], 'the Fence');
   k.road(same, 'r', 'fR', [], 'Truffle Trail');
-  k.zone(same, { id: 'field0', name: 'the Acorn Patch', x: cx - 650, y: cy, r: 140, owner: 1, spots: around(cx - 650, cy, 110, [70, 140, 220, 290]) });
-  k.zone(same, { id: 'field1', name: 'the Truffle Patch', x: cx + 670, y: cy, r: 140, owner: 1, spots: around(cx + 670, cy, 110, [40, 110, 250, 320]) });
+  // Three spots a field. Was four: with eight spots out there as well as its yard's six, the middle
+  // out-earned the others by a sixth, filled its fields with towers, and won 41% to 44%. With three,
+  // and the shorter lanes above, it wins 25% to 38%.
+  k.zone(same, { id: 'field0', name: 'the Acorn Patch', x: cx - 650, y: cy, r: 140, owner: 1, spots: around(cx - 650, cy, 110, [70, 180, 290]) });
+  k.zone(same, { id: 'field1', name: 'the Truffle Patch', x: cx + 670, y: cy, r: 140, owner: 1, spots: around(cx + 670, cy, 110, [0, 110, 250]) });
   k.zone(same, {
     id: 'home1', name: 'the Pigpen', x: cx, y: cy, r: 330, home: 1,
     spots: [...around(cx, cy, 230, [135, 225]), ...around(cx, cy, 325, [160, 200]), { x: cx + 305, y: cy - 110 }, { x: cx + 305, y: cy + 110 }],

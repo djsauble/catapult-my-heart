@@ -602,7 +602,8 @@ await section('pad', async (open) => {
   await g.pad(0, 'back');
   check(await g.ev('const q = app.game.players[1]; return q.stats.supers === 1 && q.super.cooldown > 30'), 'Back sets off the super (The Whole Family), and it starts to come back');
   check(await g.ev('return app.state') === 'play', 'and Back does not pause');
-  check(await g.until(`return app.game.units.filter((u) => u.owner === 1 && !u.dead).length >= ${grunts} + 12`, 3000), 'and the whole family turns up');
+  // However many the rules say: the balance pass has changed the size of the family more than once.
+  check(await g.until(`return app.game.units.filter((u) => u.owner === 1 && !u.dead).length >= ${grunts} + ${FACTIONS.orcs.super.count}`, 3000), 'and the whole family turns up');
   await g.page.wait(400);
   await g.shot('22-pad-super');
   await checkLooks(g, 'two windows');

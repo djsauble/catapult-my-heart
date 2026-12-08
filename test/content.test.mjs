@@ -221,8 +221,8 @@ test('Drill Sergeant: Militia cost less, and barracks train faster', () => {
 test('Horde: orc units cost less, and there is room for more', () => {
   const g = make({ factions: ['orcs', 'elves'] });
   const p = g.players[0];
-  assert.equal(g.costOf(0, 'conscript'), Math.round(25 * 0.9));
-  assert.equal(g.costOf(0, 'ogre'), Math.round(160 * 0.9));
+  assert.equal(g.costOf(0, 'conscript'), Math.round(25 * 0.95));
+  assert.equal(g.costOf(0, 'ogre'), Math.round(160 * 0.95));
   assert.equal(g.costOf(0, 'tower'), 150, 'buildings cost the same');
   assert.equal(p.popCap, 54);
   assert.equal(g.players[1].popCap, 50);
@@ -237,9 +237,9 @@ test('Horde: orc units cost less, and there is room for more', () => {
   assert.deepEqual(g.command(0, { type: 'recruit', unit: 'conscript', party: 2 }), { ok: false, reason: 'pop' });
   g.applyUpgrade(0, 's_static');
   assert.equal(p.popCap, 58);
-  assert.equal(g.costOf(0, 'conscript'), Math.round(25 * 0.8));
+  assert.equal(g.costOf(0, 'conscript'), Math.round(25 * 0.85));
   g.applyUpgrade(0, 'b_bulk');
-  assert.equal(g.costOf(0, 'archer'), Math.round(30 * 0.8 * 0.9));
+  assert.equal(g.costOf(0, 'archer'), Math.round(30 * 0.85 * 0.9));
 });
 
 test('Regrowth: woodland units that have not fought for 4 seconds mend', () => {
@@ -330,7 +330,7 @@ test('Orange Teeth: nutria units do 25% more harm to buildings, and no more to u
   assert.equal(st.strongBuildings, 0.45);
 });
 
-test('Midnight Snack: werewolves get back 15% of the harm their blows do, never from shots, and never past full health', () => {
+test('Midnight Snack: werewolves get back 25% of the harm their blows do, never from shots, and never past full health', () => {
   const g = make({ factions: ['werewolves', 'men'] });
   const st = FACTIONS.werewolves.static;
   const wolf = guard(g, 0, 'conscript', 300, 1000);
@@ -451,7 +451,7 @@ test('Earthshaker: harm and a stun for enemies in the circle, and more for build
   assert.ok(act(g, 0, 500, 400).ok);
   const events = g.takeEvents();
   assert.deepEqual(ofType(events, 'boom'), [{ type: 'boom', x: 500, y: 400, r: 140, kind: 'quake' }]);
-  assert.deepEqual(hitsOn(events, foe).map((e) => [e.dmg, e.kind]), [[35, 'quake']]);
+  assert.deepEqual(hitsOn(events, foe).map((e) => [e.dmg, e.kind]), [[30, 'quake']]);
   assert.deepEqual(hitsOn(events, tower).map((e) => e.dmg), [120]);
   assert.equal(foe.status.stun, 3);
   assert.equal(outside.status.stun, 0);
@@ -515,11 +515,11 @@ test('Frenzy: every one of your units goes fast, wherever it is', () => {
   const mine = [guard(g, 0, 'conscript', 300, 300), guard(g, 0, 'ogre', 1000, 1500), dummy(g, 0, 'archer', 700, 900)];
   const theirs = guard(g, 1, 'conscript', 200, 1000);
   assert.ok(act(g, 0, 10, 10).ok, 'the cursor does not matter');
-  for (const u of mine) assert.equal(u.status.haste, 8);
+  for (const u of mine) assert.equal(u.status.haste, 7);
   assert.equal(theirs.status.haste, 0);
   g.applyUpgrade(0, 's_action');
   act(g, 0, 10, 10);
-  assert.equal(mine[0].status.haste, 12);
+  assert.equal(mine[0].status.haste, 10);
   assert.equal(g.players[0].action.radius, 0);
 });
 
@@ -1042,8 +1042,8 @@ test('Knight: the first blow after a long run hurts a lot, and arrows bounce off
   spawnUnit(h, 0, 'knight', 700, 1040, { post: { x: 700, y: 1040 } });
   const t2 = dummy(h, 1, 'conscript', 700, 960);
   assert.ok(hitsOn(run(h, 4), t2).every((e) => near(e.dmg, 24)));
-  // 70% from arrows.
-  assert.equal(damage(g, knight, 10, { from: null, owner: 1, team: 1, kind: 'arrow', via: 'shot' }), 7);
+  // 85% from arrows.
+  assert.ok(near(damage(g, knight, 10, { from: null, owner: 1, team: 1, kind: 'arrow', via: 'shot' }), 8.5));
 });
 
 test('Bard: throws notes, and friends near him swing faster', () => {
@@ -1220,7 +1220,7 @@ test('Wrangler: its net holds what it hits for 1.5 seconds, and never a building
   assert.equal(tower.status, undefined, 'a building has no statuses to hold it');
 });
 
-test('Mama Nutria: a Pup hops out every 8 seconds, three at most, in her party and on her errand, and they carry on without her', () => {
+test('Mama Nutria: a Pup hops out every 6 seconds, three at most, in her party and on her errand, and they carry on without her', () => {
   const g = make({ factions: ['nutria', 'men'] });
   const p = g.players[0];
   const l = FACTIONS.nutria.units.mama.traits.litter;
@@ -1245,7 +1245,7 @@ test('Mama Nutria: a Pup hops out every 8 seconds, three at most, in her party a
   }
   assert.equal(p.parties[1].count, 4);
   assert.equal(p.pop, mama.def.pop, 'pups take no room');
-  // One goes home: another hops out 8 seconds later.
+  // One goes home: another hops out 6 seconds later.
   kill(g, pups[0], 1);
   run(g, l.every - 0.1);
   assert.equal(g.units.filter((u) => u.type === 'pup').length, 2);
@@ -1292,13 +1292,13 @@ test('Alpha: your other units near it hit 20% harder, not itself, not your foes,
   const militia = guard(g, 1, 'conscript', 640, 1050);
   const militiaTarget = dummy(g, 0, 'conscript', 640, 1077);
   const events = run(g, 3);
-  assert.ok(hitsOn(events, palTarget).length > 0 && hitsOn(events, palTarget).every((e) => near(e.dmg, 10 * (1 + pa.dmg))), 'the pack hits harder');
+  assert.ok(hitsOn(events, palTarget).length > 0 && hitsOn(events, palTarget).every((e) => near(e.dmg, pal.def.dmg * (1 + pa.dmg))), 'the pack hits harder');
   assert.ok(hitsOn(events, alphaTarget).every((e) => near(e.dmg, alpha.def.dmg)), 'the Alpha does not lead itself');
-  assert.ok(hitsOn(events, farTarget).every((e) => near(e.dmg, 10)), 'too far to hear it');
+  assert.ok(hitsOn(events, farTarget).every((e) => near(e.dmg, far.def.dmg)), 'too far to hear it');
   assert.ok(hitsOn(events, militiaTarget).every((e) => near(e.dmg, 10)), 'an enemy is not in its pack');
   // A second Alpha by the same pal: still 20%.
   dummy(g, 0, 'alpha', 800, 1000);
-  assert.ok(hitsOn(run(g, 3), palTarget).every((e) => near(e.dmg, 10 * (1 + pa.dmg))), 'no stacking');
+  assert.ok(hitsOn(run(g, 3), palTarget).every((e) => near(e.dmg, pal.def.dmg * (1 + pa.dmg))), 'no stacking');
 });
 
 test('Wolf in Sheep\'s Clothing: no unit, tower, or keep goes for it till it bites or is hurt, and then all do, for good', () => {
@@ -1477,7 +1477,7 @@ test('Veteran: behind its card, and a match for two of the first unit', () => {
   assert.ok(g.applyUpgrade(0, 'u_veteran') && g.applyUpgrade(0, 'u_mage'));
   assert.ok(g.command(0, { type: 'recruit', unit: 'veteran', party: 0 }).ok);
   assert.ok(g.command(0, { type: 'recruit', unit: 'mage', party: 0 }).ok);
-  assert.equal(g.players[0].gold, 1200 - 70 - 75);
+  assert.equal(g.players[0].gold, 1200 - 70 - 80);
   for (const faction of FACTION_ORDER) {
     const h = make({ factions: [faction, faction], kinds: ['human', 'human'] });
     const vet = guard(h, 0, 'veteran', 700, 1000);
@@ -1495,10 +1495,10 @@ test('Mage: its hex splashes, and is magic, and leads a walker rather than homin
   while (!g.projectiles.some((p) => p.from === mage) && g.time < 3) events.push(...run(g, 1 / 60));
   const shot = g.projectiles.find((p) => p.from === mage);
   assert.ok(shot, 'a hex is on its way');
-  assert.deepEqual([shot.kind, shot.homing, shot.splash, shot.via, shot.boom], ['hex', false, 30, 'magic', 'hex']);
+  assert.deepEqual([shot.kind, shot.homing, shot.splash, shot.via, shot.boom], ['hex', false, 25, 'magic', 'hex']);
   assert.ok(ofType(events, 'attack').some((e) => e.unit === mage.id && e.kind === 'hex'));
   const later = run(g, 0.6);
-  assert.ok(ofType(later, 'boom').some((e) => e.kind === 'hex' && e.r === 30));
+  assert.ok(ofType(later, 'boom').some((e) => e.kind === 'hex' && e.r === 25));
   for (const u of knot) {
     assert.ok(hitsOn(later, u).length > 0, 'everyone in the knot took the splash');
     const s = u.status;
@@ -2095,14 +2095,14 @@ test('Moon Dial: your units near it hit 20% harder, never your foes, and it does
   militia.maxHp = militia.hp = 1e7;
   const militiaTarget = dummy(g, 0, 'conscript', 1100, 1423);
   let events = run(g, 3);
-  assert.ok(hitsOn(events, palTarget).length > 0 && hitsOn(events, palTarget).every((e) => near(e.dmg, 10 * (1 + m.dmg))));
-  assert.ok(hitsOn(events, farTarget).every((e) => near(e.dmg, 10)));
+  assert.ok(hitsOn(events, palTarget).length > 0 && hitsOn(events, palTarget).every((e) => near(e.dmg, pal.def.dmg * (1 + m.dmg))));
+  assert.ok(hitsOn(events, farTarget).every((e) => near(e.dmg, far.def.dmg)));
   assert.ok(hitsOn(events, militiaTarget).length > 0 && hitsOn(events, militiaTarget).every((e) => near(e.dmg, 10)), 'not for foes');
   // An Alpha beside it, and a second dial: still 20%.
   dummy(g, 0, 'alpha', 950, 1380);
   buildNow(g, 0, 'special', 3);   // at (880, 1690)
   events = run(g, 3);
-  assert.ok(hitsOn(events, palTarget).length > 0 && hitsOn(events, palTarget).every((e) => near(e.dmg, 10 * (1 + m.dmg))), 'no stacking');
+  assert.ok(hitsOn(events, palTarget).length > 0 && hitsOn(events, palTarget).every((e) => near(e.dmg, pal.def.dmg * (1 + m.dmg))), 'no stacking');
 });
 
 test('Dog Groomer: your units walk 12% faster, and one is enough', () => {
@@ -2257,7 +2257,7 @@ test('Packed Lunch: for 8 seconds no unit of yours goes home, whatever hits it, 
   assert.ok(cut.dead);
 });
 
-test('The Whole Family: twelve Grunts pour out of your gate and march on the nearest enemy keep, free', () => {
+test('The Whole Family: four Grunts pour out of your gate and march on the nearest enemy keep, free', () => {
   const g = make({ factions: ['orcs', 'men'], kinds: ['human', 'human'] });
   const s = FACTIONS.orcs.super;
   const p = g.players[0];
@@ -2398,7 +2398,7 @@ test('Static Shock: every enemy unit on the map gets a jolt and a stun, and nobo
   assert.equal(ofType(events, 'hit').length, foes.length + 1, 'no buildings');
 });
 
-test('The Big Chew: for 12 seconds nutria units do three times the harm to buildings, on top of Orange Teeth, and no more to units', () => {
+test('The Big Chew: for 15 seconds nutria units do four times the harm to buildings, on top of Orange Teeth, and no more to units', () => {
   const g = make({ factions: ['nutria', 'men'] });
   const s = FACTIONS.nutria.super, st = FACTIONS.nutria.static;
   const tower = buildNow(g, 1, 'tower', 4);

@@ -270,9 +270,9 @@ test('config has nine complete factions', () => {
     // The Mage throws hexes for everyone, and they are magic.
     assert.equal(f.units.mage.projectile, 'hex');
     assert.ok(f.units.mage.tags.includes('magic') && f.units.mage.tags.includes('ranged'));
-    assert.deepEqual(f.units.mage.traits, { splash: 30, boom: 'hex', hex: { burn: 3, slow: 3, weak: 3, frogChance: 0.1, frog: 2 } });
+    assert.deepEqual(f.units.mage.traits, { splash: 25, boom: 'hex', hex: { burn: 3, slow: 3, weak: 3, frogChance: 0.1, frog: 2 } });
     assert.deepEqual([f.units.veteran.cost, f.units.veteran.cd, f.units.veteran.range, f.units.veteran.radius, f.units.veteran.pop, f.units.veteran.tags], [70, 1, 0, 14, 1, ['melee']]);
-    assert.deepEqual([f.units.mage.cost, f.units.mage.cd, f.units.mage.range, f.units.mage.radius, f.units.mage.pop, f.units.mage.vsBuildings], [75, 1.8, 190, 12, 1, 0.3]);
+    assert.deepEqual([f.units.mage.cost, f.units.mage.cd, f.units.mage.range, f.units.mage.radius, f.units.mage.pop, f.units.mage.vsBuildings], [80, 1.8, 190, 12, 1, 0.3]);
     for (const [key, u] of Object.entries(f.units)) {
       assert.equal(u.key, key);
       for (const k of ['cost', 'hp', 'dmg', 'cd', 'range', 'speed', 'radius', 'pop', 'vsBuildings']) assert.ok(Number.isFinite(u[k]), `${id} ${key} ${k}`);
@@ -303,10 +303,10 @@ test('config has nine complete factions', () => {
   // Leanings are applied to the common units, and only to them.
   assert.equal(FACTIONS.elves.units.conscript.hp, 95);
   assert.equal(FACTIONS.elves.units.conscript.speed, 67);
-  assert.equal(FACTIONS.dwarves.units.ram.hp, 475);
-  assert.equal(FACTIONS.orcs.units.conscript.dmg, 10.5);
-  assert.equal(FACTIONS.orcs.units.archer.dmg, 12);
-  assert.equal(FACTIONS.orcs.units.catapult.dmg, 17.8);
+  assert.equal(FACTIONS.dwarves.units.ram.hp, 418);
+  assert.equal(FACTIONS.orcs.units.conscript.dmg, 10);
+  assert.equal(FACTIONS.orcs.units.archer.dmg, 12.6);
+  assert.equal(FACTIONS.orcs.units.catapult.dmg, 17);
   assert.equal(FACTIONS.elves.units.conscript.dmg, 10.5);
   assert.equal(FACTIONS.woodland.units.conscript.dmg, 10.5);
   assert.equal(FACTIONS.men.units.catapult.dmg, 20);
@@ -469,7 +469,7 @@ test('money comes in over time, and faster with mines', () => {
   assert.ok(near(g.players[0].stats.earned, g.players[0].gold - 200 + 120, 1e-6));
   assert.equal(g.players[0].stats.spent, 120);
   // Bots earn by their level: a share of the 4 a person earns.
-  for (const [level, rate] of [['easy', 2.6], ['normal', 2.2], ['hard', 3.2]]) {
+  for (const [level, rate] of [['easy', 2.4], ['normal', 2.2], ['hard', 3.2]]) {
     const b = make({ factions: ['elves', 'woodland'], difficulty: level });
     run(b, 1);
     assert.ok(near(b.players[1].income, rate, 1e-9), level);
@@ -1311,13 +1311,13 @@ test('status effects do what they say', () => {
   const v = spawnUnit(b, 0, 'conscript', 700, 1200, { post: { x: 700, y: 1200 } });
   addStatus(v, 'burn', 2, 1);
   const burnt = run(b, 2.05);
-  assert.ok(near(v.hp, 100 - 12, 1e-6), `burnt to ${v.hp}`);
+  assert.ok(near(v.hp, v.maxHp - 12, 1e-6), `burnt to ${v.hp} from ${v.maxHp}`);
   assert.ok(ofType(burnt, 'hit').every((e) => e.kind === 'burn'));
   assert.equal(v.status.burn, 0);
   // heal mends and marks it
   damage(b, v, 30, { from: null, owner: 1, team: 1, kind: 'blast', via: 'blast' });
   assert.equal(heal(b, v, 500), 42);
-  assert.equal(v.hp, 100);
+  assert.equal(v.hp, v.maxHp);
   assert.ok(v.status.mend > 0);
   assert.ok(ofType(b.takeEvents(), 'heal').length === 1);
 });
@@ -2252,11 +2252,12 @@ test('armor: more health for good for everyone in there without it, never twice,
   const loot = ofType(events, 'dungeon').find((e) => e.phase === 'loot');
   assert.deepEqual([loot.loot, loot.amount, loot.upgrade], ['armor', 2, null]);
   const out = unitsOf(g, 0).sort((a, b) => b.hp - a.hp);
-  assert.deepEqual(out.map((u) => [u.maxHp, u.hp, u.armored]), [[125, 125, true], [125, 40 + 25, true]]);
+  const H = FACTIONS.men.units.conscript.hp;   // a Militia's health, with the men's leaning
+  assert.deepEqual(out.map((u) => [u.maxHp, u.hp, u.armored]), [[H * 1.25, H * 1.25, true], [H * 1.25, 40 + H * 0.25, true]]);
   assert.equal(p.stats.dungeons, 1);
   // A health card keeps the armor in its sums.
   g.applyUpgrade(0, 'b_armor');
-  assert.ok(out.every((u) => near(u.maxHp, 100 * 1.1 * 1.25, 1e-9)));
+  assert.ok(out.every((u) => near(u.maxHp, H * 1.1 * 1.25, 1e-9)));
   // Back in with a new friend: armor again is for the new friend alone.
   reopen(d);
   const [fresh] = delve(g, 0, ['conscript'], { dy: -40 });
@@ -2266,7 +2267,7 @@ test('armor: more health for good for everyone in there without it, never twice,
   const again = ofType(winWith(g, d, 0.5).events, 'dungeon').find((e) => e.phase === 'loot');
   assert.deepEqual([again.loot, again.amount], ['armor', 1]);
   assert.ok(fresh.dead);
-  assert.ok(unitsOf(g, 0).every((u) => u.armored && near(u.maxHp, 100 * 1.1 * 1.25, 1e-9)), 'no unit has it twice');
+  assert.ok(unitsOf(g, 0).every((u) => u.armored && near(u.maxHp, H * 1.1 * 1.25, 1e-9)), 'no unit has it twice');
   // Everyone in there has it already: money instead.
   reopen(d);
   assert.ok(g.command(0, { type: 'order', party: 0, x: 1100, y: 900 }).ok);
@@ -2290,7 +2291,8 @@ test('a free card: a boost not yet maxed, by a second draw, never an unlock or t
   run(g, 0.3);
   // Thicker Stuff while one is in there: it counts when it comes out.
   g.applyUpgrade(0, 'b_armor');
-  assert.ok(near(d.inside[0].maxHp, 110, 1e-9) && near(d.inside[0].hp, 110, 1e-9));
+  const H = FACTIONS.men.units.conscript.hp * 1.1;   // a Militia's health, with the men's leaning and the card
+  assert.ok(near(d.inside[0].maxHp, H, 1e-9) && near(d.inside[0].hp, H, 1e-9));
   // The second draw picks among the boosts not maxed, in card order: 0 is the first of them.
   const { events, draws } = winWith(g, d, 0.9, 0);
   assert.equal(draws, 2 + 2, 'one for the loot, one for the card');
@@ -2299,7 +2301,7 @@ test('a free card: a boost not yet maxed, by a second draw, never an unlock or t
   assert.equal(p.upgrades[boosts[0]], 1);
   assert.equal(ofType(events, 'pick').length, 0, 'not a pick from the cards');
   const [u] = unitsOf(g, 0);
-  assert.ok(near(u.maxHp, 110, 1e-9), 'the health card came out with it');
+  assert.ok(near(u.maxHp, H, 1e-9), 'the health card came out with it');
   // The last draw picks the last boost left. Unlocks and the super are never in it.
   for (const id of boosts) p.upgrades[id] = UPGRADES[id].max;
   p.upgrades.b_loot = 0;

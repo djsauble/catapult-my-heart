@@ -79,7 +79,7 @@ There are nine. Every faction has its own money, its own keep, and the same seve
 | --- | --- | --- | --- | --- | --- |
 | Elves | Moonpetals | **Keen Eyes.** Longbows, Longshots, and towers shoot farther. | **Arrow Storm.** Arrows rain on a circle for a few seconds. | Blade Dancer, who dodges a lot. Longshot, who shoots very far and not very often. Treesinger, who does not fight, and hums friends back to health. | **Moonwell.** Friends near it heal. |
 | Dwarves | Nuggets | **Deep Veins.** Mines dig more. | **Earthshaker.** A great stamp. Enemies in a circle are stunned, and buildings crack. | Shieldbeard, who shrugs off half of what is shot or thrown. Keg Runner, who runs at a building, goes boom, and retires. Clanker, a steam-powered suit of armor. | **Bombard.** A cannon. Big, wide hits, but not up close. |
-| Men | Crowns | **Drill Sergeant.** Barracks train faster, and Militia cost less. | **Call to Arms.** Five Militia rush in at the cursor and hold it. | Pikeman, very bad news for riders. Knight, whose first blow after a long run hurts a lot. Bard, who knows one song. Friends near him attack faster. | **Market.** Earns Crowns, and makes everything cheaper. |
+| Men | Crowns | **Drill Sergeant.** Barracks train faster, and Militia cost less. | **Call to Arms.** Six Militia rush in at the cursor and hold it. | Pikeman, very bad news for riders. Knight, whose first blow after a long run hurts a lot. Bard, who knows one song. Friends near him attack faster. | **Market.** Earns Crowns, and makes everything cheaper. |
 | Orcs | Teeth | **Horde.** Units cost less, and there is room for more. | **Frenzy.** Your units, and your friends' units, go fast for a while. | Berserker, who hits faster as he gets hurt. Three Goblins in a Coat, who hop out when the coat falls. Ogre, who hits everything near what he hits. | **War Drums.** Your units near it walk and attack faster. |
 | Woodland Creatures | Acorns | **Regrowth.** Units heal when they have not fought for a moment. | **Tangle.** Roots grab and squeeze enemies in a circle, and they hit softer. | Bear, who swipes everything near what she swipes. Skunk, whose stink cloud makes enemies hit softer. Old Mossy, a walking tree. | **Beehive.** Bees sting and slow every enemy near it. |
 | Elementals | Sparks | **Unstable.** A unit sent home goes off bang on the way, and hurts enemies near it. | **Meteor.** A moment later, a meteor lands at the cursor. | Frostling, whose ice slows. Magma Brute, who sets enemies near it alight. Stormcaller, whose spark jumps to two more. | **Storm Spire.** Zaps enemies, and the spark jumps on. |
@@ -94,10 +94,10 @@ And the rest of each one's kit:
 | Elves | Oakshield and Moonweaver | Thorn Hedge | **Fletchery.** Shooters, towers, and the keep do more harm. | **Moonrise.** Every unit on your side, wherever it is, is mended all the way. |
 | Dwarves | Graybeard and Runebeard | Stone Wall | **Mason's Hut.** Mends your other buildings near it. | **Gerald.** Gerald the mole pops up at the cursor and knocks buildings about for a while, then tunnels home. |
 | Men | Veteran and Wizard | Castle Wall | **Snack Bar.** Now and then, a unit sent home grabs a snack here and pops back into its party. One is plenty. | **Packed Lunch.** For a few seconds, none of your units can be sent home. |
-| Orcs | Bruiser and Shaman | Spiky Fence | **Rude Totem.** Enemies near it hit softer. It makes faces at them. | **The Whole Family.** Twelve free Grunts pour out of your gate and march on the nearest enemy keep. |
+| Orcs | Bruiser and Shaman | Spiky Fence | **Rude Totem.** Enemies near it hit softer. It makes faces at them. | **The Whole Family.** Four free Grunts pour out of your gate and march on the nearest enemy keep. |
 | Woodland Creatures | Badger and Wise Toad | Bramble Ring | **Scarecrow.** Very sturdy. Enemies near it go for it first, unless they are busy fighting. | **Overgrowth.** Vines wrap the enemy buildings in a big circle, and they do nothing for a while. Mines dig on. |
 | Elementals | Crag and Wisp | Ring of Rocks | **Humming Crystal.** Your action and your super come back sooner. | **Static Shock.** Every enemy unit on the map gets a jolt, and stands there stunned. |
-| Nutria Tamers | Head Tamer and Bog Witch | Reed Fence | **Mud Wallow.** Enemies near it get stuck in the mud, and walk slower. | **The Big Chew.** For a few seconds, your units chew through buildings at three times the usual rate. |
+| Nutria Tamers | Head Tamer and Bog Witch | Reed Fence | **Mud Wallow.** Enemies near it get stuck in the mud, and walk slower. | **The Big Chew.** For a few seconds, your units chew through buildings at four times the usual rate. |
 | Werewolves | Graymuzzle and Moon Gazer | Picket Fence | **Dog Groomer.** Your units walk faster, fresh from a bath. One is plenty. | **Full Moon.** Night falls for a while. All your units, everywhere, hit harder, walk faster, and snack twice as much. |
 | Mythical Creatures | Bigfoot and Fairy Godmother | Storybook Wall | **Sphinx.** Now and then it asks a riddle, and enemies near it stop to think. | **Call Mom.** A very large dragon flies from your keep over the cursor and on, scorching every enemy she passes over. |
 
@@ -140,16 +140,16 @@ There are three levels. The first visit starts on easy. After that, the game rem
 | Level | Made for |
 | --- | --- |
 | Easy | A small child to beat. It thinks slowly, earns less, sends small parties, and is slow to notice trouble at home. Its keep is a little weaker, and shoots a little softer. |
-| Normal | A first-time grown-up to win about half the time. It gives a new player three minutes before its first war party, puts two towers where the roads come in, and gathers bigger waves as the game goes on. Once trouble has come home twice, or from round 6, it walls its home. |
+| Normal | A first-time grown-up to win a little more than half the time. It gives a new player three minutes before its first war party, puts two towers where the roads come in, builds barracks early, and gathers bigger waves as the game goes on. Once trouble has come home twice, or from round 6, it walls its home. |
 | Hard | Somebody who knows the game. It thinks fast, plays well, and misses very little. It walls home at the first sign of trouble, or from round 4, and then a zone it holds. |
 
-Bots give the same orders a person's buttons give, and their units are no better than yours. But they do not earn what a person earns: every bot earns a set share of what a person would, and it stays the same however rich you get. A bot never forgets anything, so it needs the handicap.
+Bots give the same orders a person's buttons give, and their units are no better than yours. A bot earns only from its own keep and its own mines, and less than a person would: a set share, which stays the same however rich you get. A bot never forgets anything, so it needs the handicap. No level is paid more to make up for it. Normal and hard play sharper instead: they build barracks early, visit a player who digs mines with nobody to guard them, put up towers against a flood of barracks troops, and keep their army home beside the keep when a much bigger crowd is about.
 
 Bots take their super's card too. Normal and hard wait for a moment worth it, a big fight or a crowd of buildings, and hard seldom misses one. Easy hardly ever remembers its super, and when it does, any moment will do. Easy bots never build walls, and a bot that marches on a walled keep brings more rams and catapults.
 
 Normal and hard bots send a full wave into a dungeon when home is quiet, the way there is clear, and their sums say it is plainly worth it. Hard also sets off for a shut door in time to get there as it opens, and waits at a door somebody else is in, for whoever comes out. Easy hardly ever thinks of a dungeon, and its sums are rough. On Siege the Castle, normal and hard put the castle's wall back up when it falls, and call their waves home when a gate is badly knocked about.
 
-On the couch, which means two or more people on one side, easy bots play a little sharper. A parent and a child together are more than one easy bot can stand otherwise. In a game of bots alone, normal and hard bots skip the towers at home and do not run to help a friend, which keeps the factions fair against each other. And easy bots are too polite to finish each other off, so a game with nobody playing is played at normal.
+On the couch, which means two or more people on one side, easy bots play a little sharper, and earn a little less. A parent and a child together are more than one easy bot can stand otherwise. In a game of bots alone, normal and hard bots skip the towers at home and do not run to help a friend, which keeps the factions fair against each other. And easy bots are too polite to finish each other off, so a game with nobody playing is played at normal.
 
 ## The soundtrack
 
@@ -242,18 +242,29 @@ The numbers were tuned over many thousands of games with no screen. Bots playing
 
 On fresh seeds:
 
-- Before the three newest came, the six factions each won 47% to 56% of their games one on one, with bots in both seats.
-- The scripted child beats easy about two games in three.
-- The scripted parent beats easy every time, normal about half the time, and hard about one game in fourteen.
-- A parent and a child together beat two easy bots about four games in five, and two normal bots about half the time.
+- With normal bots in both seats, the nine factions each win 45% to 57% of their games one on one.
+- The scripted child beats easy about three games in four.
+- The scripted parent beats easy every time, normal a little more than half the time, and hard hardly ever.
+- A parent and a child together beat two easy bots about nine games in ten, and two normal bots about one game in three.
+- With the same faction in every seat, each side of the 1 against 1, 2 against 2, and 3 against 3 maps wins 44% to 56% of its games, with normal bots or hard ones. On the two maps where it is everyone for themselves, each seat wins 25% to 39%.
+- Siege the Castle is lopsided on purpose. With the same faction on both sides, the castle wins about 53% of its games against normal bots, and 46% against hard ones.
+- With normal bots, at least four games in five end by conquest on every map, after 10 to 17 minutes of fighting.
+- Bots go into a dungeon in nearly every game, and almost never come out beaten, because they only go in when they are sure. Where one side won more trips than the other, it won about two games in three. Worth a detour, not the whole war.
+- The land sends home at most one unit in fifty, on Mount Kaboom. The sandstorm and the fog send nobody home. They just get in the way.
+- Hard bots put up a wall in nearly every game, and in most of those games one falls.
 
 What is known to be rough:
 
 - Bots are a poor guide to how people play, and scripts are only a little better. The real test is a family on a couch.
 - A child who only builds towers loses. Towers guard home. War parties win the war.
 - Two people who send everything at one normal bot usually win. Its friends come to help, but early on they have little to bring.
-- Games of bots alone on the 2 against 2 map run long. About one in six ends on the clock.
-- The three newest factions, the Nutria Tamers, the Werewolves, and the Mythical Creatures, have not had their balance pass yet. Their numbers are a first guess.
+- Bots earn less than people, and no level is paid more to make up for it. So normal and hard are easier than they used to be, and that is on purpose.
+- A player who puts a mine on every home spot first and then sends one huge army beats hard about three games in four. A barracks on every spot beats it a little under half the time.
+- Most one-trick ways of playing beat normal most of the time. Normal is for a first game, not for tricks.
+- Orcs do best against normal bots, and dwarves against hard ones. With hard bots in both seats, dwarves win about two games in three, and orcs one in three.
+- Piggy in the Middle is slow. Its roads are half as long again as the others', so its games run about 16 minutes with normal bots, and between hard bots two games in five run out the clock.
+- A scripted parent sitting in the castle beats a normal bot camp nine games in ten. The castle is easy to hold for anyone who minds the gates.
+- Scripted people have played only the six older factions. The three newest have been balanced with bots in both seats.
 
 ## Where things live
 

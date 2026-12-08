@@ -267,13 +267,17 @@ export const BUILD_KINDS = ['barracks', 'tower', 'mine', 'special', 'special2'];
 // twice harm on buildings (it beat 90% of everything for its money). A catapult still does 80 to a
 // building, as before.
 // A Veteran is a strong fighter for the front, and a Mage throws hexes that splash and do odd things.
+// The Mage was 75, with 14 harm and a splash of 30: every faction's won four staged fights in five for
+// its money, and the dwarves' nine in ten. Now they win two in three to four in five.
+// Cavalry health was 180: the Horseman, with no lean, won a sixth of its staged fights, and the elves'
+// Stag Rider a fifth.
 const COMMON = {
   conscript: { cost: 25, hp: 100, dmg: 10, cd: 1.0, range: 0, speed: 62, radius: 12, pop: 1, tags: ['melee'], vsBuildings: 0.5, traits: {} },
   archer: { cost: 30, hp: 60, dmg: 12, cd: 1.3, range: 180, speed: 60, radius: 12, pop: 1, tags: ['ranged', 'archer'], vsBuildings: 0.3, traits: {} },
   veteran: { cost: 70, hp: 230, dmg: 20, cd: 1.0, range: 0, speed: 58, radius: 14, pop: 1, tags: ['melee'], vsBuildings: 0.5, unlock: 'u_veteran', traits: {} },
-  mage: { cost: 75, hp: 65, dmg: 14, cd: 1.8, range: 190, speed: 56, radius: 12, pop: 1, tags: ['ranged', 'magic'], vsBuildings: 0.3, unlock: 'u_mage',
-    projectile: 'hex', traits: { splash: 30, boom: 'hex', hex: { burn: 3, slow: 3, weak: 3, frogChance: 0.1, frog: 2 } } },
-  cavalry: { cost: 60, hp: 180, dmg: 15, cd: 1.0, range: 0, speed: 112, radius: 15, pop: 2, tags: ['melee', 'mounted'], vsBuildings: 0.5, unlock: 'u_cavalry',
+  mage: { cost: 80, hp: 65, dmg: 12, cd: 1.8, range: 190, speed: 56, radius: 12, pop: 1, tags: ['ranged', 'magic'], vsBuildings: 0.3, unlock: 'u_mage',
+    projectile: 'hex', traits: { splash: 25, boom: 'hex', hex: { burn: 3, slow: 3, weak: 3, frogChance: 0.1, frog: 2 } } },
+  cavalry: { cost: 60, hp: 195, dmg: 15, cd: 1.0, range: 0, speed: 112, radius: 15, pop: 2, tags: ['melee', 'mounted'], vsBuildings: 0.5, unlock: 'u_cavalry',
     traits: { bonus: { archer: 1.5, siege: 1.5 } } },
   ram: { cost: 80, hp: 380, dmg: 55, cd: 2.4, range: 0, speed: 40, radius: 18, pop: 2, tags: ['melee', 'siege'], vsBuildings: 1, unlock: 'u_ram',
     traits: { buildingsOnly: true, resist: { shot: 0.4 } } },
@@ -283,16 +287,41 @@ const COMMON = {
 
 // Small faction leanings on the common units. `by` leans one unit further.
 export const LEANINGS = {
-  elves: { hp: 0.95, speed: 1.08, dmg: 1.05 },   // hp was 0.9: their every common unit lost two matchups in three. dmg was 1.
+  // hp was 0.9: their every common unit lost two matchups in three. dmg was 1. The Oakshield leaned on
+  // nothing, and won under a fifth of its staged fights.
+  elves: { hp: 0.95, speed: 1.08, dmg: 1.05, by: { veteran: { hp: 1.1 } } },
   // dwarves hp was 1.15, then 1.2: dwarves won a third of their games. Their catapult and Crossbeard,
   // behind sturdier Axebeards, then beat nearly everything for their money, so they lean back a little.
-  dwarves: { hp: 1.25, speed: 0.9, by: { catapult: { hp: 0.85 }, archer: { hp: 0.9, dmg: 0.9 } } },
-  men: { by: { archer: { dmg: 1.1 } } },   // the Bowman leaned on nothing, and lost four matchups in five
-  orcs: { dmg: 1.05, by: { archer: { dmg: 0.95 }, catapult: { dmg: 0.85 } } },   // dmg was 1.1, archer 0.85, catapult 1
-  woodland: { speed: 1.05, dmg: 1.05 },   // was hp 0.95 too: they lost nearly every scripted game. dmg was 1.
+  // Then 1.25, and with Deep Veins richer still once walls and supers came, dwarves won three games in
+  // five (and three in four against hard bots): 1.2 again. Deep Veins at 20% or 25% sank them to 45%.
+  // Then 1.1, and the Crossbeard's harm was 0.9: hard dwarf bots, rich and at the cap, still won two
+  // games in three, and seven in eight against orcs. Deep Veins at 25% only sank them against normal.
+  // Lower than 1.1, the Axebeard and the Crossbeard lose more than four staged fights in five. With nine
+  // factions, Deep Veins at 25% sank normal dwarf bots to 40%, and hard ones hardly moved. The
+  // Crossbeard's health was 0.9, from when it beat nearly everything: it won a fifth of its staged fights.
+  dwarves: { hp: 1.1, speed: 0.9, by: { catapult: { hp: 0.85 }, archer: { hp: 0.95 } } },
+  // The Bowman leaned on nothing, and lost four matchups in five. The Horseman leaned on nothing, and
+  // won a sixth of its staged fights. So did the Veteran, behind Militia that cost less than anyone's.
+  // hp was 1: with nine factions, men won 42% to 45% of their games against normal bots, and three in
+  // ten against orcs.
+  men: { hp: 1.04, by: { archer: { dmg: 1.1 }, cavalry: { hp: 1.1 }, veteran: { hp: 1.1 } } },
+  // dmg was 1.1, archer 0.85, catapult 1. Then 1.05: with The Whole Family, orcs won seven games in ten.
+  // Then hp 1, and the Rock Lobber's harm 0.95: orcs won two games in three against normal bots, with
+  // cheap crowds, and one in three against hard ones, whose bigger armies the Rock Lobber (a fifth of
+  // its staged fights) could not scratch. Now Horde's discount is smaller, and the units sturdier.
+  orcs: { hp: 1.05, by: { archer: { dmg: 1.05 }, catapult: { dmg: 0.85 } } },
+  // hp was 0.95: they lost nearly every scripted game. dmg was 1. Then hp 1: with nine factions, woodland
+  // won 41% to 45% against normal bots, and its common units a third of their staged fights. At 1.05, 43%.
+  woodland: { speed: 1.05, dmg: 1.05, hp: 1.08 },
   elementals: { dmg: 1.05, hp: 0.95 },
-  nutria: { hp: 0.95, speed: 1.05 },
-  werewolves: { speed: 1.08, hp: 0.95 },
+  // nutria hp was 0.95, and the Mud Slinger leaned on nothing: their common units were the weakest of
+  // all nine, the Mud Slinger lost seven matchups in eight (its mud flies slower than a stick), and
+  // nutria won a quarter of their games.
+  // dmg was 1: with every other faction tuned, nutria still won 43% of their games.
+  nutria: { hp: 1.05, speed: 1.05, dmg: 1.05, by: { archer: { dmg: 1.1 } } },
+  // werewolves hp was 0.95, and dmg 1: they won a third of their games. The Moon Gazer's hexes were
+  // already among the best buys there are, so it keeps its plain harm.
+  werewolves: { speed: 1.08, hp: 1.05, dmg: 1.05, by: { mage: { dmg: 0.95 } } },
   mythical: { hp: 1.05 },
 };
 
@@ -384,8 +413,10 @@ const SPECS = {
       upgrade: { name: 'Deeper Veins', desc: 'Mines dig 50% more.', flavor: 'There is more gold down there. Also a mole named Gerald.' },
     },
     action: {
-      id: 'quake', name: 'Earthshaker', desc: 'A great stamp. Enemies in a circle are stunned for 3 seconds, and buildings crack.', cooldown: 50, radius: 140,
-      stun: 3, strongStun: 4.5, dmg: 35, buildingDmg: 120, strongBuildingDmg: 200, show: 1,   // dmg was 30
+      id: 'quake', name: 'Earthshaker', desc: 'A great stamp. Enemies in a circle are stunned for 3 seconds, and buildings crack.', cooldown: 55, radius: 140,
+      // dmg was 30, then 35: hard dwarf bots stamp eleven times a game, and won two games in three.
+      // cooldown was 50: with nine factions, normal dwarf bots won 52% to 55% of their games.
+      stun: 3, strongStun: 4.5, dmg: 30, buildingDmg: 120, strongBuildingDmg: 200, show: 1,
       upgrade: { name: 'Bigger Stamp', desc: 'Earthshaker stuns for 4.5 seconds, and cracks buildings much harder.', flavor: 'Somewhere, a teacup rattles.' },
     },
     skins: {
@@ -402,7 +433,9 @@ const SPECS = {
     specials: [
       { key: 'shieldbeard', name: 'Shieldbeard', desc: 'A huge shield. Takes half the harm from anything shot or thrown.',
         flavor: 'The shield is the beard\'s second line of defense.',
-        cost: 75, hp: 320, dmg: 12, cd: 1.1, speed: 50, tags: ['melee'], traits: { resist: { shot: 0.5, siege: 0.5, magic: 0.5 } } },   // dmg was 9
+        // dmg was 9, then 12, and cost 75: once the dwarves leaned less sturdy, it won under a fifth of
+        // its staged fights.
+        cost: 70, hp: 320, dmg: 13, cd: 1.1, speed: 50, tags: ['melee'], traits: { resist: { shot: 0.5, siege: 0.5, magic: 0.5 } } },
       { key: 'kegrunner', name: 'Keg Runner', desc: 'Runs at a building and goes boom. Then he retires.',
         flavor: 'He is fine. He has a little cottage by the sea now.',
         cost: 60, hp: 70, dmg: 0, speed: 95, tags: ['melee'], vsBuildings: 1,
@@ -450,9 +483,11 @@ const SPECS = {
       upgrade: { name: 'Louder Sergeant', desc: 'Barracks train 40% faster, and Militia cost 35% less.', flavor: 'He has a whistle now. Everyone hates it.' },
     },
     action: {
-      id: 'call', name: 'Call to Arms', desc: 'Five Militia rush in at the cursor and hold it for 30 seconds.', cooldown: 55, radius: 0,
-      count: 5, strongCount: 8, life: 30, reach: 350, unit: 'conscript', rush: 70,   // the spec's first pass was 6 and 9
-      upgrade: { name: 'Louder Call', desc: 'Call to Arms brings eight Militia, not five.', flavor: 'Three more turned up. They heard there was cake.' },
+      id: 'call', name: 'Call to Arms', desc: 'Six Militia rush in at the cursor and hold it for 30 seconds.', cooldown: 55, radius: 0,
+      // The spec's first pass was 6 and 9, then 5 and 8: men won 43% of their games against normal bots.
+      // So 6 and 9 again: the card still brings three more.
+      count: 6, strongCount: 9, life: 30, reach: 350, unit: 'conscript', rush: 70,
+      upgrade: { name: 'Louder Call', desc: 'Call to Arms brings nine Militia, not six.', flavor: 'Three more turned up. They heard there was cake.' },
     },
     skins: {
       conscript: { name: 'Militia', desc: 'A pitchfork, and a pot for a helmet.' },
@@ -471,8 +506,10 @@ const SPECS = {
         cost: 40, hp: 140, dmg: 15, cd: 1.1, speed: 58, tags: ['melee'], traits: { reach: 12, bonus: { mounted: 2.2 } } },   // was 55 and 13, then 50 and 45
       { key: 'knight', name: 'Knight', desc: 'Charges in. The first blow after a long run hurts a lot.',
         flavor: 'Polishes his armor twice a day. Charges once.',
-        cost: 120, hp: 340, dmg: 24, cd: 1.1, speed: 98, radius: 15, pop: 2, tags: ['melee', 'mounted'],
-        traits: { charge: { run: 120, mult: 2.5, rest: 0.75 }, resist: { shot: 0.7 } } },
+        // Was 340 health, and took 70% from shots: arrows bounced off, and the Elves, who shoot nearly
+        // everything, won a fifth of their games against Men. Sturdier, and less of a pincushion.
+        cost: 120, hp: 370, dmg: 24, cd: 1.1, speed: 98, radius: 15, pop: 2, tags: ['melee', 'mounted'],
+        traits: { charge: { run: 120, mult: 2.5, rest: 0.75 }, resist: { shot: 0.85 } } },
       { key: 'bard', name: 'Bard', desc: 'Throws notes. Friends near him attack faster.',
         flavor: 'He only knows one song. Soon, so will you.',
         // Was 80, and sang to friends within 150: in a big party his song reached too few of them.
@@ -506,17 +543,22 @@ const SPECS = {
     currency: { name: 'Teeth', one: 'Tooth' },
     palette: { primary: '#6ea844', secondary: '#e6dcc0', accent: '#8a5a3b', dark: '#3d6122', light: '#bfe08f' },
     static: {
-      id: 'horde', name: 'Horde', desc: 'Units cost 10% less, with room for 4 more.',
+      id: 'horde', name: 'Horde', desc: 'Units cost 5% less, with room for 4 more.',
       // Discounts were 15% and 25%, and room 6 and 12: with two Bigger Parties, an orc army grew to 72.
-      discount: 0.1, strongDiscount: 0.2, room: 4, strongRoom: 8,
-      upgrade: { name: 'Bigger Horde', desc: 'Units cost 20% less, with room for 8 more.', flavor: 'More of us. Louder, too.' },
+      // Then 10% and 20%: cheap crowds won orcs two games in three against normal bots, who were short
+      // of money, and nothing against hard ones, who were not. The units lean sturdier instead.
+      discount: 0.05, strongDiscount: 0.15, room: 4, strongRoom: 8,
+      upgrade: { name: 'Bigger Horde', desc: 'Units cost 15% less, with room for 8 more.', flavor: 'More of us. Louder, too.' },
     },
     action: {
-      id: 'frenzy', name: 'Frenzy', desc: 'All your units, and your friends\' units, walk and attack faster for 8 seconds.', cooldown: 50, radius: 0,
+      id: 'frenzy', name: 'Frenzy', desc: 'All your units, and your friends\' units, walk and attack faster for 7 seconds.', cooldown: 40, radius: 0,
       // friends: on the team maps the war cry carries to friends' units too. Orcs, whose Frenzy helped
       // only their own, won a third of the team games they played.
-      duration: 8, strongDuration: 12, friends: true,
-      upgrade: { name: 'Longer Frenzy', desc: 'Frenzy lasts 12 seconds.', flavor: 'Someone found the big bag of candy.' },
+      // duration was 8, and 12 made stronger: orcs won seven games in ten. A second less is a lot.
+      // cooldown was 50: hard orc bots, who go into a Frenzy whenever it is ready, won a third of their
+      // games, and normal ones, who wait for a big fight, nearly three in five. Sooner helps the first more.
+      duration: 7, strongDuration: 10, friends: true,
+      upgrade: { name: 'Longer Frenzy', desc: 'Frenzy lasts 10 seconds.', flavor: 'Someone found the big bag of candy.' },
     },
     skins: {
       conscript: { name: 'Grunt', desc: 'A club, and a grunt. Mostly the grunt.' },
@@ -560,9 +602,12 @@ const SPECS = {
         cost: 150, hp: 850, traits: { scare: { range: 220, seconds: 0.6 } } },
     },
     super: {
-      id: 'family', name: 'The Whole Family', desc: 'Twelve Grunts pour out of your gate and march on the nearest enemy keep. They are free.',
+      id: 'family', name: 'The Whole Family', desc: 'Four Grunts pour out of your gate and march on the nearest enemy keep. They are free.',
       flavor: 'Uncles, cousins, and Grandma. Mostly Grandma.', cooldown: 160, radius: 0,
-      count: 12, unit: 'conscript', abreast: 3, gap: 26,   // they come out in rows of 3, 26 apart
+      // count was 12: a free wave worth 300 every few minutes, and orcs won seven games in ten. Then 8,
+      // and orcs still won two games in three against normal bots.
+      // Then 6: orcs won three games in five against normal bots, whose keeps stand unwalled longer.
+      count: 4, unit: 'conscript', abreast: 3, gap: 26,   // they come out in rows of 3, 26 apart
     },
   },
 
@@ -576,11 +621,13 @@ const SPECS = {
       upgrade: { name: 'Faster Regrowth', desc: 'Units that have not fought for 4 seconds heal 8% a second.', flavor: 'A nap, a snack, and a bandage.' },
     },
     action: {
-      id: 'tangle', name: 'Tangle', desc: 'Roots grab and squeeze enemies in a circle for 4 seconds. They hit softer, too.', cooldown: 35, radius: 140,
+      id: 'tangle', name: 'Tangle', desc: 'Roots grab and squeeze enemies in a circle for 4 seconds. They hit softer, too.', cooldown: 37, radius: 140,
       duration: 4, strongDuration: 6,
       // The spec's Tangle did no harm, and lost nearly every scripted game to the actions that do.
       // So the roots squeeze a little (harm a second, `tick` apart), and it comes back sooner (was 45, then 40).
       // squeeze was 12: 48 in all, just short of an archer's 57 to 60 health, and woodland won 43%.
+      // cooldown was 35, the shortest of any action: woodland bots used it eleven times a game, and won 58%
+      // once the dwarves and orcs came down. At 40, with nine factions, woodland won 45%: now 37.
       squeeze: 15, tick: 0.5,
       upgrade: { name: 'Longer Tangle', desc: 'Tangle holds for 6 seconds.', flavor: 'The roots have been working out.' },
     },
@@ -666,7 +713,8 @@ const SPECS = {
         traits: { chill: 2 } },
       { key: 'magmabrute', name: 'Magma Brute', desc: 'Very hot. Enemies near it burn.',
         flavor: 'Gives warm hugs. Please do not hug it.',
-        cost: 130, hp: 420, dmg: 20, cd: 1.4, speed: 50, radius: 17, pop: 2, tags: ['melee'], vsBuildings: 1,
+        // Was 420 health: it won three staged fights in ten for its money, yet bots spent 5% on it.
+        cost: 130, hp: 480, dmg: 20, cd: 1.4, speed: 50, radius: 17, pop: 2, tags: ['melee'], vsBuildings: 1,
         traits: { burnAura: { range: 60, seconds: 1 } } },
       { key: 'stormcaller', name: 'Stormcaller', desc: 'Its spark jumps to two more enemies.',
         flavor: 'Calls the storm. The storm answers, rudely.',
@@ -691,11 +739,13 @@ const SPECS = {
     super: {
       id: 'shock', name: 'Static Shock', desc: 'Every enemy unit on the map gets a jolt and is stunned for 2 seconds.',
       flavor: 'Somebody shuffled across the carpet in socks.', cooldown: 170, radius: 0,
-      dmg: 30, stun: 2,
+      // dmg was 30: half an archer's health, on every enemy on the map. The stun is the point. Then 20, and
+      // elementals won 46% of their games: 25.
+      dmg: 25, stun: 2,
     },
   },
 
-  // The first pass of the three newest factions' numbers, for a balance pass to look at.
+  // The three newest factions. Their numbers have had one balance pass, with bots in both seats.
   nutria: {
     name: 'Nutria Tamers', blurb: 'Swampy, toothy, and there are always more of them.',
     currency: { name: 'Carrots', one: 'Carrot' },
@@ -706,10 +756,10 @@ const SPECS = {
       upgrade: { name: 'Oranger Teeth', desc: 'Your units do 45% more harm to buildings.', flavor: 'Nobody brushes them. Nobody dares.' },
     },
     action: {
-      id: 'swarm', name: 'Nutria Swarm', desc: 'Eight wild nutria pop up at the cursor, bite for 10 seconds, and wander off.',
+      id: 'swarm', name: 'Nutria Swarm', desc: 'Nine wild nutria pop up at the cursor, bite for 10 seconds, and wander off.',
       cooldown: 45, radius: 0,
-      count: 8, strongCount: 12, life: 10, unit: 'nutria',
-      upgrade: { name: 'Bigger Swarm', desc: 'Nutria Swarm brings twelve wild nutria, not eight.', flavor: 'Somebody left the pond gate open again.' },
+      count: 9, strongCount: 12, life: 10, unit: 'nutria',   // count was 8: nutria won a quarter of their games
+      upgrade: { name: 'Bigger Swarm', desc: 'Nutria Swarm brings twelve wild nutria, not nine.', flavor: 'Somebody left the pond gate open again.' },
     },
     skins: {
       conscript: { name: 'Swamp Hand', desc: 'A pole, a pair of waders, and a nutria that follows him home.' },
@@ -723,16 +773,20 @@ const SPECS = {
       catapult: { name: 'Turnip Tosser', desc: 'A big spoon on a stump. Tosses turnips, mostly at buildings.', projectile: 'turnip', flavor: 'Nobody wanted the turnips anyway.' },
     },
     specials: [
+      // Was 60, 90 health, and 8 harm every 2.4 seconds: a few in a big party lost every matchup
+      // (balance.mjs units). A net holds a unit still, but not its arms.
       { key: 'wrangler', name: 'Wrangler', desc: 'Throws a net. What it hits is stuck for 1.5 seconds.',
         flavor: 'Can rope a nutria in the dark. Has done it twice by mistake.',
-        cost: 60, hp: 90, dmg: 8, cd: 2.4, range: 160, speed: 58, tags: ['ranged'], projectile: 'net', vsBuildings: 0.3, traits: { net: 1.5 } },
-      { key: 'mama', name: 'Mama Nutria', desc: 'A big mother nutria. A Pup hops out every 8 seconds, up to three at a time.',
+        cost: 40, hp: 100, dmg: 15, cd: 1.5, range: 160, speed: 58, tags: ['ranged'], projectile: 'net', vsBuildings: 0.3, traits: { net: 1.5 } },
+      // Was 110, 300 health, and 14 harm, with a Pup every 8 seconds: she won one matchup in twenty.
+      { key: 'mama', name: 'Mama Nutria', desc: 'A big mother nutria. A Pup hops out every 6 seconds, up to three at a time.',
         flavor: 'She has told them to stay close. They have not listened once.',
-        cost: 110, hp: 300, dmg: 14, cd: 1.2, speed: 50, radius: 17, pop: 2, tags: ['melee'],
-        traits: { litter: { unit: 'pup', every: 8, max: 3 } } },
+        cost: 100, hp: 340, dmg: 16, cd: 1.2, speed: 50, radius: 17, pop: 2, tags: ['melee'],
+        traits: { litter: { unit: 'pup', every: 6, max: 3 } } },
+      // Was 140, and 16 harm: a fifth of its matchups. Its mending helps others, not its own fight.
       { key: 'capybara', name: 'Capybara', desc: 'Very calm. Friends near it mend 6 health a second.',
         flavor: 'Everyone likes the capybara. The capybara likes everyone.',
-        cost: 140, hp: 520, dmg: 16, cd: 1.6, speed: 44, radius: 20, pop: 3, tags: ['melee'], traits: { mendAura: { range: 120, rate: 6 } } },
+        cost: 125, hp: 520, dmg: 22, cd: 1.6, speed: 44, radius: 20, pop: 3, tags: ['melee'], traits: { mendAura: { range: 120, rate: 6 } } },
     ],
     extras: [
       // The swarm's nutria, and the Nutria Hutch's guards.
@@ -757,9 +811,9 @@ const SPECS = {
         cost: 140, hp: 800, traits: { mire: { range: 280, seconds: 0.6 } } },
     },
     super: {
-      id: 'chew', name: 'The Big Chew', desc: 'For 12 seconds, your units do three times the harm to buildings.',
+      id: 'chew', name: 'The Big Chew', desc: 'For 15 seconds, your units do four times the harm to buildings.',
       flavor: 'Every tooth in the swamp, all at once.', cooldown: 150, radius: 0,
-      duration: 12, mult: 3,
+      duration: 15, mult: 4,   // were 12 and 3: a bot that always took its card won two games in five
     },
   },
 
@@ -768,9 +822,11 @@ const SPECS = {
     currency: { name: 'Biscuits', one: 'Biscuit' },
     palette: { primary: '#6b7a8f', secondary: '#efe6d2', accent: '#f2d15c', dark: '#3e4756', light: '#b4bfcd' },
     static: {
-      id: 'snack', name: 'Midnight Snack', desc: 'Your units heal by 15% of the harm their blows do.',
-      share: 0.15, strongShare: 0.25,
-      upgrade: { name: 'Second Helpings', desc: 'Your units heal by 25% of the harm their blows do.', flavor: 'There is always room for more. That is the rule.' },
+      id: 'snack', name: 'Midnight Snack', desc: 'Your units heal by 20% of the harm their blows do.',
+      // were 0.15 and 0.25: only blows count, and a Scruff got back 1.5 a second. Then 0.25 and 0.4, and
+      // with the leans that came with them, werewolves won 56% of their games against normal bots.
+      share: 0.2, strongShare: 0.35,
+      upgrade: { name: 'Second Helpings', desc: 'Your units heal by 35% of the harm their blows do.', flavor: 'There is always room for more. That is the rule.' },
     },
     action: {
       id: 'howl', name: 'Howl', desc: 'A great howl. Enemies in a circle run away from it for 3 seconds.', cooldown: 45, radius: 150,
@@ -797,7 +853,9 @@ const SPECS = {
         cost: 70, hp: 150, dmg: 26, cd: 1.0, speed: 70, tags: ['melee'], traits: { sneaky: true } },
       { key: 'bigbad', name: 'Big Bad', desc: 'Huffs, puffs, and blows over everything near what it hits. Hard on buildings.',
         flavor: 'Has never met a house it liked. Straw, sticks, or bricks.',
-        cost: 150, hp: 420, dmg: 22, cd: 2.2, range: 120, speed: 46, radius: 20, pop: 3, tags: ['ranged'], projectile: 'puff', vsBuildings: 1.5,
+        // dmg was 22: once Midnight Snack fed more, it beat nearly everything for its money. Then 20, and
+        // it still won nine staged fights in ten.
+        cost: 150, hp: 420, dmg: 17, cd: 2.2, range: 120, speed: 46, radius: 20, pop: 3, tags: ['ranged'], projectile: 'puff', vsBuildings: 1.5,
         traits: { splash: 55, boom: 'puff' } },
     ],
     buildings: {
@@ -855,10 +913,13 @@ const SPECS = {
         cost: 90, hp: 150, dmg: 20, cd: 1.3, range: 170, speed: 58, tags: ['ranged'], projectile: 'fire', vsBuildings: 0.3, traits: { reborn: 0.6 } },
       { key: 'griffin', name: 'Griffin', desc: 'Half eagle, half lion. Flies over walls and buildings.',
         flavor: 'Will not say which half is in charge.',
-        cost: 110, hp: 240, dmg: 20, cd: 1.0, speed: 95, radius: 15, pop: 2, tags: ['melee'], traits: { flies: true } },
+        // Was 110, and 240 health: it lost nine matchups in ten for its money, wings and all.
+        cost: 90, hp: 300, dmg: 20, cd: 1.0, speed: 95, radius: 15, pop: 2, tags: ['melee'], traits: { flies: true } },
       { key: 'dragon', name: 'Baby Dragon', desc: 'Breathes fire on everything near what it hits. What it hits burns for 2 seconds.',
         flavor: 'Still learning. Mostly it sneezes.',
-        cost: 130, hp: 300, dmg: 16, cd: 1.6, range: 110, speed: 54, radius: 16, pop: 2, tags: ['ranged'], projectile: 'fire', vsBuildings: 0.8,
+        // Was 130, and 16 harm: with its fire on all near, it beat nearly everything for its money. Then
+        // 145 and 12, and it still won nine staged fights in ten, and mythical three hard games in five.
+        cost: 150, hp: 300, dmg: 11, cd: 1.6, range: 110, speed: 54, radius: 16, pop: 2, tags: ['ranged'], projectile: 'fire', vsBuildings: 0.8,
         traits: { splash: 40, ignite: 2 } },
     ],
     buildings: {
@@ -881,7 +942,10 @@ const SPECS = {
       // She flies `beyond` past the cursor, but no farther than `length` in all, at `speed` a second.
       // Every enemy unit within `reach` of her is scorched once (dmg, as a blast, and it burns for
       // `burn` seconds), and every enemy building takes buildingDmg (a keep, keepShare of it).
-      speed: 450, beyond: 500, length: 1800, reach: 90, dmg: 80, burn: 3, buildingDmg: 140, keepShare: 0.5,
+      // length was 1800: she could reach no enemy keep from home, on any map (they are 2600 to 3060
+      // off). Now she gets two thirds of the way across the widest map. Her harm is as it was: a bot
+      // that always took her card won a little over half its games, and a keep takes 70 a flight.
+      speed: 450, beyond: 500, length: 3000, reach: 90, dmg: 80, burn: 3, buildingDmg: 140, keepShare: 0.5,
     },
   },
 };
@@ -1078,6 +1142,25 @@ export const UPGRADE_ORDER = [
 //                 wary        keeps its next wave home while an enemy on the far side of home from the
 //                             one it is after has a wave on the way worth this share of it (the usual:
 //                             0, never). Only the piggy's middle seat has enemies on both sides.
+//               Cheap tricks have answers, off unless a level's plays turn them on:
+//                 punishBuy   with a target digging mine after mine (punishMines, 3) and next to nobody
+//                             to guard them (punish's sums), early on, it buys this many for its next
+//                             wave before it digs or builds more itself, and sends them at the mines,
+//                             the farthest from the keep first (the usual: 0, never)
+//                 floodTowers one more tower at home for every this many barracks its target has past
+//                             the first two (the usual: 0, never)
+//                 holdHome    keeps its waves home while a crowd at its target's home, or on its way
+//                             here, is worth this many times its own whole army, and holdMin (400) at
+//                             least: they would only be eaten one by one on the road (the usual: 0)
+//                 holdBuy     and meanwhile buys units before anything that digs or builds, once two
+//                             mines are up (the usual: false)
+//                 fallBack    meets a crowd worth more than this many times all it could bring beside
+//                             the keep, where the keep and the towers fight too, not out by a mine
+//                             (the usual: 0, never)
+//               Barracks: barracksAt (seconds before the first), barracksEvery (seconds between the
+//               next ones; the usual: 260 / buildRate), maxBarracks, and barracksFirst: with this many
+//               mines up, a barracks it wants comes before the next mine (the usual: never). A
+//               barracks' troops are free, so for a bot paid a share they are worth more than a mine.
 //               Dungeons are off unless a level's plays turn them on (src/sim/bots.js, 6b):
 //                 delve       the chance a think looks at the dungeons at all (the usual: 0, never)
 //                 delveFull   how full a wave must be to go in, as a share of the wave it waits for (1)
@@ -1093,11 +1176,15 @@ export const UPGRADE_ORDER = [
 // Measured against scripted people (tools/strategies.mjs, the styles and couch probes): a small
 // child should usually beat easy, a first-time parent should win about half the time against
 // normal, and hard should take a good player. Bots that earned as much as people beat them all:
-// a bot never forgets, so the levels pay it less. Normal and hard used to keep up with a player who
-// got rich, with more mines, more barracks, or a big crowd at home, but players did not like it, so
-// it was taken out: now every bot earns a set share. And a bot that only digs at first has nothing
-// at home when a crowd comes early: so normal and hard put up towers where the roads come in, and
-// come to a friend's keep with a crowd at it.
+// a bot never forgets, so every level is paid less. Normal and hard used to keep up with a player
+// who got rich, with more mines, more barracks, or a big crowd at home, but players did not like
+// it, so it was taken out: now every bot earns a set share, whatever the people against it do, and
+// no level earns more than it did before that (asked, the family said they would rather normal and
+// hard were easier than paid more). So what makes up for it is how they play, with the same money:
+// barracks sooner, a crowd met beside the keep, and the answers to cheap tricks above. Normal and
+// hard are easier than they were. And a bot that only digs at first has nothing at home when a
+// crowd comes early: so normal and hard put up towers where the roads come in, and come to a
+// friend's keep with a crowd at it.
 // ------------------------------------------------------------------------------------------------
 
 export const DIFFICULTY = {
@@ -1116,11 +1203,15 @@ export const DIFFICULTY = {
   // The lobby shows a level's desc beside its button, so it says who the level is for first. It
   // says only what is true on the couch too: there easy guards its gate and comes sooner than
   // normal, so it no longer says it leaves the door open, or that it is slow to attack.
+  // income was 0.65: once the dungeons came, the scripted child beat easy about half the time, and a
+  // parent and a child together beat two easy bots on the couch about half the time, not four in five.
   easy: { id: 'easy', name: 'Easy', desc: 'For small children. It thinks slowly, earns less, and sends small parties.',
-    income: 0.65, keepHp: 0.8, keepDmg: 0.75, think: 3, partySize: 6, buildRate: 0.3, actionUse: 0.3, defend: 0.3,
+    income: 0.6, keepHp: 0.8, keepDmg: 0.75, think: 3, partySize: 6, buildRate: 0.3, actionUse: 0.3, defend: 0.3,
     plays: { firstWave: 210, waveGap: 75, hold: 0, push: false, maxBarracks: 0, defendBuy: 0, defendFull: 0, busyMarch: 0, rich: Infinity, noticeDelay: 15, help: 0, gang: -0.5,
       delve: 0.01, delveFull: 0.5, delveGuess: 0.6, delveGather: false },
-    couch: { plays: { firstWave: 150, waveGap: 50, hold: 2, maxBarracks: 1, defendBuy: 1, defendFull: 1, rich: 260, noticeDelay: 5, towers: 1 } } },
+    // couch.income was 0.6 (easy's own): a parent and a child together beat two easy bots only about
+    // half the time.
+    couch: { income: 0.55, plays: { firstWave: 150, waveGap: 50, hold: 2, maxBarracks: 1, defendBuy: 1, defendFull: 1, rich: 260, noticeDelay: 5, towers: 1 } } },
   // Normal gives a new player three minutes before its first wave, and two before its barracks. It
   // puts two towers where the roads come in, comes to a friend's keep with a crowd at it, visits
   // anyone digging a second mine with nobody to guard it, gathers big waves from round 2, and from
@@ -1134,15 +1225,34 @@ export const DIFFICULTY = {
   // towers). Without its towers, a crowd sent to stand at its door in round 2 won nineteen games in
   // twenty: it had spent its money on mines, and had nothing at home. With nobody but bots against it
   // (a person's bot friend, say) it earns two thirds; in a game of bots alone it also plays as it did
-  // before: no towers to start with, and no running to a friend's keep.
+  // before: no towers to start with, no running to a friend's keep, and none of the answers to cheap
+  // tricks below.
+  // Once it stopped keeping up with a rich person, the scripted parent beat it about two games in
+  // three. Against people it now plays sharper, with the same money: it visits a greedy digger's
+  // mines early (punishBuy), meets a barracks flood with towers (floodTowers), keeps its waves home
+  // while a much bigger crowd waits at the target's home or comes this way (holdHome), meets a crowd
+  // too big for it beside the keep (fallBack), and puts up barracks sooner, before a third mine
+  // (barracksAt was 120, and one every 371 seconds, two at most). Buying units first while it kept
+  // home (holdBuy) left it a poor second to a deathball, so it does not. Most cheap tricks still beat
+  // it: they out-earn it two to one.
   normal: { id: 'normal', name: 'Normal', desc: 'For a grown-up\'s first game. It builds towers at home and helps its friends.',
     income: 0.55, think: 1.5, partySize: 7, buildRate: 0.7, actionUse: 0.7, defend: 0.7,
-    plays: { firstWave: 180, barracksAt: 120, punish: 2, pushRound: 2, lateRound: 4, towers: 2, wallAfter: 2, wallRound: 6,
-      wallStart: true, gateHome: 0.5, holdZones: 1.2, delve: 1 },
-    bots: { income: 0.65, plays: { towers: 0, help: 0 } } },
+    plays: { firstWave: 180, barracksAt: 90, barracksEvery: 75, maxBarracks: 3, barracksFirst: 2, punish: 2, pushRound: 2, lateRound: 4,
+      towers: 2, wallAfter: 2, wallRound: 6, wallStart: true, gateHome: 0.5, holdZones: 1.2, delve: 1,
+      punishBuy: 6, floodTowers: 2, holdHome: 1.2, fallBack: 1 },
+    bots: { income: 0.65, plays: { towers: 0, help: 0, barracksAt: 120, barracksEvery: null, maxBarracks: 2, barracksFirst: Infinity,
+      punishBuy: 0, floodTowers: 0, holdHome: 0, fallBack: 0 } } },
   // Hard thinks fast, puts a tower where the road comes in, and gathers big waves from round 2. It
-  // earns four fifths of what a person earns. In a game of bots alone it puts up no tower to start
-  // with, and does not run to a friend's keep; the rest of its plays still hold there. Its knobs make
+  // earns four fifths of what a person earns. Once the bots stopped keeping up, a player who put a
+  // mine on every spot first and then sent one huge army beat it every time, and a barracks flood,
+  // a crowd kept home till it was 34, and a crowd at its door most of the time. Against people it
+  // now answers cheap tricks as normal does, with the same money (punishBuy, floodTowers, holdHome,
+  // fallBack), and puts up more barracks, before a fourth mine (barracksAt was 39, and one every 289
+  // seconds, three at most; before a third mine, it sat at the cap with its wave held at a gate, and
+  // the greedy digger beat it two games in five, the flood three in four). The greedy digger still
+  // beats it more often than not, about three games in four. In a
+  // game of bots alone it puts up no tower to start with, does not run to a friend's keep, and does
+  // none of those; the rest of its plays still hold there. Its knobs make
   // a skill of 0.9 exactly, where all-in (party B joining a big push when money is no object) would
   // only just switch on: it was measured without it, so its plays say so (turning it on needs the
   // people probes run again). It walls its home zone the first time trouble comes, towers or not,
@@ -1153,7 +1263,9 @@ export const DIFFICULTY = {
   hard: { id: 'hard', name: 'Hard', desc: 'For someone who has played before. It thinks fast and misses very little.',
     income: 0.8, think: 0.6, partySize: 9, buildRate: 0.9, actionUse: 0.9, defend: 0.9,
     plays: { punish: 2, pushRound: 2, lateRound: 4, towers: 1, allIn: false, wallAfter: 1, wallRound: 4, wallTowers: false, wallZones: true,
-      wallStart: true, gateHome: 0.8, wary: 0.5, holdZones: 1.2, delve: 1, delveSpare: 0.35, delveTime: true, pounce: true },
-    bots: { plays: { towers: 0, help: 0 } } },
+      wallStart: true, gateHome: 0.8, wary: 0.5, holdZones: 1.2, delve: 1, delveSpare: 0.35, delveTime: true, pounce: true,
+      barracksAt: 60, barracksEvery: 60, maxBarracks: 4, barracksFirst: 3, punishBuy: 6, floodTowers: 2, holdHome: 1.2, fallBack: 1 },
+    bots: { plays: { towers: 0, help: 0, barracksAt: 35 / 0.9, barracksEvery: null, maxBarracks: 3, barracksFirst: Infinity,
+      punishBuy: 0, floodTowers: 0, holdHome: 0, fallBack: 0 } } },
 };
 export const DIFFICULTY_ORDER = ['easy', 'normal', 'hard'];

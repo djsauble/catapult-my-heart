@@ -64,6 +64,17 @@
 // flank fields), if it is a match for them. And hard, with enemies on both sides of home (the piggy's
 // middle seat), keeps its next wave home while the one it is not after has a wave on the way.
 //
+// Cheap tricks (normal and hard, DIFFICULTY's plays): an enemy digging mine after mine with nobody
+// to guard them gets an early visit, bought for before anything else and sent at the mines farthest
+// from its keep, not down the road into the keep's arrows (punishBuy, raids()). A target with a
+// barracks on every spot meets more towers at home (floodTowers). And while a crowd much bigger
+// than its whole army waits at the target's home, or comes this way, it keeps its waves home to
+// fight beside the keep and the towers (holdHome; holdBuy also buys units before buildings then,
+// though no level does: it left normal a poor second to a deathball), and sends nobody into a
+// dungeon. A crowd at home too big for all it could bring is met beside the keep, not out by a mine
+// (fallBack). None of this costs a thing a person would not pay: it is play, with the same money.
+// Barracks come sooner for a brain paid a share, since their troops are free (barracksFirst).
+//
 // The action goes where it does the most good (ACTION_SPOTS below, and actionSpot for the rest):
 // most on the crowd its own units are fighting, Call to Arms beside them, Frenzy anywhere once
 // enough are fighting, the Nutria Swarm on shooters and siege (theirs cannot hit back much) or on a
@@ -95,7 +106,8 @@
 //      keep one of its own that enemies have come to take
 //   5. spends: the special buildings, mines, barracks, towers, a wall, then units for its parties.
 //      Each special building goes where it works (SPECIAL_AT and SPECIAL2_AT below)
-//   6. marches: a full party goes down a route, in waves you can see coming
+//   6. marches: a party off to a greedy target's mines goes from one to the next (raids); a full
+//      party goes down a route, in waves you can see coming
 //   7. dungeons: a full wave the march left at home goes into a dungeon, and on its way when it is out
 //   8. points its barracks: feeding a party while money is short, down a road when it is not
 //   9. uses its action, where it does the most good (see above)
@@ -150,6 +162,10 @@ function behaviour(level, style, couch = false, people = true) {
     waveGap: 20 + 60 * Math.pow(1 - skill, 1.3),          // seconds at least between waves: normal 33, hard 23
     maxBarracks: clamp(Math.round(0.5 + 2.5 * level.buildRate), 1, 4),
     barracksAt: 35 / Math.max(0.2, level.buildRate),
+    barracksEvery: null,                                  // seconds between the barracks it wants after the first
+                                                          // (null: 260 / buildRate)
+    barracksFirst: Infinity,                              // with this many mines up, a barracks it wants comes before
+                                                          // more mines: its troops are free, whatever it earns
     towers: s.towers,
     zoneFrom: (210 - 160 * skill) / s.zones,              // seconds before it goes after a zone
     hold: clamp(Math.round(level.partySize * 0.5 * s.hold), 2, 6),   // party B's size at home
@@ -179,6 +195,17 @@ function behaviour(level, style, couch = false, people = true) {
     defendFull: 1,                                        // a full wave waiting off the map comes out to defend when needed
     busyMarch: 1,                                         // a full wave not needed at home marches even while it defends
     punishArmy: 100,                                      // greedy means an army worth no more than this (0: 2 units seen)
+    punishBuy: 0,                                         // with a greedy target early on, buys this many for the next
+                                                          // wave before more mines and towers, and goes with them; 0 never
+    punishMines: 3,                                       // greedy enough to buy for: this many mines (and punish's army)
+    floodTowers: 0,                                       // one more tower at home for every this many barracks its target
+                                                          // has, past the first two; 0 never
+    holdHome: 0,                                          // keeps its waves home while a crowd at its target's home, or on
+                                                          // its way here, is worth this many times its whole army; 0 never
+    holdMin: 400,                                         // and worth at least this much
+    holdBuy: false,                                       // and meanwhile buys units before buildings (with two mines up)
+    fallBack: 0,                                          // meets a crowd worth more than this many times all it could
+                                                          // bring beside the keep, not out by a mine; 0 never
     gang: 1,                                              // how keen it is to go after the keep its friends are hitting;
                                                           // below 0 it picks another, so a side's people are visited alike
     help: 1, helpMin: 200, helpReach: 1600,               // goes to a friend's keep with a crowd at it worth helpMin or
@@ -251,7 +278,10 @@ const QUALITY = new Map();
 // Ogres, Clankers, Bears, and Old Mossy were under 2% of what bots spent, yet they win most of their
 // staged fights for the money. A chain counts each jump, at its falloff. A hex (the Mage's) puts a
 // burn, a slow, a weak, or now and then a frog on everyone its shot hurts, on top of its splash.
-const SPLASH_WORTH = 1.6, BIG_WORTH = 0.25, COAT_WORTH = 1.5, CHAIN_WORTH = 0.7, BURN_WORTH = 1.4, HEX_WORTH = 1.3;
+// HEX_WORTH was 1.3. When the Mage came down to 12 harm at 80, it still won two staged fights in three
+// for its money, but bots rated it so low that it fell under 2% of what some of them spent. At 1.5,
+// mythical bots with every card stopped buying the Phoenix.
+const SPLASH_WORTH = 1.6, BIG_WORTH = 0.25, COAT_WORTH = 1.5, CHAIN_WORTH = 0.7, BURN_WORTH = 1.4, HEX_WORTH = 1.4;
 // Mama Nutria's pups are more bodies, on and on, like a Coat's goblins: three at a time, free, and
 // taking no room, which makes her about twice what she is alone once her litter is out (a staged
 // fight starts her with none), less a little, since pups are small. At 1.5, nutria bots with every
@@ -260,9 +290,11 @@ const SPLASH_WORTH = 1.6, BIG_WORTH = 0.25, COAT_WORTH = 1.5, CHAIN_WORTH = 0.7,
 // square-rooted, like all health). A Griffin goes over walls, and over the buildings in its way.
 // Unrated, they were bought by hardly any bot that took their cards, and the Phoenix by none. A Wolf
 // in Sheep's Clothing walks up to the front line unseen, towers and all, and gets its first bite in.
-// (Staged fights rate Mama Nutria, the Capybara, and the Griffin poorly for their money. These say
-// what their tricks are worth, not that the bots should buy more of them than that.)
-const LITTER_WORTH = 1.8, MEND_WORTH = 1.4, FLY_WORTH = 1.3, SNEAKY_WORTH = 1.15;
+// (Staged fights rated Mama Nutria, the Capybara, and the Griffin poorly for their money, before the
+// balance pass. These say what their tricks are worth, not that the bots should buy more of them than
+// that.) SNEAKY_WORTH was 1.15: once the werewolves' common units leaned sturdier, their bots spent
+// under 2% of their money on Sheep.
+const LITTER_WORTH = 1.8, MEND_WORTH = 1.4, FLY_WORTH = 1.3, SNEAKY_WORTH = 1.3;
 // An aura that works on a whole party is worth most to the first in it (chooseUnit): an Alpha's
 // pack aura does not stack at all, and a second Capybara mends the same friends as the first.
 // Staged fights of one kind alone have few friends to help, and rated them poorly. Rated on their
@@ -298,6 +330,12 @@ const WALL_SIEGE = 0.1, WALL_ROAD = 0.8;
 const SWARM_REACH = 108, SWARM_GUARDS = 120, SWARM_SOFT = 1.3, HOWL_SIDE = 150, HOWL_GATE = 1.3, RAINBOW_DAZZLE = 0.25;
 // The share of The Big Chew's time its units knocking on a building now are expected to keep at it.
 const CHEW_AT = 0.6;
+// A Frenzy waits for a big fight (2 + 7 x skill of its units in it). A sharp brain (skill over 0.75)
+// also goes into one for a smaller fight that is most of what it has out (this share of its units on
+// the map, and at least FRENZY_FEW): the first fights are party B against party B for the middle,
+// and hard orc bots, waiting for eight, never went into a Frenzy for one. They lost the middle, built
+// a third of the towers anyone else did, and won a third of their games.
+const FRENZY_SHARE = 0.6, FRENZY_FEW = 4;
 // Dungeons. How far apart the points along the road to a door are, where a brain looks for trouble
 // on the way; how near one of them (or the door) enemies count as on the way; and the most of the
 // party's worth they may be. How near a door enemy towers must reach to make it no place to wait. How
@@ -430,7 +468,8 @@ const FACTION_TASTE = {
   // the other first buildings are; the Moon Dial only works where parties stand about. Hard to
   // Believe made stronger turns a fifth of everything aside, a lot of health for one card; a Bigger
   // Swarm is half as many nutria again; a Louder Howl is only a moment longer.
-  nutria: { wrangler: 5.5, mama: 6, capybara: 6, special: 4.5, special2: 3.5, s_static: 4, s_action: 4.5 },
+  // The Wrangler was 5.5: one to a party, and cheap, it was under 2% of what hard nutria bots spent.
+  nutria: { wrangler: 6.5, mama: 6, capybara: 6, special: 4.5, special2: 3.5, s_static: 4, s_action: 4.5 },
   werewolves: { alpha: 6.5, sheep: 5.5, bigbad: 6, special: 4, special2: 3.5, s_static: 4, s_action: 3.5 },
   mythical: { phoenix: 5.5, griffin: 6, dragon: 6.5, special: 5, special2: 4, s_static: 5, s_action: 4 },
 };
@@ -496,6 +535,8 @@ export function createBots(game, opts = {}) {
                                                // 'door'), went (some went in), pounce (sent to wait for an enemy
                                                // inside), waited (when it got there, or -1) }, or null
       delveRetry: 0,                           // no new trip into a dungeon before this time
+      raids: [null, null, null],               // a party sent to knock down a greedy target's mines (punishBuy):
+                                               // the id of the mine it is after, or null
       seen: { total: 0, ranged: 0, mounted: 0, siege: 0, melee: 0, pikes: 0 },
       waves: 0, lastWave: -99, readySince: -1, superSince: -1,
       refused: {},
@@ -762,6 +803,7 @@ export function createBots(game, opts = {}) {
     chooseTarget(b, S);
     zones(b, S);
     spend(b, S);
+    raids(b, S);
     army(b, S);
     dungeons(b, S);
     barracks(b, S);
@@ -849,7 +891,14 @@ export function createBots(game, opts = {}) {
     if (need <= 0) { b.why = 'watching the keep shoot at visitors'; return; }
     b.busy = true;
 
-    const point = defensePoint(S, T);
+    let point = defensePoint(S, T);
+    // Outnumbered: a crowd worth more than fallBack times all it could bring is met beside the keep,
+    // where the keep and the towers fight too, not out by a mine it would only lose there anyway.
+    if (b.k.fallBack > 0 && S.keep && !T.keep && !gate) {
+      let could = mine;
+      for (let j = 0; j < 3; j++) could += S.parties[j].nearValue + reserveValue(S.p, S.p.parties[j]);
+      if (T.value > b.k.fallBack * could) point = keepGuard(S, T);
+    }
     // Who can come: parties at home first, party B before the others.
     const order = [B, b.fill, b.fill === Y ? X : Y];
     const sendList = [];
@@ -994,6 +1043,13 @@ export function createBots(game, opts = {}) {
     const d = Math.hypot(dx, dy) || 1;
     const step = Math.max(Math.min(d, a.kind === 'keep' ? 200 : 120), d - 120 - a.radius);
     return { x: a.x + (dx / d) * step, y: a.y + (dy / d) * step };
+  }
+
+  // A spot just outside the keep, toward the trouble, well inside the keep's reach.
+  function keepGuard(S, T) {
+    const k = S.keep, dx = T.x - k.x, dy = T.y - k.y;
+    const d = Math.hypot(dx, dy) || 1, step = Math.min(d, k.radius + 70);
+    return { x: k.x + (dx / d) * step, y: k.y + (dy / d) * step };
   }
 
   function buyDefenders(b, S, i, need) {
@@ -1205,6 +1261,30 @@ export function createBots(game, opts = {}) {
         if (w) yield w;
       }
     }
+    // An enemy digging mine after mine with nobody to guard them, early on: a sharp brain buys a
+    // party to visit them with before it digs or builds any more itself (punishBuy).
+    if (punishing(b, S)) {
+      const w = unitWant(b, S, b.fill, 'attack');
+      if (w) { yield { ...w, save: true }; return; }
+    }
+    // A big crowd waits at the target's home: an army to meet it comes before anything that digs or
+    // builds, once there are two mines (holdBuy, with holdHome).
+    if (k.holdBuy && owned.mine >= 2 && !p.exiled && massing(b, S)) {
+      for (const i of [b.fill, b.fill === Y ? X : Y]) {
+        if (b.tasks[i] === 'delve' || p.parties[i].reserve.length >= RULES.reserveMax) continue;
+        const w = unitWant(b, S, i, 'attack');
+        if (w) { yield { ...w, save: true }; return; }
+      }
+    }
+    // Barracks, on a schedule. A barracks' troops are free, so for a brain that earns a share of
+    // what a person earns they are worth more than a mine is: with barracksFirst mines up, the next
+    // barracks comes before the next mine.
+    const wantBarracks = t < k.barracksAt ? 0 : Math.min(k.maxBarracks, 1 + Math.floor((t - k.barracksAt) / (k.barracksEvery || 260 / Math.max(0.3, k.buildRate))));
+    const barracksWanted = owned.barracks < wantBarracks && !b.busy;
+    if (barracksWanted && owned.mine >= k.barracksFirst) {
+      const w = buildWant(b, S, 'barracks', true);
+      if (w) yield w;
+    }
     // Mines, on a schedule. Early ones are worth saving for. A guest on a friend's couch has lost
     // its home spots, and fights on with what it earns rather than dig on the road.
     const zonesHeld = countSafeZones(S);
@@ -1213,9 +1293,7 @@ export function createBots(game, opts = {}) {
       const w = buildWant(b, S, 'mine', t < 400 || owned.mine < 2);
       if (w) yield w;
     }
-    // Barracks.
-    const wantBarracks = t < k.barracksAt ? 0 : Math.min(k.maxBarracks, 1 + Math.floor((t - k.barracksAt) / (260 / Math.max(0.3, b.k.buildRate))));
-    if (owned.barracks < wantBarracks && !b.busy) {
+    if (barracksWanted && owned.mine < k.barracksFirst) {
       const w = buildWant(b, S, 'barracks', true);
       if (w) yield w;
     }
@@ -1231,7 +1309,11 @@ export function createBots(game, opts = {}) {
     const zoneTower = towerWantedInZone(b, S);
     if (zoneTower) yield zoneTower;
     // (Not for a guest on a friend's couch: it has no home spots left, and would save for ever.)
-    const homeTowers = Math.min(k.towerCap, k.towers + (t > 240 && b.k.buildRate >= 0.6 ? 1 : 0) + Math.min(2, Math.floor(b.threats / 3)));
+    // A target with a barracks on every spot sends free troops for ever: towers at home meet them
+    // (floodTowers), more than the brain would want otherwise.
+    const q = b.target === null ? null : game.players[b.target];
+    const flood = k.floodTowers > 0 && q ? Math.floor(Math.max(0, q.owned.barracks - 2) / k.floodTowers) : 0;
+    const homeTowers = Math.min(k.towerCap + flood, k.towers + flood + (t > 240 && b.k.buildRate >= 0.6 ? 1 : 0) + Math.min(2, Math.floor(b.threats / 3)));
     if (homeTowersOwned(S) < homeTowers && !p.exiled) {
       const w = buildWant(b, S, 'tower', !b.busy);
       if (w) yield w;
@@ -1608,6 +1690,11 @@ export function createBots(game, opts = {}) {
       return;
     }
 
+    // A crowd waiting at the target's home, or one on its way here, much bigger than its whole army:
+    // its waves would only be eaten one by one on the road. It keeps them home, where the keep and
+    // the towers fight beside them, and goes once the crowd has been beaten (holdHome).
+    if (massing(b, S)) { b.why = 'keeping its army home: a big crowd is about'; return; }
+
     const target = waveSize(b);
     let i = b.fill, other = i === Y ? X : Y;
     const haveOf = (j) => (onDuty(j) ? 0 : p.parties[j].reserve.length + S.parties[j].near);
@@ -1625,7 +1712,7 @@ export function createBots(game, opts = {}) {
     // spare. One crowd at the gate is much harder to stop than two that come one after the other.
     const rich = p.gold > 500 && capped;
     // A greedy enemy with nobody about, early on: go now with what there is, not with a big wave.
-    const early = have >= 4 && S.time < b.k.firstWave + 120 && greedy(b, S);
+    const early = have >= Math.max(4, b.k.punishBuy) && S.time < b.k.firstWave + 120 && greedy(b, S);
     if (b.k.push && (game.round >= b.k.pushRound || rich) && !early) {
       if (!full(i, have)) return;
       // At the cap the other party cannot grow, so waiting longer for it gains nothing.
@@ -1654,6 +1741,17 @@ export function createBots(game, opts = {}) {
     // Help a wave that is already knocking on a keep.
     if (!go && b.k.reinforce && S.parties[other].sieging >= 3 && have >= Math.ceil(target * 0.6)) go = true;
     if (!go) return;
+    // A party bought to visit a greedy target goes for its mines, the farthest from its keep first,
+    // not down the road into the keep's arrows (punishBuy).
+    if (early && b.k.punishBuy) {
+      const mine = raidMine(b, S);
+      if (mine && giveOrder(b, S, i, mine, 60)) {
+        b.tasks[i] = 'march';
+        b.raids[i] = mine.id;
+        waveSent(b, S, [i], { id: `raid:${mine.id}`, name: `${game.players[b.target].name}'s mines` }, have);
+        return;
+      }
+    }
     const route = chooseRoute(b, S);
     if (!route) return;
     if (!marchParty(b, S, i, route)) return;
@@ -1702,6 +1800,79 @@ export function createBots(game, opts = {}) {
     let seen = 0;
     for (const u of S.foes) if (u.owner === q.id) seen++;
     return seen <= 2;
+  }
+
+  // True while a brain with punishBuy fills a party to visit a greedy target with: punishMines or
+  // more mines and next to nobody about (greedy), early on, and fewer than punishBuy in the party.
+  function punishing(b, S) {
+    const k = b.k;
+    if (!k.punishBuy || S.time >= k.firstWave + 120 || b.busy || S.p.exiled) return false;
+    const i = b.fill;
+    if (b.tasks[i] === 'delve' || b.tasks[i] === 'defend' || b.tasks[i] === 'help') return false;
+    const q = b.target === null ? null : game.players[b.target];
+    if (!q || q.done.mine < k.punishMines || !greedy(b, S)) return false;
+    return S.p.parties[i].reserve.length + S.parties[i].near < k.punishBuy;
+  }
+
+  // True for a brain with holdHome while a crowd waits at its target's home, or comes this way,
+  // worth holdHome times its own whole army (and holdMin at least). Counted once a think.
+  function massing(b, S) {
+    if (!b.k.holdHome || b.target === null) return false;
+    if (S.massing !== undefined) return S.massing;
+    const p = S.p;
+    let ours = 0;
+    for (let j = 0; j < 3; j++) ours += S.parties[j].value + reserveValue(p, p.parties[j]);
+    const big = Math.max(b.k.holdMin, b.k.holdHome * ours);
+    S.massing = armyOf(S, b.target).home >= big || incoming(S) >= big;
+    return S.massing;
+  }
+
+  // The target's mine farthest from its keep (out of the keep's reach, at best), or null.
+  function raidMine(b, S) {
+    const q = b.target === null ? null : game.players[b.target];
+    const kp = q && q.keep !== null ? game.buildingById(q.keep) : null;
+    if (!kp) return null;
+    let best = null, bestD = -1;
+    for (const bd of S.foeBuildings) {
+      if (bd.kind !== 'mine' || bd.owner !== q.id) continue;
+      const d = dist(bd, kp);
+      if (d > bestD) { bestD = d; best = bd; }
+    }
+    return best;
+  }
+
+  // A party sent to knock down a greedy target's mines goes from one to the next, farthest from the
+  // keep first. With none left, or a crowd come out to meet it worth more than it is, it marches on
+  // down the road if it is still a wave's worth, or comes home.
+  function raids(b, S) {
+    for (let i = 0; i < 3; i++) {
+      if (b.raids[i] === null) continue;
+      const sp = S.parties[i], party = S.p.parties[i];
+      if (b.tasks[i] !== 'march' || (!sp.units.length && !party.reserve.length)) { b.raids[i] = null; continue; }
+      const was = game.buildingById(b.raids[i]);
+      let foes = 0;
+      if (sp.units.length) for (const u of S.foes) if (Math.hypot(u.x - sp.x, u.y - sp.y) < 400) foes += worth(u);
+      if (foes > sp.value * 1.2) {
+        b.raids[i] = null;
+        b.tasks[i] = i === B ? 'guard' : 'fill';
+        const gate = gateOf(S.home);
+        giveOrder(b, S, i, { x: gate.x + S.front.x * 60, y: gate.y + S.front.y * 60 }, 150);
+        note(b, `party ${PARTIES[i].name} runs home from a crowd`);
+        continue;
+      }
+      if (was && !was.dead) continue;
+      const next = raidMine(b, S);
+      if (next) {
+        if (giveOrder(b, S, i, next, 60)) b.raids[i] = next.id;
+        continue;
+      }
+      b.raids[i] = null;
+      const route = chooseRoute(b, S);
+      if (route && sp.units.length >= 4 && marchParty(b, S, i, route)) continue;
+      b.tasks[i] = i === B ? 'guard' : 'fill';
+      const gate = gateOf(S.home);
+      giveOrder(b, S, i, { x: gate.x + S.front.x * 60, y: gate.y + S.front.y * 60 }, 150);
+    }
   }
 
   // A player's army as money: on the map, waiting off it (a brain reads the state freely, and a
@@ -1816,6 +1987,8 @@ export function createBots(game, opts = {}) {
     // Nor with an enemy wave on its way here: a wave down a dungeon cannot come home to meet it. (On
     // the castle map, hard castles that went in anyway won two games in five, not three in five.)
     if (incoming(S) > COMING_MOST) return;
+    // Nor while a big crowd waits at its target's home (holdHome): it would come while they are in.
+    if (massing(b, S)) return;
     // The party: an attack party all at home, with a full wave (or near enough, for a brain that
     // counts loosely).
     const target = waveSize(b);
@@ -2068,9 +2241,11 @@ export function createBots(game, opts = {}) {
     if (b.rng() > b.k.actionUse) return;   // did not think of it this time
     const id = a.id;
     if (id === 'frenzy') {
-      let fighting = 0;
+      let fighting = 0, out = 0;
       for (const u of S.engaged) if (u.tgt) fighting++;
-      const want = Math.round(2 + 7 * b.k.skill);
+      for (const sp of S.parties) out += sp.units.length - sp.near;
+      let want = Math.round(2 + 7 * b.k.skill);
+      if (b.k.skill > 0.75) want = Math.min(want, Math.max(FRENZY_FEW, Math.ceil(out * FRENZY_SHARE)));
       if (fighting < want) return;
       if (send(b, { type: 'action', x: S.home.x, y: S.home.y })) {
         note(b, `goes into a Frenzy with ${fighting} fighting`);
@@ -2428,7 +2603,7 @@ export function createBots(game, opts = {}) {
       return score > 0 ? [{ x: S.home.x, y: S.home.y, score, what: badly && score > atKeep * 1.5 ? `with ${n} in a hard fight` : `with ${n} at a keep` }] : [];
     },
 
-    // Twelve free Grunts step out of the gate and march on the nearest enemy keep: worth the most
+    // Four free Grunts step out of the gate and march on the nearest enemy keep: worth the most
     // with a wave just gone, or with the keep in trouble, since they come out right there.
     family(b, S) {
       let wave = 0;

@@ -413,6 +413,7 @@ function castle() {
     // came out even, but normal bots in the castle, safe behind it, raided the camp's fields and won
     // 54% to 61%. At 0.9 (gates of 990) the castle wins 52% to 54% at normal and 46% at hard. The
     // two levels always sit about eight points apart, so this is about the middle of what fits.
+    // (Hard then earned 0.8 of what a person earns. At 0.85 the castle wins about half at hard.)
     id: 'home0', name: 'the Courtyard', x: cx, y: 3290, r: 360, home: 0, startWall: { hp: 0.9 },
     spots: around(cx, 3260, 255, [50, 130, 202, [255, 300], [285, 300], 338]),
   });
@@ -460,7 +461,7 @@ function castle() {
 // them, and the middle won one game in seven. As it is, with nine factions, each seat wins 25% to
 // 39% at normal and hard (tools/balance.mjs, mirror, two seeds), and the middle 32% on the whole.
 // The nearest enemy is about 4330 away by road, where on the others it is 2600 to 3400, so its
-// games run long: hard bots end only about three in five by conquest.
+// games run long: hard bots end only about half by conquest.
 function piggy() {
   const W = 3600, H = 3600, cx = W / 2, cy = H / 2;
   const k = kit({

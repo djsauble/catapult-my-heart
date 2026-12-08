@@ -143,7 +143,7 @@ There are three levels. The first visit starts on easy. After that, the game rem
 | Normal | A first-time grown-up to win a little more than half the time. It gives a new player three minutes before its first war party, puts two towers where the roads come in, builds barracks early, and gathers bigger waves as the game goes on. Once trouble has come home twice, or from round 6, it walls its home. |
 | Hard | Somebody who knows the game. It thinks fast, plays well, and misses very little. It walls home at the first sign of trouble, or from round 4, and then a zone it holds. |
 
-Bots give the same orders a person's buttons give, and their units are no better than yours. A bot earns only from its own keep and its own mines, and less than a person would: a set share, which stays the same however rich you get. A bot never forgets anything, so it needs the handicap. No level is paid more to make up for it. Normal and hard play sharper instead: they build barracks early, visit a player who digs mines with nobody to guard them, put up towers against a flood of barracks troops, and keep their army home beside the keep when a much bigger crowd is about.
+Bots give the same orders a person's buttons give, and their units are no better than yours. A bot earns only from its own keep and its own mines, and less than a person would: a set share, which stays the same however rich you get. A bot never forgets anything, so it needs the handicap. Hard has the smallest one: it earns 85% of what a person would. Normal and hard once earned more against a player who got rich. That was taken out, and no level was paid more to make up for it. Normal and hard play sharper instead: they build barracks early, visit a player who digs mines with nobody to guard them, put up towers against a flood of barracks troops, and keep their army home beside the keep when a much bigger crowd is about.
 
 Bots take their super's card too. Normal and hard wait for a moment worth it, a big fight or a crowd of buildings, and hard seldom misses one. Easy hardly ever remembers its super, and when it does, any moment will do. Easy bots never build walls, and a bot that marches on a walled keep brings more rams and catapults.
 
@@ -247,7 +247,7 @@ On fresh seeds:
 - The scripted parent beats easy every time, normal a little more than half the time, and hard hardly ever.
 - A parent and a child together beat two easy bots about nine games in ten, and two normal bots about one game in three.
 - With the same faction in every seat, each side of the 1 against 1, 2 against 2, and 3 against 3 maps wins 44% to 56% of its games, with normal bots or hard ones. On the two maps where it is everyone for themselves, each seat wins 25% to 39%.
-- Siege the Castle is lopsided on purpose. With the same faction on both sides, the castle wins about 53% of its games against normal bots, and 46% against hard ones.
+- Siege the Castle is lopsided on purpose. With the same faction on both sides, the castle wins about 53% of its games against normal bots, and about half against hard ones.
 - With normal bots, at least four games in five end by conquest on every map, after 10 to 17 minutes of fighting.
 - Bots go into a dungeon in nearly every game, and almost never come out beaten, because they only go in when they are sure. Where one side won more trips than the other, it won about two games in three. Worth a detour, not the whole war.
 - The land sends home at most one unit in fifty, on Mount Kaboom. The sandstorm and the fog send nobody home. They just get in the way.
@@ -258,11 +258,11 @@ What is known to be rough:
 - Bots are a poor guide to how people play, and scripts are only a little better. The real test is a family on a couch.
 - A child who only builds towers loses. Towers guard home. War parties win the war.
 - Two people who send everything at one normal bot usually win. Its friends come to help, but early on they have little to bring.
-- Bots earn less than people, and no level is paid more to make up for it. So normal and hard are easier than they used to be, and that is on purpose.
-- A player who puts a mine on every home spot first and then sends one huge army beats hard about three games in four. A barracks on every spot beats it a little under half the time.
+- Bots earn less than people, and when normal and hard stopped earning more against a rich player, no level was paid more to make up for it. So normal and hard are easier than they used to be, and that is on purpose. Hard has since gone from 80% of a person's money to 85%, because a family on a couch found it no great challenge. A little more money goes a long way: at 100%, even the greedy digger below won only one game in four.
+- A player who puts a mine on every home spot first and then sends one huge army beats hard about half the time. A barracks on every spot beats it about one game in three.
 - Most one-trick ways of playing beat normal most of the time. Normal is for a first game, not for tricks.
-- Orcs do best against normal bots, and dwarves against hard ones. With hard bots in both seats, dwarves win about two games in three, and orcs one in three.
-- Piggy in the Middle is slow. Its roads are half as long again as the others', so its games run about 16 minutes with normal bots, and between hard bots two games in five run out the clock.
+- Orcs do best against normal bots, and dwarves against hard ones. With hard bots in both seats, dwarves win about two games in three, and orcs about three in ten.
+- Piggy in the Middle is slow. Its roads are half as long again as the others', so its games run about 16 minutes with normal bots, and between hard bots nearly half the games run out the clock.
 - A scripted parent sitting in the castle beats a normal bot camp nine games in ten. The castle is easy to hold for anyone who minds the gates.
 - Scripted people have played only the six older factions. The three newest have been balanced with bots in both seats.
 

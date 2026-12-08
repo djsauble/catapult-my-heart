@@ -1178,13 +1178,15 @@ export const UPGRADE_ORDER = [
 // normal, and hard should take a good player. Bots that earned as much as people beat them all:
 // a bot never forgets, so every level is paid less. Normal and hard used to keep up with a player
 // who got rich, with more mines, more barracks, or a big crowd at home, but players did not like
-// it, so it was taken out: now every bot earns a set share, whatever the people against it do, and
-// no level earns more than it did before that (asked, the family said they would rather normal and
+// it, so it was taken out: now every bot earns a set share, whatever the people against it do.
+// Nothing was paid more to make up for it (asked, the family said they would rather normal and
 // hard were easier than paid more). So what makes up for it is how they play, with the same money:
 // barracks sooner, a crowd met beside the keep, and the answers to cheap tricks above. Normal and
 // hard are easier than they were. And a bot that only digs at first has nothing at home when a
 // crowd comes early: so normal and hard put up towers where the roads come in, and come to a
-// friend's keep with a crowd at it.
+// friend's keep with a crowd at it. Later the family found even hard no great challenge, and asked
+// for hard's share to go up a little: 0.85, from 0.8. No level earns more than a person does, and
+// none ever should.
 // ------------------------------------------------------------------------------------------------
 
 export const DIFFICULTY = {
@@ -1243,14 +1245,26 @@ export const DIFFICULTY = {
     bots: { income: 0.65, plays: { towers: 0, help: 0, barracksAt: 120, barracksEvery: null, maxBarracks: 2, barracksFirst: Infinity,
       punishBuy: 0, floodTowers: 0, holdHome: 0, fallBack: 0 } } },
   // Hard thinks fast, puts a tower where the road comes in, and gathers big waves from round 2. It
-  // earns four fifths of what a person earns. Once the bots stopped keeping up, a player who put a
+  // earns 0.85 of what a person earns. It was 0.8: the family played all three levels as a team,
+  // and even hard was no great challenge, so they asked for a little more. A little is a lot here.
+  // Scripted people against hard, 24 games each: the greedy digger won 17 at 0.8, 13 at 0.85 and
+  // at 0.9, and 6 at 0.95. A normal bot's brain with a person's money won 15 at 0.8 and at 0.85,
+  // 2 at 0.9, and 6 at 0.95. On a second seed, played at 0.8 and at 0.85 only, the greedy digger
+  // won 18 and then 11, and that brain 19 and then 8: over both seeds, each won about three games
+  // in four at 0.8, and about half at 0.85. At all of a person's money the greedy digger won 5 to
+  // 7, that brain 3 or 4, and nobody else more than 3. A scripted parent and child together won 2
+  // games of 48 against two hard bots at 0.8, and 1 of 48 at 0.85: the family is far better than
+  // the scripts.
+  // (What follows was measured at 0.8, but for the last word on the greedy digger and the flood.)
+  // Once the bots stopped keeping up, a player who put a
   // mine on every spot first and then sent one huge army beat it every time, and a barracks flood,
   // a crowd kept home till it was 34, and a crowd at its door most of the time. Against people it
   // now answers cheap tricks as normal does, with the same money (punishBuy, floodTowers, holdHome,
   // fallBack), and puts up more barracks, before a fourth mine (barracksAt was 39, and one every 289
   // seconds, three at most; before a third mine, it sat at the cap with its wave held at a gate, and
   // the greedy digger beat it two games in five, the flood three in four). The greedy digger still
-  // beats it more often than not, about three games in four. In a
+  // beat it about three games in four at 0.8, and beats it about half the time at 0.85; the flood
+  // beats it one game in three. In a
   // game of bots alone it puts up no tower to start with, does not run to a friend's keep, and does
   // none of those; the rest of its plays still hold there. Its knobs make
   // a skill of 0.9 exactly, where all-in (party B joining a big push when money is no object) would
@@ -1261,7 +1275,7 @@ export const DIFFICULTY = {
   // trips to a door about to open, waits at a door an enemy is busy in for whoever comes out, and on
   // the piggy's middle seat keeps its next wave home while the side it is not after comes calling.
   hard: { id: 'hard', name: 'Hard', desc: 'For someone who has played before. It thinks fast and misses very little.',
-    income: 0.8, think: 0.6, partySize: 9, buildRate: 0.9, actionUse: 0.9, defend: 0.9,
+    income: 0.85, think: 0.6, partySize: 9, buildRate: 0.9, actionUse: 0.9, defend: 0.9,
     plays: { punish: 2, pushRound: 2, lateRound: 4, towers: 1, allIn: false, wallAfter: 1, wallRound: 4, wallTowers: false, wallZones: true,
       wallStart: true, gateHome: 0.8, wary: 0.5, holdZones: 1.2, delve: 1, delveSpare: 0.35, delveTime: true, pounce: true,
       barracksAt: 60, barracksEvery: 60, maxBarracks: 4, barracksFirst: 3, punishBuy: 6, floodTowers: 2, holdHome: 1.2, fallBack: 1 },

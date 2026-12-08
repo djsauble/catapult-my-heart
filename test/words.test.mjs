@@ -688,6 +688,13 @@ test('each bot level says who it is for, and does what its words promise', () =>
   assert.match(DIFFICULTY.easy.desc, /child/);
   assert.match(DIFFICULTY.normal.desc, /grown-up's first game/);
   assert.match(DIFFICULTY.hard.desc, /played before/);
+  // The README quotes hard's share of a person's money in two places. It has moved before.
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const share = `${Math.round(DIFFICULTY.hard.income * 100)}%`;
+  assert.ok(readme.includes(`Hard has the smallest one: it earns ${share} of what a person would.`), `the README's bots section says hard earns ${share}`);
+  assert.ok(readme.includes(`to ${share}, because a family on a couch`), `the README's rough list says hard went to ${share}`);
+  const shares = DIFFICULTY_ORDER.flatMap((id) => [DIFFICULTY[id], DIFFICULTY[id].bots, DIFFICULTY[id].couch]).filter((s) => s && s.income !== undefined).map((s) => s.income);
+  assert.equal(Math.max(...shares), DIFFICULTY.hard.income, 'hard has the smallest handicap');
 });
 
 test('the tips quote the rules, not numbers typed by hand', () => {

@@ -363,7 +363,12 @@ test('config has nine complete factions', () => {
   assert.deepEqual(UPGRADE_ORDER.slice(0, 3), ['u_veteran', 'u_mage', 'u_cavalry']);
   assert.equal(UPGRADE_ORDER[UPGRADE_ORDER.length - 1], 'u_super');
   for (const id of UPGRADE_ORDER) assert.ok(UPGRADES[id], id);
-  for (const d of ['easy', 'normal', 'hard']) assert.ok(DIFFICULTY[d].income > 0);
+  // A bot earns something, and never more than a person: not against people, not among bots, not on the couch.
+  for (const d of ['easy', 'normal', 'hard']) {
+    for (const s of [DIFFICULTY[d], DIFFICULTY[d].bots, DIFFICULTY[d].couch]) {
+      if (s && s.income !== undefined) assert.ok(s.income > 0 && s.income <= 1, `${d} earns no more than a person`);
+    }
+  }
 });
 
 test('every upgrade card has words, worded for each faction', () => {
@@ -469,7 +474,7 @@ test('money comes in over time, and faster with mines', () => {
   assert.ok(near(g.players[0].stats.earned, g.players[0].gold - 200 + 120, 1e-6));
   assert.equal(g.players[0].stats.spent, 120);
   // Bots earn by their level: a share of the 4 a person earns.
-  for (const [level, rate] of [['easy', 2.4], ['normal', 2.2], ['hard', 3.2]]) {
+  for (const [level, rate] of [['easy', 2.4], ['normal', 2.2], ['hard', 3.4]]) {
     const b = make({ factions: ['elves', 'woodland'], difficulty: level });
     run(b, 1);
     assert.ok(near(b.players[1].income, rate, 1e-9), level);

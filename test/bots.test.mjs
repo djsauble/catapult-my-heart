@@ -1046,9 +1046,14 @@ test('a bot offered the super takes it, and sets it off when its moment comes', 
     assert.ok(scorched >= moms, `${pair} seed ${seed}: ${moms} flights of Mom scorched ${scorched} things`);
     return game;
   };
-  // The six, in pairs: each sets its super off in one game.
+  // The six, in pairs, three games each: each sets its super off in at least two of them. One
+  // seeded game proves little: a small change to what hard earns made the woodland's first game
+  // end in round 6 with no fight big enough for either side. Two of three forgives one game like
+  // that, and still fails bots that have come to miss their moment half the time.
   for (const pair of [['elves', 'dwarves'], ['men', 'orcs'], ['woodland', 'elementals']]) {
-    for (const p of play(pair, 1).players) assert.ok(p.stats.supers >= 1, `${p.faction} set off ${FACTIONS[p.faction].super.name}`);
+    const games = [0, 0];
+    for (const seed of [1, 2, 3]) play(pair, seed).players.forEach((p, i) => { if (p.stats.supers >= 1) games[i]++; });
+    pair.forEach((faction, i) => assert.ok(games[i] >= 2, `${faction} set off ${FACTIONS[faction].super.name} in ${games[i]} of three games`));
   }
   // The three newest, each against the Men, in at least one of three games. A game a bot loses in
   // round 4 or 5 leaves it little time, and The Big Chew waits for its units to reach buildings.

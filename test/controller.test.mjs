@@ -8,7 +8,7 @@ import { pointAlong } from '../src/sim/nav.js';
 import { TINY, TINY_DEN, LONG } from './helpers/tinymap.mjs';
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
 import {
-  createController, createSpectator, rtMeaning, hintFor, cardList, glyphKind, colorName, partyLabel, barracksRoad, LIFE, ZOOMS, UI_WORDS, HINT_WORDS,
+  createController, createSpectator, rtMeaning, hintFor, cardList, glyphKind, colorName, partyLabel, barracksRoad, superIdle, LIFE, ZOOMS, UI_WORDS, HINT_WORDS,
 } from '../src/ui/controller.js';
 import { refusal, toast, HAZARDS, LOBBY, MODE_WORDS } from '../src/words.js';
 import { FACTIONS, FACTION_ORDER, UPGRADE_ORDER, RULES } from '../src/sim/config.js';
@@ -807,8 +807,8 @@ test('right after a march, the party buttons come first; an order that turns mar
   assert.match(lineOf(v, game), /^\[b\]\[y\]\[x\] Pick a party {3}\[rt\] Call your parties here/);
   c.update(press('rt'), 1 / 60);
   assert.equal(p.parties[0].state, 'holding');
-  assert.equal(lastToast(v), UI_WORDS.stopped(['B'], true));
-  assert.equal(lastToast(v), 'Party B stopped marching. All your parties are coming here.');
+  assert.equal(lastToast(v), UI_WORDS.stopped(['B']));
+  assert.equal(lastToast(v), 'Party B turned around to come here.');
   wait(c, 5.1);
   assert.match(lineOf(v, game), /^\[rt\] Send your parties here/, 'later, RT comes first again');
 });
@@ -1340,6 +1340,14 @@ test('the super\'s button: silent while locked; at the cursor when ready; "not y
   c.update(idle(), 1 / 60);
   assert.equal(lastToast(v), toast('ready', { name: 'Packed Lunch' }));
   assert.ok(sounds.includes('super_ready'));
+  // Nobody of ours is out, so it would keep nobody from going home: the line says to wait, and the
+  // button is refused, not spent.
+  assert.match(lineOf(v, game), /\[super\] Packed Lunch, once a party is out(   |$)/);
+  c.update(press('super'), 1 / 60);
+  assert.ok(!game.takeEvents().some((e) => e.type === 'super'), 'nobody out: not spent');
+  assert.equal(p.super.cooldown, 0);
+  assert.equal(lastToast(v), UI_WORDS.superNobody('Packed Lunch'));
+  spawnUnit(game, 0, 'conscript', 700, 1300, {});
   assert.match(lineOf(v, game), /\[super\] Packed Lunch(   |$)/);
   c.update(press('super'), 1 / 60);
   const ev = game.takeEvents().find((e) => e.type === 'super');
@@ -1358,6 +1366,8 @@ test('the super\'s button: silent while locked; at the cursor when ready; "not y
     const t = setup({ factions: [faction, 'men'] });
     t.game.unlock(0, 'super');
     const keep = t.game.buildingById(t.game.players[1].keep);
+    // Static Shock works on enemy units wherever they are: one is out.
+    if (faction === 'elementals') spawnUnit(t.game, 1, 'conscript', keep.x, keep.y + 300, {});
     aimAt(t.c, keep.x, keep.y + 120);
     assert.ok(hintFor(t.v, t.game).some((h) => h.buttons[0] === 'super' && h.text === words), `${faction}: ${lineOf(t.v, t.game)}`);
     const home = t.game.buildingById(t.game.players[0].keep);
@@ -1416,6 +1426,8 @@ test('a super that works anywhere goes off from its badge at once: no "Aim", no 
     const { c, v, game } = setup({ factions: [faction, 'men'] });
     const s = FACTIONS[faction].super;
     game.unlock(0, 'super');
+    // Somebody of ours out for it to work on (The Whole Family brings its own).
+    if (faction !== 'orcs') spawnUnit(game, 0, 'conscript', 700, 1300, {});
     cursorAt(c, 900, 380);
     assert.deepEqual(v.hoverHud, { type: 'super' });
     assert.deepEqual(rtMeaning(v, game), { kind: 'aimSuper' });
@@ -1426,6 +1438,48 @@ test('a super that works anywhere goes off from its badge at once: no "Aim", no 
     assert.equal(v.aiming, false);
     assert.equal(v.aimingSuper, false);
   }
+});
+
+test('a super that works on units wherever they are, with nobody out for it, is refused and not spent', () => {
+  // A child pressed Back with every party home and empty, and Full Moon went off on nobody, for a
+  // rest of nearly three minutes.
+  for (const [faction, on] of [['werewolves', 'ours'], ['nutria', 'ours'], ['men', 'ours'], ['elves', 'ours'], ['elementals', 'theirs']]) {
+    const { c, v, game, p, sounds } = setup({ factions: [faction, 'men'] });
+    const s = FACTIONS[faction].super;
+    game.unlock(0, 'super');
+    aimAt(c, 700, 1100);
+    const words = on === 'theirs' ? HINT_WORDS.outTheirs(s.name) : HINT_WORDS.outOurs(s.name);
+    assert.ok(hintFor(v, game).some((h) => h.buttons[0] === 'super' && h.text === words), `${faction}: ${lineOf(v, game)}`);
+    game.takeEvents();
+    c.update(press('super'), 1 / 60);
+    assert.ok(!game.takeEvents().some((e) => e.type === 'super'), `${s.name}: not spent`);
+    assert.equal(p.super.cooldown, 0);
+    assert.equal(lastToast(v), on === 'theirs' ? UI_WORDS.superNoFoes(s.name) : UI_WORDS.superNobody(s.name));
+    assert.ok(sounds.includes('denied'));
+    // RT on its badge says the same, and does the same.
+    cursorAt(c, 900, 380);
+    assert.ok(lineOf(v, game).includes(`[rt] ${words}`), `${faction} on the badge: ${lineOf(v, game)}`);
+    c.update(press('rt'), 1 / 60);
+    assert.equal(p.super.cooldown, 0);
+    aimAt(c, 700, 1100);
+    // An enemy is nobody for our own super, and one of ours is nobody for Static Shock.
+    spawnUnit(game, on === 'theirs' ? 0 : 1, 'conscript', 700, 1300, {});
+    c.update(press('super'), 1 / 60);
+    assert.ok(!game.takeEvents().some((e) => e.type === 'super'), `${s.name}: still nobody for it`);
+    spawnUnit(game, on === 'theirs' ? 1 : 0, 'conscript', 720, 1300, {});
+    assert.ok(hintFor(v, game).some((h) => h.buttons[0] === 'super' && h.text === s.name), `${faction}, with somebody: ${lineOf(v, game)}`);
+    c.update(press('super'), 1 / 60);
+    assert.ok(game.takeEvents().some((e) => e.type === 'super' && e.id === s.id), `${s.name} went`);
+  }
+  // A party all down a dungeon is out: the rules reach them in there. Moonrise counts a friend's too.
+  const players = [{ id: 0, team: 0, super: { id: 'moon' } }, { id: 1, team: 0, super: { id: 'moonrise' } }, { id: 2, team: 1, super: { id: 'shock' } }];
+  const inDungeon = (owner) => ({ players, units: [], dungeons: [{ owner, inside: [{ key: 'conscript' }] }] });
+  assert.equal(superIdle(inDungeon(null), players[0]), 'ours');
+  assert.equal(superIdle(inDungeon(0), players[0]), null);
+  assert.equal(superIdle(inDungeon(0), players[1]), null, 'Moonrise mends a friend\'s units too');
+  assert.equal(superIdle(inDungeon(2), players[0]), 'ours', 'an enemy in a dungeon is nobody for Full Moon');
+  assert.equal(superIdle(inDungeon(0), players[2]), 'theirs', 'nor for Static Shock, which reaches only the map');
+  assert.equal(superIdle(inDungeon(null), { id: 0, team: 0, super: { id: 'family' } }), null, 'The Whole Family brings its own');
 });
 
 test('Call Mom is aimed: RT on her badge picks her up, and she flies only where she would find somebody', () => {
@@ -1452,6 +1506,38 @@ test('Call Mom is aimed: RT on her badge picks her up, and she flies only where 
   assert.ok(ev && ev.id === 'mom', 'she went');
   assert.equal(v.aimingSuper, false);
   assert.ok(game.areas.some((a) => a.kind === 'dragon'));
+});
+
+test('Call Mom pointed at enemies past where she turns for home says she cannot fly that far', () => {
+  // A child pointed her at a far keep, and was told to point her over some enemies.
+  const { c, v, game, p } = setup({ factions: ['mythical', 'men'] });
+  game.unlock(0, 'super');
+  const s = FACTIONS.mythical.super;
+  const length = s.length;
+  try {
+    s.length = 400;
+    const home = game.buildingById(p.keep);
+    const far = spawnUnit(game, 1, 'conscript', home.x + 700, home.y, {});
+    aimAt(c, home.x + 700, home.y);
+    c.update(idle(), 1 / 60);
+    assert.match(lineOf(v, game), /\[super\] Too far for Call Mom/);
+    game.takeEvents();
+    c.update(press('super'), 1 / 60);
+    assert.ok(!game.takeEvents().some((e) => e.type === 'super'), 'not spent');
+    assert.equal(lastToast(v), UI_WORDS.superTooFar('Call Mom'));
+    // Nobody at all that way: the usual words.
+    far.dead = true;
+    game.units = game.units.filter((u) => !u.dead);
+    c.update(press('super'), 1 / 60);
+    assert.equal(lastToast(v), UI_WORDS.superMissesWay('Call Mom'));
+    // Near enough: off she goes.
+    spawnUnit(game, 1, 'conscript', home.x + 300, home.y, {});
+    aimAt(c, home.x + 300, home.y);
+    c.update(press('super'), 1 / 60);
+    assert.ok(game.takeEvents().some((e) => e.type === 'super' && e.id === 'mom'), 'she went');
+  } finally {
+    s.length = length;
+  }
 });
 
 test('with the super in hand, only its badge wears the lime "in hand" border, not the action\'s', () => {
@@ -1629,7 +1715,9 @@ test('the spectator follows a marching party when nobody is fighting', () => {
 import { createHud, hudScale, isCompact, isNarrow, unitNote, HUD_WORDS } from '../src/ui/hud.js';
 import { drawGlyph, glyphWidth } from '../src/ui/glyphs.js';
 
-function fakeCtx() {
+// em: how wide a letter is, as a share of the font's size. 0.55 measures a little wide, so boxes
+// are tested with room to spare; Georgia bold in Chrome is about 0.525 over a long line.
+function fakeCtx({ em = 0.55 } = {}) {
   const fonts = [];
   const texts = [];
   // Every stroke, with its style and where its path began (a rounded box begins on its top edge).
@@ -1639,7 +1727,7 @@ function fakeCtx() {
   const target = {
     get font() { return font; },
     set font(f) { font = f; fonts.push(f); },
-    measureText: (str) => ({ width: String(str).length * parseFloat(font.match(/(\d+(\.\d+)?)px/)[1]) * 0.55 }),
+    measureText: (str) => ({ width: String(str).length * parseFloat(font.match(/(\d+(\.\d+)?)px/)[1]) * em }),
     getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
     fillText: (str, x, y) => { texts.push({ str: String(str), x, y, font }); if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`text at ${x}, ${y}`); },
     beginPath: () => { start = null; },
@@ -1690,8 +1778,9 @@ test('the info boxes never cut their words short: every card, the action, and th
 });
 
 test('the newest factions\' special units each say what their numbers do not show, whole in a big window', () => {
-  // A net, little ones, mending, a pack, sneaking, a second go, flying, and fire.
-  const want = { wrangler: /net/, mama: /Little ones/, capybara: /Mends friends/, alpha: /hit harder/, sheep: /till it bites/, phoenix: /Comes back once/, griffin: /Flies over walls/, dragon: /on fire/ };
+  // A net, little ones, mending, a pack, sneaking, a second go, flying, and fire. An Alpha leads only
+  // its own player's units, so its note says yours, not friends (friends are teammates too).
+  const want = { wrangler: /net/, mama: /Little ones/, capybara: /Mends friends/, alpha: /^Your units near it hit harder/, sheep: /till it bites/, phoenix: /Comes back once/, griffin: /Flies over walls/, dragon: /on fire/ };
   const map = MAPS.meadow;
   const hud = createHud();
   for (const faction of ['nutria', 'werewolves', 'mythical']) {
@@ -1709,6 +1798,28 @@ test('the newest factions\' special units each say what their numbers do not sho
       hud.draw(ctx, c.view, game, 1, { views: [c.view] });
       assert.ok(texts.some((t) => t.str === note), `${u.name}'s note, whole, at 1920x1080`);
       assert.ok(texts.some((t) => t.str === u.name), `${u.name}'s name, whole, at 1920x1080`);
+    }
+  }
+});
+
+test('between rounds the cards keep clear of the minimap, or it waits for the fight, in every window and on every map', () => {
+  // With four people on a 1080p screen, the minimap sat over the third card's corner, and at
+  // 960 x 540 over its kind and most of its picture.
+  const hud = createHud();
+  const over = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  for (const id of MAP_ORDER) {
+    const map = MAPS[id];
+    const game = createGame({ map, seed: 1, players: map.slots.map((s, i) => ({ slot: i, faction: 'men', kind: i ? 'bot' : 'human' })) });
+    game.skipTo('intermission');
+    for (const [W, H] of EVERY_SIZE) {
+      const c = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: W, h: H }, hud, coach: false });
+      const L = hud.layout(c.view, game);
+      const under = L.upgrades.some((r) => over(r, L.minimap));
+      assert.equal(L.upgradesOverMinimap, under, `${id} ${W}x${H}`);
+      // Only a quarter of a small screen has no room to move them down.
+      if (W >= 600) assert.ok(!under, `${id} ${W}x${H}: a card is under the minimap`);
+      // And the clock under them still fits over the hint line.
+      for (const r of L.upgrades) assert.ok(r.y + r.h + 24 * L.scale <= L.hint.y, `${id} ${W}x${H}: the cards run into the hint line`);
     }
   }
 });
@@ -1733,6 +1844,40 @@ test('a card between rounds never cuts its rules short, the super\'s least of al
         hud.draw(ctx, c.view, game, 1, { views: [c.view] });
         const all = texts.map((t) => t.str).join(' ');
         for (const id of p.offers) assert.ok(all.includes(game.upgradeInfo(0, id).desc), `${faction} ${id} at ${W}x${H}`);
+      }
+    }
+  }
+});
+
+test('a card between rounds with room for one line of its joke cuts it short with "...", never mid-sentence', () => {
+  // With three or four people, a joke with room for one line read 'The moon came out early', and
+  // stopped there, as if that were all of it.
+  const map = MAPS.volcano;
+  const hud = createHud();
+  const pieces = (str) => str.split(' ').length >= 2;
+  for (const faction of FACTION_ORDER) {
+    const game = createGame({ map, seed: 1, players: map.slots.map((s, i) => ({ slot: i, faction: i ? 'men' : faction, kind: i ? 'bot' : 'human' })) });
+    game.skipTo('intermission');
+    const p = game.players[0];
+    const ids = UPGRADE_ORDER.filter((id) => { const info = game.upgradeInfo(0, id); return info && info.desc; });
+    for (const [W, H] of [...EVERY_SIZE, [320, 180]]) {
+      const c = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: W, h: H }, hud, coach: false });
+      for (let i = 0; i < ids.length; i += 3) {
+        p.offers = ids.slice(i, i + 3);
+        p.picked = false;
+        const { ctx, texts } = fakeCtx();
+        hud.draw(ctx, c.view, game, 1, { views: [c.view] });
+        const drawn = texts.map((t) => t.str);
+        const all = drawn.join(' ');
+        for (const id of p.offers) {
+          const info = game.upgradeInfo(0, id);
+          for (const words of [info.desc, info.flavor]) {
+            if (!words || all.includes(words)) continue;
+            const part = drawn.filter((t) => pieces(t) && words.includes(t));
+            const cut = drawn.some((t) => t.endsWith('...') && words.includes(t.slice(0, -3).trimEnd()));
+            assert.ok(!part.length || cut, `${faction} ${id} at ${W}x${H}: "${part.join(' / ')}" with no "..."`);
+          }
+        }
       }
     }
   }
@@ -2085,6 +2230,27 @@ test('the HUD shows a refusal in the hint box, news under the money, the action\
   }
 });
 
+test('the news of a dungeon trip, with PlayStation names, is whole in a window of two at 720p, on every map', () => {
+  // 'Parties Circle and Triangle went into the Dragon's Spare Ro...', and 'Party B stopped
+  // marching. All your parties are coming he...'. A long line goes a size smaller before it is cut.
+  const hud = createHud();
+  for (const id of MAP_ORDER) {
+    const map = MAPS[id];
+    const game = createGame({ map, seed: 1, players: map.slots.map((s, i) => ({ slot: i, faction: 'men', kind: i < 2 ? 'human' : 'bot' })) });
+    const c = createController(game, { player: 0, device: 'pad0', rect: { x: 0, y: 0, w: 638, h: 718 }, hud, coach: false });
+    const lines = [UI_WORDS.stopped(['Circle', 'Triangle']), toast('delveLost', { party: 'Circle and Triangle', many: true })];
+    for (const d of map.dungeons) lines.push(toast('delveIn', { party: 'Circle and Triangle', many: true, name: d.name }), UI_WORDS.firstIn('Purple', d.name), UI_WORDS.wonShut('Purple', d.name, RULES.dungeon.restock));
+    for (const line of lines) {
+      c.toast(line);
+      c.update(idle(), 1 / 60);
+      // Measured as Chrome measures Georgia bold: the real column, not one with room to spare.
+      const f = fakeCtx({ em: 0.525 });
+      hud.draw(f.ctx, c.view, game, 1, { views: [c.view] });
+      assert.ok(f.texts.some((t) => t.str === line), `${id}: "${line}" is whole`);
+    }
+  }
+});
+
 test('news keeps off the upgrade cards, and the clear band the renderer is told leaves the news column out', () => {
   const game = volcano4();
   const hud = createHud();
@@ -2242,6 +2408,72 @@ test("RT on a dungeon's door sends the parties in, and its words say so: open, b
   assert.equal(plain.v.rtWill.kind, 'order');
 });
 
+test('RT on a door with only healers sent says they need a fighter, and stops saying so once one goes', () => {
+  // Four Treesingers sent to an open door stood there for good, with no word why.
+  const { game, c, v, p } = setup({ map: TINY_DEN, factions: ['elves', 'orcs'] });
+  const d = game.dungeons[0];
+  game.unlock(0, 'all');
+  for (let i = 0; i < 2; i++) assert.ok(game.command(0, { type: 'recruit', unit: 'treesinger', party: 0 }).ok);
+  aimAt(c, d.x, d.y);
+  c.update(press('b'), 1 / 60);
+  c.update(idle(), 1 / 60);
+  assert.equal(v.rtWill.kind, 'dungeon');
+  c.update(press('rt'), 1 / 60);
+  assert.equal(p.parties[0].order.dungeon, 0, 'they go, and wait');
+  assert.equal(lastToast(v), UI_WORDS.noFighter('Party B', false));
+  assert.equal(lastToast(v), 'Party B needs a fighter to go in.');
+  c.update(press('lt'), 1 / 60);
+  // All the parties, with a Longbow in another one: no such news.
+  assert.ok(game.command(0, { type: 'recruit', unit: 'archer', party: 1 }).ok);
+  v.toasts.length = 0;
+  c.update(idle(), 1 / 60);
+  assert.equal(v.rtWill.party, null);
+  c.update(press('rt'), 1 / 60);
+  assert.ok(!news(v).some((t) => /fighter/.test(t)), news(v).join(' | '));
+  // Ours in there already: the healers follow them in, so that is no news either.
+  d.state = 'busy';
+  d.owner = 0;
+  v.toasts.length = 0;
+  c.update(press('b'), 1 / 60);
+  c.update(press('rt'), 1 / 60);
+  assert.ok(!news(v).some((t) => /fighter/.test(t)), news(v).join(' | '));
+});
+
+test('a party sent to a door hears when somebody else gets in first, and when they win and it shuts', () => {
+  // A party told it would wait till Blue came out stood there 90 seconds after Blue won, with no word.
+  const { game, c, v, p } = setup({ map: TINY_DEN });
+  const d = game.dungeons[0];
+  const red = colorName(game, 1);
+  const ev = (phase, extra = {}) => ({ type: 'dungeon', phase, dungeon: d.index, player: 1, x: d.x, y: d.y, ...extra });
+  // Nobody of ours is sent there: their trip is no news of ours.
+  c.onEvents([ev('enter', { unit: 'grunt' })]);
+  assert.deepEqual(news(v), []);
+  c.onEvents([ev('fail', { out: 0 })]);
+  // Party B on its way there.
+  assert.ok(game.command(0, { type: 'recruit', unit: 'conscript', party: 0 }).ok);
+  assert.ok(game.command(0, { type: 'order', party: 0, x: d.x, y: d.y }).ok);
+  for (let i = 0; i < 60 && !(p.parties[0].count > 0); i++) game.step(1 / 30);
+  assert.ok(p.parties[0].count > 0, 'out of the gate');
+  game.takeEvents();
+  // They get there first: said once, however many of theirs go in.
+  d.state = 'busy';
+  d.owner = 1;
+  c.onEvents([ev('enter', { unit: 'grunt' }), ev('enter', { unit: 'grunt' })]);
+  c.onEvents([ev('enter', { unit: 'grunt' })]);
+  assert.deepEqual(news(v), [UI_WORDS.firstIn(red, d.name)]);
+  // They win, and the door shuts with ours still waiting.
+  d.state = 'shut';
+  d.shutLeft = RULES.dungeon.restock;
+  d.owner = null;
+  c.onEvents([ev('loot', { loot: 'gold', amount: 100 })]);
+  assert.equal(news(v)[news(v).length - 1], UI_WORDS.wonShut(red, d.name, RULES.dungeon.restock));
+  assert.match(UI_WORDS.wonShut(red, d.name, RULES.dungeon.restock), new RegExp(`opens in ${RULES.dungeon.restock} seconds\\.$`));
+  // The next trip of theirs is news again.
+  v.toasts.length = 0;
+  c.onEvents([ev('enter', { unit: 'grunt' })]);
+  assert.deepEqual(news(v), [UI_WORDS.firstIn(red, d.name)]);
+});
+
 test('a trip into a dungeon: Exploring on the badge, the news once a party, and the loot says who found what', () => {
   const { game, c, v, p } = setup({ map: TINY_DEN });
   const them = createController(game, { player: 1, device: 'pad1', rect: { ...RECT }, hud: fakeHud(), coach: false });
@@ -2306,7 +2538,7 @@ test('a trip into a dungeon: Exploring on the badge, the news once a party, and 
   for (const r of d.inside) r.hp = 0.001;
   play(game, cs, RULES.dungeon.tick * (d.inside.length + 1));
   assert.equal(d.state, 'open');
-  assert.equal(lastToast(v), 'Party B lost, but the monster is tired now.');
+  assert.equal(lastToast(v), 'Party B lost. The monster is tired now.');
   assert.notEqual(p.parties[0].state, 'delving');
   // Healers who gave up, and a Phoenix back up: the news from the rules' own events.
   c.onEvents([{ type: 'dungeon', phase: 'fail', dungeon: 0, player: 0, x: d.x, y: d.y, out: 2 }]);
@@ -2334,7 +2566,8 @@ test('the hint line mentions the dungeons once, early in a game on a map with do
   assert.equal(v.lesson, null, 'not while the march is news');
   wait(c, 3);
   assert.equal(v.lesson, 'dungeons');
-  assert.match(lineOf(v, game), /\[rt\] .*See a door\? Send a party in for loot/);
+  // With RT's picture, so a child knows what to press, and where.
+  assert.match(lineOf(v, game), /\[rt\] (Send|Call) your parties here   \[rt\] On a door: send them in for loot/);
   // Not over a card in hand: the lesson waits.
   c.arm('unit', 'conscript');
   c.update(idle(), 1 / 60);
@@ -2343,11 +2576,11 @@ test('the hint line mentions the dungeons once, early in a game on a map with do
   c.update(press('lt'), 1 / 60);
   c.update(idle(), 1 / 60);
   assert.equal(v.lesson, 'dungeons', 'back once the line is quiet');
-  wait(c, 13);
+  wait(c, 21);
   assert.equal(v.lesson, null);
   wait(c, 30);
   assert.equal(v.lesson, null, 'once a game');
-  assert.doesNotMatch(lineOf(v, game), /See a door/);
+  assert.doesNotMatch(lineOf(v, game), /On a door/);
   // A party sent in before the lesson comes: it never does.
   const early = firstGame(TINY_DEN);
   const d = early.game.dungeons[0];
@@ -2389,12 +2622,21 @@ test("the land's first trick of the game is one toast for everyone, and the fog 
   for (const c of cs) assert.ok(!news(c.view).includes(HAZARDS.fog.first));
   // Every kind says what it is, on its first warning or start, and not on a strike or an end.
   for (const kind of Object.keys(RULES.effects)) {
-    const { c, v } = setup();
+    const { c, v, game: g } = setup();
     c.onEvents([{ type: 'hazard', kind, phase: 'strike', x: 500, y: 500, r: 100 }, { type: 'hazard', kind, phase: 'end' }]);
     assert.deepEqual(news(v), []);
-    c.onEvents([{ type: 'hazard', kind, phase: kind === 'fog' || kind === 'geese' || kind === 'sandstorm' ? 'start' : 'warn', x: 500, y: 500, r: 100 }]);
+    assert.deepEqual(v.alerts, []);
+    const first = kind === 'fog' ? { type: 'hazard', kind, phase: 'start' } : { type: 'hazard', kind, phase: kind === 'geese' || kind === 'sandstorm' ? 'start' : 'warn', x: 500, y: 500, r: 100 };
+    c.onEvents([first]);
     c.onEvents([{ type: 'hazard', kind, phase: 'warn', x: 600, y: 500, r: 100 }]);
     assert.deepEqual(news(v), [HAZARDS[kind].first], kind);
+    // Its words say to step aside, so it is trouble too: R3 goes there, and the minimap blinks
+    // there. Once, with the words. The fog is everywhere, and has no place.
+    if (kind === 'fog') { assert.deepEqual(v.alerts, [], 'the fog has no place'); continue; }
+    assert.deepEqual(v.alerts.map((a) => [a.x, a.y, a.kind]), [[500, 500, 'hazard']], kind);
+    assert.ok(lineOf(v, g).includes(`[r3] ${HINT_WORDS.goSee}`), `${kind}: ${lineOf(v, g)}`);
+    c.update(press('r3'), 1 / 60);
+    assert.ok(v.jumpedAt === v.time && !news(v).includes(UI_WORDS.quiet), `${kind}: R3 goes to see`);
   }
 });
 
@@ -2484,7 +2726,7 @@ test('the title page has all six maps in one row: left and right reach every one
     assert.equal(lobby.step, 'who');
     const castle = host.querySelectorAll('.seat-who').map((n) => n.textContent);
     assert.match(castle[0], /The castle/);
-    assert.match(castle[1], /The besiegers/);
+    assert.match(castle[1], /The camp/);
     // Piggy in the Middle: the middle seat is the piggy, and only it.
     pressed({}, { b: true });
     assert.equal(lobby.step, 'where');

@@ -19,7 +19,7 @@ Tests cannot see. For anything a player looks at or presses, check it in a real 
 
 ## Changing the rules
 
-Every number a player can feel lives in `src/sim/config.js`. After changing one, run `npm run balance` and read what it says before shipping. It plays every probe at a modest size, in a minute or two. Bots playing bots are a poor guide to how people play, so the balance tool also plays scripted people (`tools/strategies.mjs`): a rusher, a turtle, a small child, a first-time parent, the cheap tricks, and others.
+Every number a player can feel lives in `src/sim/config.js`. After changing one, run `npm run balance` and read what it says before shipping. It plays every probe at a modest size, in two or three minutes. Bots playing bots are a poor guide to how people play, so the balance tool also plays scripted people (`tools/strategies.mjs`): a rusher, a turtle, a small child, a first-time parent, the cheap tricks, and others.
 
 - `npm run balance -- <probe>` plays one probe at full size, or a list: `npm run balance -- styles,couch`. Add `--games 2` for a quick look. `--help` lists the probes and options, and the top of `tools/balance.mjs` says what each does.
 - The probes that matter most: `styles` and `couch` play scripted people against bots, one alone and two or three side by side. `factions`, `mirror`, `teams`, and `pacing` play bots alone.

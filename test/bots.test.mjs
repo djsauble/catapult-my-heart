@@ -592,6 +592,27 @@ test('a party fighting off attackers is not ordered to the same spot again and a
   }
 });
 
+test('party B does not flip between keeping a zone and leaving it every second or so', () => {
+  // Hard bots on Buttercup Crossing went to keep Goose Corner and left it four times in four
+  // seconds, and each order took everyone off their fight. Once it leaves, it lets a zone be a while.
+  const game = make('meadow', { factions: ['mythical', 'orcs', 'elves', 'nutria'], difficulty: 'hard', seed: 3 });
+  const bots = createBots(game);
+  const seen = new Map();
+  for (let t = 0; t < 600 && game.phase !== 'over'; t += 10) {
+    run(game, bots, 10);
+    for (const [id, b] of bots.brains) for (const n of b.notes) seen.set(`${id} ${n.t} ${n.text}`, { id, t: n.t, text: n.text });
+  }
+  const notes = [...seen.values()].filter((n) => /party B (goes to keep|leaves)/.test(n.text)).sort((a, b) => a.t - b.t);
+  const left = new Map();
+  const back = [];
+  for (const n of notes) {
+    if (/leaves/.test(n.text)) left.set(n.id, n.t);
+    else if (left.has(n.id) && n.t - left.get(n.id) < 45) back.push(`${game.players[n.id].name} at ${n.t.toFixed(1)}: ${n.text}`);
+  }
+  assert.ok(notes.length > 0, 'party B keeps a zone now and then');
+  assert.deepEqual(back, [], 'back to keep a zone it left under 45 s ago');
+});
+
 // A desert game where the bot (seat 1, hard Men) has just taken the middle zone with one lone unit.
 // Nobody guards it and it has no tower, so the brain does not call it safe, but no enemy is near.
 function quietMiddle(seed) {
@@ -1234,6 +1255,30 @@ test('hard times a shut door, and waits at one an enemy is busy in; normal does 
   assert.ok(hard.sent && hard.brain.notes.some((n) => /goes to wait at .* for whoever comes out/.test(n.text)), 'hard goes to wait at the door');
   assert.equal(busy('normal').sent, false, 'normal does not');
   assert.equal(busy('hard', { pounce: false }).sent, false, 'nor hard without its pounce');
+});
+
+test('a bot does not send its wave to a door a friend\'s party is on its way into', () => {
+  // Buttercup Crossing: a person (seat 0) and a bot (seat 1) on one side. One door is shut for good.
+  const trip = (friendGoes) => {
+    const game = make('meadow', { kinds: ['human', 'bot', 'human', 'human'], factions: ['men', 'orcs'], seed: 3 });
+    const bots = createBots(game, { tune: { zoneFrom: 1e9, firstWave: 1e9 } });
+    const brain = bots.brains.get(1);
+    const door = game.dungeons[0];
+    game.dungeons[1].state = 'shut';
+    game.dungeons[1].shutLeft = 999;
+    if (friendGoes) {
+      game.grant(0, 400);
+      for (let i = 0; i < 6; i++) assert.ok(game.command(0, { type: 'recruit', unit: 'conscript', party: 1 }).ok);
+      assert.ok(game.command(0, { type: 'order', party: 1, x: door.x, y: door.y }).ok);
+    }
+    run(game, bots, 8);
+    if (friendGoes) assert.ok(game.players[0].parties[1].count > 0 && door.state === 'open', 'the friend\'s party is on its way');
+    game.grant(1, 2000);
+    run(game, bots, 12);
+    return trips(brain);
+  };
+  assert.ok(trip(false) > 0, 'with the door free, the bot goes');
+  assert.equal(trip(true), 0, 'with a friend on the way, it does not: only one can be in there');
 });
 
 test('a party off to a dungeon that the land sends home for snacks on the way does not leave the plan stuck', () => {

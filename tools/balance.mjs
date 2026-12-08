@@ -3,7 +3,7 @@
 // people (tools/strategies.mjs) against the bots: a rusher, a turtle, a small child, and others.
 //
 //   node tools/balance.mjs <probe>[,<probe>...] [options]
-//   npm run balance                      every probe at a modest size, in about a minute
+//   npm run balance                      every probe at a modest size, in two or three minutes
 //   npm run balance -- factions --games 20
 //
 // Probes:

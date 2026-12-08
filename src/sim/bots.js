@@ -1165,8 +1165,11 @@ export function createBots(game, opts = {}) {
     const strength = sp.value + reserveValue(p, party);
     // A zone of its own with enemies come to take it: party B goes to keep it, if it is a match for
     // them (holdZones). The camp on the castle map lost a flank field to the castle's party B in
-    // the first three minutes of every game watched, and never went to keep it.
-    if (b.k.holdZones && size >= 2) {
+    // the first three minutes of every game watched, and never went to keep it. Not just after it
+    // left a zone (zoneRetry), and not while home is in trouble: it flipped between going and
+    // leaving, or going and coming home, every second or so, and each order took everyone off
+    // their fight.
+    if (b.k.holdZones && size >= 2 && S.time >= b.zoneRetry && !b.alarm) {
       let keep = null, keepD = 0;
       for (const z of game.zones) {
         if (z.owner !== p.id || z.home !== null || walledAgainst(S, z)) continue;
@@ -2157,11 +2160,13 @@ export function createBots(game, opts = {}) {
     return { list, value, speed: Math.max(1, (speed === Infinity ? 60 : speed) * p.mods.unitSpeed) };
   }
 
-  // True when an enemy party is sent into dungeon d, or to gather by its door, with anyone out on
-  // the map (a brain reads the state freely).
+  // True when somebody else's party, a friend's or an enemy's, is sent into dungeon d, or to gather by
+  // its door, with anyone out on the map (a brain reads the state freely). Only one player can be in
+  // there at a time: a friend's wave that gets there first leaves this one at the door. On the team
+  // maps two or three of a side went for the same door, and most of them never got in.
   function sentBy(S, d) {
     for (const q of game.players) {
-      if (!q.alive || q.team === S.team) continue;
+      if (!q.alive || q.id === S.p.id) continue;
       for (const party of q.parties) {
         const o = party.order;
         if (o && party.count > party.inside && (o.dungeon === d.index || Math.hypot(o.x - d.x, o.y - d.y) < DOOR_GATHER + 60)) return true;

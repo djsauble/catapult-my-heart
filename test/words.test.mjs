@@ -36,7 +36,7 @@ function made() {
     say(`toast ${k} one party`, toast(k, { party: 'B', name: 'the Rabbit Hole', amount: 1, faction: 'men', card: 'Sharp Sticks' }));
     say(`toast ${k} two parties`, toast(k, { party: 'B and Y', many: true, name: "the Dragon's Spare Room", amount: 5, faction: 'nutria', card: 'Big Boots' }));
   }
-  say('toast delveRise', toast('delveRise', { unit: 'Phoenix', name: 'the Piggy Bank' }));
+  say('toast delveRise', toast('delveRise', { unit: 'Phoenix', name: 'the Truffle Cellar' }));
   for (const kind of Object.keys(HAZARDS)) say(`toast hazard ${kind}`, toast('hazard', { kind }));
   for (let n = 1; n <= 3; n++) say(`LOBBY.dungeons ${n}`, LOBBY.dungeons(n));
   for (const k of Object.keys(BARKS)) for (const f of FACTION_ORDER) for (let n = 0; n < 1; n += 0.05) say(`bark ${k} ${f}`, bark(k, f, n));
@@ -262,9 +262,11 @@ test('the seats say who they are on the maps where that matters, one line for ea
     assert.ok(MAPS[id], `SEAT_ROLES.${id} is a map`);
     assert.equal(roles.length, MAPS[id].slots.length, `one role, or null, for each of ${id}'s seats`);
   }
-  // Siege the Castle: the castle at the bottom is seat 0, and the besiegers come from the top.
+  // Siege the Castle: the castle at the bottom is seat 0, and the camp is at the top. A child does
+  // not know 'besiegers', and the README, the map card, and Camp Knock-Knock all say camp.
   assert.match(SEAT_ROLES.castle[0], /castle/i);
-  assert.match(SEAT_ROLES.castle[1], /besieg/i);
+  assert.match(SEAT_ROLES.castle[1], /camp/i);
+  assert.doesNotMatch(SEAT_ROLES.castle[1], /besieg/i);
   assert.ok(MAPS.castle.zones.some((z) => z.home === 0 && z.startWall), 'seat 0 of the castle map starts walled');
   // Piggy in the Middle: seat 1 is the middle, and the piggy. Its place says middle too.
   assert.match(SEAT_ROLES.piggy[1], /piggy/i);
@@ -285,6 +287,18 @@ test('prizes have one name each, and the ending says whose keeps stand', () => {
     assert.doesNotMatch(a.name, /\bHost\b/);
   }
   assert.doesNotMatch(ENDINGS.how.conquest, /Every other keep/);
+});
+
+test('Open-Plan Living counts a wall once, as the Built column does, however many gates it has', () => {
+  const g = createGame({ map: MAPS.desert, seed: 1, players: MAPS.desert.slots.map(() => ({ kind: 'human', faction: 'men' })) });
+  for (const p of g.players) { g.grant(p.id, 5000); g.unlock(p.id, 'all'); }
+  const home = (id) => g.zones.findIndex((z) => z.home === id);
+  assert.ok(g.command(0, { type: 'wall', zone: home(0) }).ok, 'player 0 walls home');
+  const spots = g.spots.map((s, i) => i).filter((i) => g.spots[i].zone === home(1)).slice(0, 2);
+  for (const i of spots) assert.ok(g.command(1, { type: 'build', kind: 'mine', spot: i }).ok, 'player 1 builds a mine');
+  assert.ok(g.walls.find((w) => w.owner === 0).gates.length > 1, 'the wall has more than one gate');
+  const garden = AWARDS.find((a) => a.id === 'garden');
+  assert.deepEqual(g.players.slice(0, 2).map((p) => garden.score(p, g)), [1, 2]);
 });
 
 // ------------------------------------------------------------------------------------------------
@@ -429,7 +443,9 @@ const ACTION_SAYS = {
   howl: (a) => ({ desc: [[a.duration, 'duration']], up: [[a.strongDuration, 'strongDuration']], holds: [[a.radius > 0, 'a circle']] }),
   rainbow: (a) => ({
     desc: [[a.duration, 'duration'], [a.mend, 'mend']], up: [[a.strongDuration, 'strongDuration']],
-    holds: [[a.radius > 0 && a.dazzle > 0 && RULES.status.weak < 1, 'a circle, and enemies who hit softer']],
+    holds: [[a.radius > 0 && a.dazzle > 0 && RULES.status.weak < 1, 'a circle, and enemies who hit softer'],
+      // 'mend 14 a second' left a child asking 14 what: every mending line says health.
+      [/\bmend \d+ health a second\b/.test(a.desc), 'health mended, as the other mending lines say']],
   }),
 };
 
@@ -465,10 +481,11 @@ const SUPER_SAYS = {
   overgrowth: (s) => ({ desc: [[s.duration, 'duration'], [s.keepDuration, 'keepDuration']], holds: [[s.radius > 0, 'a circle'], [/\bmines dig on\b/i.test(s.desc), 'mines dig on']] }),
   shock: (s) => ({ desc: [[s.stun, 'stun']], holds: [[s.dmg > 0 && s.radius === 0, 'a jolt, everywhere on the map']] }),
   chew: (s) => ({ desc: [[s.duration, 'duration'], [s.mult, 'mult']] }),
-  // 'Snack twice as much': Midnight Snack, the Werewolves' gift.
+  // 'Heal twice as much from bites': Midnight Snack, the Werewolves' gift. Not 'snack twice as much':
+  // in this game a snack is what a beaten unit goes home for, so that read as a drawback.
   moon: (s, f) => ({
     desc: [[s.duration, 'duration'], [s.dmg, 'dmg'], [s.speed, 'speed'], [s.snack, 'snack']],
-    holds: [[/\bsnack\b/i.test(s.desc) && f.static.id === 'snack', 'more snack']],
+    holds: [[/\bheal twice as much from (their )?bites\b/i.test(s.desc) && !/\bsnack\b/i.test(s.desc) && f.static.id === 'snack', 'more healing from bites']],
   }),
   mom: (s) => ({ holds: [[s.speed > 0 && s.length > s.beyond && s.dmg > 0 && s.buildingDmg > 0 && s.reach > 0, 'a dragon who scorches what she flies over']] }),
 };
@@ -604,7 +621,8 @@ test('every building card says the numbers the rules use, from the first second 
     if (t2.scare) holds2.push([t2.scare.range > 0 && t2.scare.seconds > 0 && RULES.status.weak < 1, 'enemies near it hit softer']);
     if (t2.decoy) holds2.push([t2.decoy > 0 && b.special2.hp > b.tower.hp, 'a sturdy thing enemies go for first']);
     if (t2.quicken) says2.push([t2.quicken, 'quicken']);
-    if (t2.mire) holds2.push([t2.mire.range > 0 && t2.mire.seconds > 0 && RULES.status.slow < 1, 'enemies near it walk slower']);
+    // Stuck is the Wrangler's net, which holds them still. Mud only slows them.
+    if (t2.mire) holds2.push([t2.mire.range > 0 && t2.mire.seconds > 0 && RULES.status.slow < 1, 'enemies near it walk slower'], [!/\bstuck\b/i.test(d2), 'that enemies are held still ("stuck")']);
     if (t2.groom) says2.push([t2.groom, 'groom']);
     if (t2.riddle) says2.push([t2.riddle.every, 'riddle.every'], [t2.riddle.stun, 'riddle.stun']);
     // These do not stack, and say so; the rest do, and do not. A parent who builds a second
@@ -684,6 +702,11 @@ test('the tips quote the rules, not numbers typed by hand', () => {
   assert.ok(TIPS.some((t) => t.includes(`for ${RULES.captureTime} seconds`)), 'a tip says how long it takes to take a zone');
   // The new toys each have a tip: walls, the super (and when its card comes, and its button), mages, and frogs.
   assert.ok(TIPS.some((t) => /\bwall\b/i.test(t) && /\bgate\b/.test(t)), 'a tip says what a wall does');
+  // A Griffin flies over a wall whose gates all stand. The tip that says enemies need a gate names it,
+  // and so does the README, and each flier's own card says so.
+  const fliers = FACTION_ORDER.flatMap((id) => Object.values(FACTIONS[id].units)).filter((u) => u.traits.flies);
+  assert.ok(fliers.length > 0 && fliers.every((u) => TIPS.some((t) => /knock down a gate/.test(t) && t.includes(`Only a ${u.name} flies over.`))), 'the wall tip names the fliers');
+  assert.ok(fliers.every((u) => /Enemies cannot get in until they knock a gate down[^\n]*Only a [^\n]*flies over\./.test(readFileSync(new URL('../README.md', import.meta.url), 'utf8')) && /flies over walls/i.test(u.desc)), 'the README says a Griffin flies over a wall');
   assert.ok(TIPS.some((t) => t.includes(`After round ${RULES.superRound}`) && /\[Back\]/.test(t) && /\[R\]/.test(t)), 'a tip says when the super comes, and which button sets it off');
   assert.ok(TIPS.some((t) => /Mages/.test(t) && /frog/.test(t)), 'a tip says what a mage does');
   assert.ok(TIPS.some((t) => /^A frog cannot/.test(t)), 'a tip says what a frog cannot do');

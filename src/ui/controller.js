@@ -25,14 +25,20 @@
 // picked up with RT too, like the action's; one that works wherever the cursor is goes off at once.
 // One that lands where you point (Overgrowth, Gerald), or flies over it (Call Mom), is never spent
 // where it would catch nothing (superCatches): the button says why instead, and the hint line says
-// where to point it.
+// where to point it. Nor is one that works on your units wherever they are (Full Moon, The Big
+// Chew, Packed Lunch, Moonrise), or on the enemy's (Static Shock), while none of them are out
+// (superIdle): the hint line says to wait for them.
 //
 // A dungeon's door: with nothing in hand (or a party picked), RT on a door sends the parties (or
 // the picked one) into its dungeon. It is the plain 'order' command, at the door: the rules take an
 // order within RULES.dungeon.radius of a door as an order into it. A shut or busy one makes them
-// wait by the door, and RT's words say so first. The news of a trip comes from the 'dungeon' events:
-// going in (once a party a trip), the loot, a run that failed, and for everyone, a door open again.
-// The land's terrain effect gets one toast, the first time it goes off in a game.
+// wait by the door, and RT's words say so first. Parties with nobody who fights (only healers, or
+// Keg Runners) wait there too, and the news says they need a fighter. Parties sent to a door that
+// somebody else gets into first, or wins while they wait, are told so. The news of a trip comes from
+// the 'dungeon' events: going in (once a party a trip), the loot, a run that failed, and for
+// everyone, a door open again.
+// The land's terrain effect gets one toast, the first time it goes off in a game, and an alert
+// where it is, so R3 goes to see.
 //
 // Extra view fields, beyond SPEC 7.1:
 //   time        seconds this view has been running
@@ -71,6 +77,7 @@
 
 import { FACTIONS, PARTIES, PLAYER_COLORS, RULES } from '../sim/config.js';
 import { pointAlong, nearestOnPolyline, polylineLength } from '../sim/nav.js';
+import { fightsMonsters } from '../sim/dungeons.js';
 import { refusal, toast, listOf } from '../words.js';
 import { buttonWord } from './glyphs.js';
 
@@ -94,7 +101,7 @@ const MAX_ALERTS = 6;
 const RECENT = { march: 5, jump: 6, couch: 20 };   // seconds a hint stays changed after these
 // The hint line's one lesson about dungeons: from this many seconds into a game (or after the first
 // march, if that is sooner), for this many seconds of a quiet hint line.
-const LESSON = { from: 60, for: 12 };
+const LESSON = { from: 60, for: 20 };
 export const PARTY_BUTTONS = ['b', 'y', 'x'];
 
 // 'a Hedgehog', but 'an Acorn Hoard', and 'a Unicorn': it starts with a "you", not a vowel.
@@ -115,6 +122,12 @@ export const UI_WORDS = {
   superMisses: (name) => `Nothing for ${name} here. Point at enemy buildings first.`,
   // The same, for one that flies from home over the cursor (Call Mom). She only flies so far.
   superMissesWay: (name) => `Nothing for ${name} that way. Point it over some enemies, not too far off.`,
+  // The same, with enemies that way, but past where she turns for home.
+  superTooFar: (name) => `${name} cannot fly that far. Point nearer home.`,
+  // One that works on your units wherever they are, with none out (superIdle): it is not spent.
+  superNobody: (name) => `Nobody out there for ${name}. Send a party first.`,
+  // Static Shock, with no enemy units on the map.
+  superNoFoes: (name) => `No enemies out there for ${name}. Wait till they come.`,
   // The super's card was taken between rounds: what it is called, and how to set it off.
   superUnlocked: (name, btn) => `${name} is unlocked. Press ${btn} when it is ready.`,
   noRoads: 'Nobody left to march at.',
@@ -122,8 +135,9 @@ export const UI_WORDS = {
   noHome: 'You have no keep to go home to.',
   emptyParty: (p, btn) => `Party ${p} has nobody in it. Pick a unit card, then press ${btn}.`,
   unitCard: (btns) => `Press ${btns} to add it to a party.`,
-  // Barracks troops do not answer orders, so "all" is all of the parties, and says so.
-  stopped: (names, all) => `${names.length > 1 ? 'Parties' : 'Party'} ${listOf(names)} stopped marching. ${all ? 'All your parties are' : 'They are'} coming here.`,
+  // Parties that were marching, turned round by an order. Short enough for the news column of two
+  // people side by side at 720p, PlayStation names and all ('Parties Circle and Triangle').
+  stopped: (names) => `${names.length > 1 ? 'Parties' : 'Party'} ${listOf(names)} turned around to come here.`,
   // mends: it mends friends too (Rainbow), so a fight of any sort is where it goes.
   caught: (name, mends = false) => `${name} caught nobody. Aim it at ${mends ? 'a fight' : 'the other side'}.`,
   barracksAt: (name, who) => `Your ${name} sends its troops at ${who}.`,
@@ -147,6 +161,12 @@ export const UI_WORDS = {
   // who is 'Party B' or 'Your parties'; color is who is in there.
   waitShut: (who) => `${who} will wait by the door till it opens.`,
   waitBusy: (who, color) => `${who} will wait by the door till ${color ? `${color} comes` : 'the others come'} out.`,
+  // RT on a door with nobody sent who fights (healers, or Keg Runners): they only follow a fighter
+  // in, so they would stand at the door with no word why.
+  noFighter: (who, many) => `${who} ${many ? 'need' : 'needs'} a fighter to go in.`,
+  // A door our parties are sent to: somebody else got in first, or won it, and it shut. Ours wait.
+  firstIn: (color, name) => `${color} got into ${name} first. Yours will wait.`,
+  wonShut: (color, name, n) => `${color} won ${name}. It opens in ${n === 1 ? '1 second' : `${n} seconds`}.`,
 };
 
 // What the hint line says, by meaning. Each is a short phrase that follows a button picture.
@@ -193,8 +213,12 @@ export const HINT_WORDS = {
   fire: (name) => `${name} here`,
   // A super that lands where you point, with nothing for it where the cursor is.
   fireAt: (name) => `${name}, at enemy buildings`,
-  // A flier's (Call Mom's), with nobody under her way.
+  // A flier's (Call Mom's), with nobody under her way, or nobody short of where she turns for home.
   fireOver: (name) => `${name}, over some enemies`,
+  tooFar: (name) => `Too far for ${name}`,
+  // One that works on units wherever they are, with none of them out yet (superIdle).
+  outOurs: (name) => `${name}, once a party is out`,
+  outTheirs: (name) => `${name}, once enemies are out`,
   soon: (name) => `${name} soon`,
   look: 'Look there',
   pointBarracks: (name) => `Pick a road for this ${name}`,
@@ -207,8 +231,9 @@ export const HINT_WORDS = {
   // The button comes first, so the line starts with what it does.
   delveShut: (n) => `Wait by the door. It opens in ${n === 1 ? '1 second' : `${n} seconds`}`,
   delveBusy: (color) => `Wait by the door. ${color} is in there`,
-  // The one lesson about dungeons, early in a game on a map with doors.
-  dungeonLesson: 'See a door? Send a party in for loot',
+  // The one lesson about dungeons, early in a game on a map with doors. It follows RT's picture,
+  // so it says where to point and what for.
+  dungeonLesson: 'On a door: send them in for loot',
 };
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -279,6 +304,36 @@ function flightCatches(game, p, s, x, y) {
     return Math.hypot(home.x + ux * along - t.x, home.y + uy * along - t.y) - finite(t.radius) <= finite(s.reach);
   };
   return game.units.some(under) || game.buildings.some(under);
+}
+
+// A flier pointed at enemies past where she turns for home (her `length`): she would find them if
+// she flew on, but she does not. A child pointing at a far keep is told so, not "over some enemies".
+function tooFar(game, p, x, y) {
+  const s = superOf(p);
+  return !!s && flier(s) && !flightCatches(game, p, s, x, y) && flightCatches(game, p, { ...s, length: Infinity }, x, y);
+}
+
+// The supers that work wherever the cursor is, on whose units: 'ours' (the player's own), 'side'
+// (everyone on the player's side, for Moonrise), or 'theirs' (every enemy's, for Static Shock).
+// The Whole Family brings its own units, so it is never idle.
+const SUPER_ON = { moonrise: 'side', lunch: 'ours', chew: 'ours', moon: 'ours', shock: 'theirs' };
+// Whether a super that works on units has nobody to work on: 'ours' or 'theirs' when it has none (no
+// unit on the map, nor, for our own, in a dungeon, where the rules reach them too), and null when it
+// has some, or is not that kind. It comes back so slowly that one spent on nobody is not spent
+// (fireSuper), as with superCatches.
+export function superIdle(game, p) {
+  const on = p && p.super ? SUPER_ON[p.super.id] : undefined;
+  if (!on) return null;
+  const counts = (id) => {
+    const q = game.players[id];
+    if (!q) return false;
+    if (on === 'theirs') return q.team !== p.team;
+    return on === 'side' ? q.team === p.team : id === p.id;
+  };
+  if (game.units.some((u) => u && !u.dead && counts(u.owner))) return null;
+  if (on === 'theirs') return 'theirs';
+  if ((game.dungeons || []).some((d) => d && d.owner !== null && d.inside.length && counts(d.owner))) return null;
+  return 'ours';
 }
 
 // The zone whose wall's ring holds a world point, or null. A wall's ring is RULES.wall.pad past the
@@ -711,8 +766,8 @@ export function hintFor(view, game) {
     add(['rt'], rt, 1);
   } else {
     add(['rt'], rt, 0);
-    // Once in a game, on a map with doors: there is loot behind them.
-    if (view.lesson === 'dungeons') add([], HINT_WORDS.dungeonLesson, 0.5);
+    // Once in a game, on a map with doors: there is loot behind them, and RT on one sends them in.
+    if (view.lesson === 'dungeons') add(['rt'], HINT_WORDS.dungeonLesson, 0.5);
     add(['b', 'y', 'x'], HINT_WORDS.pickParty, 1);
   }
   where(1.5);
@@ -727,9 +782,13 @@ export function hintFor(view, game) {
 function superWords(view, game, p) {
   const sup = superOf(p);
   if (!sup) return '';
-  if (!superHere(p)) return sup.name;
+  if (!superHere(p)) {
+    const idle = superIdle(game, p);
+    return idle === 'ours' ? HINT_WORDS.outOurs(sup.name) : idle === 'theirs' ? HINT_WORDS.outTheirs(sup.name) : sup.name;
+  }
   if (superCatches(game, p, view.cursor.x, view.cursor.y)) return HINT_WORDS.fire(sup.name);
-  return flier(sup) ? HINT_WORDS.fireOver(sup.name) : HINT_WORDS.fireAt(sup.name);
+  if (flier(sup)) return tooFar(game, p, view.cursor.x, view.cursor.y) ? HINT_WORDS.tooFar(sup.name) : HINT_WORDS.fireOver(sup.name);
+  return HINT_WORDS.fireAt(sup.name);
 }
 
 function rtText(m, view, game, actName) {
@@ -740,7 +799,7 @@ function rtText(m, view, game, actName) {
     case 'nospot': return m.why === 'taken' ? HINT_WORDS.taken : m.why === 'mine' ? HINT_WORDS.another : m.why === 'notYours' ? HINT_WORDS.notYours : HINT_WORDS.glowing;
     case 'wall': return HINT_WORDS.wallHere;
     case 'nozone': return m.why === 'notYours' ? HINT_WORDS.zoneNotYours : m.why === 'walled' ? HINT_WORDS.walled : m.why === 'ours' ? HINT_WORDS.anotherZone : m.why === 'noRoad' ? HINT_WORDS.noRoad : HINT_WORDS.wallPoint;
-    case 'aimSuper': return sup ? (superHere(game.players[pid]) ? HINT_WORDS.aim(sup.name) : sup.name) : '';
+    case 'aimSuper': return sup ? (superHere(game.players[pid]) ? HINT_WORDS.aim(sup.name) : superWords(view, game, game.players[pid])) : '';
     case 'super': return superWords(view, game, game.players[pid]);
     case 'unitcard': return '';
     case 'confirm': return HINT_WORDS.sendThere;
@@ -827,6 +886,8 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
   // says each once a trip, and the loot says who found it. The 'enter' news is said once a step.
   const trips = new Map();
   const entered = new Set();
+  // Doors somebody else is in, whose news our parties sent there have had (othersNews).
+  const told = new Set();
   let landSaid = false;          // the terrain effect's first toast is said once a game
   const word = (button) => buttonWord(glyphKind(view), button);
   const pname = (i) => partyLabel(view, i);
@@ -1164,13 +1225,19 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
 
   // The super's button, or RT with the super in hand. While its card is not taken, nothing at all.
   // One that lands where you point, pointed where it would catch nothing, is not spent: it would
-  // be minutes before it came back (a child presses Back to back out of a picker, at home).
+  // be minutes before it came back (a child presses Back to back out of a picker, at home). Nor is
+  // one that works on units, with nobody out for it.
   function fireSuper() {
     const p = me();
     if (!superOn(p)) return;
     const c = view.cursor;
     const s = superOf(p);
-    if (p.super.cooldown <= 0 && !superCatches(game, p, c.x, c.y)) { refuse(flier(s) ? UI_WORDS.superMissesWay(s.name) : UI_WORDS.superMisses(s.name)); return; }
+    const idle = p.super.cooldown <= 0 ? superIdle(game, p) : null;
+    if (idle) { refuse(idle === 'theirs' ? UI_WORDS.superNoFoes(s.name) : UI_WORDS.superNobody(s.name)); return; }
+    if (p.super.cooldown <= 0 && !superCatches(game, p, c.x, c.y)) {
+      refuse(!flier(s) ? UI_WORDS.superMisses(s.name) : tooFar(game, p, c.x, c.y) ? UI_WORDS.superTooFar(s.name) : UI_WORDS.superMissesWay(s.name));
+      return;
+    }
     if (send({ type: 'super', x: c.x, y: c.y })) {
       if (view.aimingSuper) { view.aiming = false; view.aimingSuper = false; }
       const ready = toast('ready', { name: superOf(p).name });
@@ -1251,17 +1318,29 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
         if (!send({ type: 'order', party: m.party, x: c.x, y: c.y }, { party: m.party })) return;
         closePicker(false);
         const turned = [0, 1, 2].filter((i) => was[i] && (m.party === null || m.party === i) && p.parties[i].state !== 'marching');
-        if (turned.length) addToast(UI_WORDS.stopped(turned.map(pname), m.party === null));
-        // A door they cannot go in yet: they wait by it, and the news says so, once the hint
-        // line has moved on with the cursor.
-        if (m.kind === 'dungeon' && m.state !== 'open') {
+        if (turned.length) addToast(UI_WORDS.stopped(turned.map(pname)));
+        // A door they cannot go in yet, or nobody sent who could open it: they wait by it, and
+        // the news says so, once the hint line has moved on with the cursor.
+        if (m.kind === 'dungeon') {
           const who = m.party === null ? 'Your parties' : `Party ${pname(m.party)}`;
-          addToast(m.state === 'shut' ? UI_WORDS.waitShut(who) : UI_WORDS.waitBusy(who, colorName(game, m.owner)));
+          if (!canDelve(p, m)) addToast(UI_WORDS.noFighter(who, m.party === null));
+          else if (m.state !== 'open') addToast(m.state === 'shut' ? UI_WORDS.waitShut(who) : UI_WORDS.waitBusy(who, colorName(game, m.owner)));
         }
         return;
       }
       default:
     }
+  }
+
+  // True if a party sent into dungeon m (rtWill) has a unit that can fight its monster, or ours are
+  // in there already for the rest to follow. Only bought party units go in (dungeons.js).
+  function canDelve(p, m) {
+    const d = game.dungeons && game.dungeons[m.dungeon];
+    if (d && d.state === 'busy' && d.owner === p.id) return true;
+    const units = FACTIONS[p.faction].units;
+    const list = m.party === null ? [0, 1, 2] : [m.party];
+    if (list.some((i) => p.parties[i].reserve.some((key) => fightsMonsters(units[key])))) return true;
+    return game.units.some((u) => u && !u.dead && u.owner === p.id && list.includes(u.party) && u.def.buyable && !u.def.tags.includes('summon') && fightsMonsters(u.def));
   }
 
   function pressLT() {
@@ -1622,10 +1701,16 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
           break;
         case 'dungeon': delveNews(ev); break;
         case 'hazard':
-          // The land's first trick of the game: what it is, and what to do. Once, for everyone.
+          // The land's first trick of the game: what it is, and what to do. Once, for everyone. It says
+          // "step aside", so it is trouble R3 can take us to, and the minimap blinks there (the fog
+          // is everywhere, and has no place).
           if (landSaid || !p || (ev.phase !== 'warn' && ev.phase !== 'start')) break;
           landSaid = true;
           addToast(toast('hazard', { kind: ev.kind }), 'news', LIFE.coach);
+          if (Number.isFinite(ev.x) && Number.isFinite(ev.y)) {
+            view.alerts.push({ x: ev.x, y: ev.y, t: 0, kind: 'hazard' });
+            while (view.alerts.length > MAX_ALERTS) view.alerts.shift();
+          }
           break;
         // The coach follows what really happened, however it came about.
         case 'recruit':
@@ -1742,7 +1827,7 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
     const d = game.dungeons && game.dungeons[ev.dungeon];
     if (!d || !p) return;
     if (ev.phase === 'open') { addToast(toast('delveOpen', { name: d.name })); return; }
-    if (ev.player !== id) return;
+    if (ev.player !== id) { othersNews(ev, d, p); return; }
     const who = () => partyWords([...(trips.get(d.index) || [])].sort((a, b) => a - b));
     switch (ev.phase) {
       case 'enter':
@@ -1771,6 +1856,20 @@ export function createController(game, { player, device = 'kbm', rect, hud = nul
         entered.delete(d.index);
         break;
       default:
+    }
+  }
+
+  // Somebody else at a door a party of ours is sent to (and on its way, or waiting): they got there
+  // first, and ours wait; or they won, and the door has shut with ours still waiting. Once a trip.
+  function othersNews(ev, d, p) {
+    const ours = p.parties.some((q) => q.order && q.order.dungeon === d.index && q.count > q.inside);
+    const color = colorName(game, ev.player);
+    if (ev.phase === 'enter') {
+      if (ours && !told.has(d.index) && color) addToast(UI_WORDS.firstIn(color, d.name));
+      told.add(d.index);
+    } else if (ev.phase === 'loot' || ev.phase === 'fail') {
+      told.delete(d.index);
+      if (ev.phase === 'loot' && ours && color) addToast(UI_WORDS.wonShut(color, d.name, Math.ceil(finite(d.shutLeft, RULES.dungeon.restock))));
     }
   }
 

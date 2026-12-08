@@ -8,6 +8,7 @@ import { createGame } from '../src/sim/game.js';
 import { placesFor } from '../src/sim/effects.js';
 import { RULES, FACTIONS, FACTION_ORDER, WALL_MATERIALS } from '../src/sim/config.js';
 import { intoHomes } from './helpers/effects.mjs';
+import { AWARDS } from '../src/words.js';
 
 const navs = Object.fromEntries(MAP_ORDER.map((id) => [id, prepareMap(MAPS[id])]));
 const within = (a, b, part) => Math.abs(a - b) <= part * Math.max(a, b);
@@ -308,7 +309,7 @@ test('scenery stays clear of roads, spots, keeps, and zones, and on the map', ()
 });
 
 test('every zone can be walled, its wall holds its spots and keep, and no wall gets in another seat\'s way', () => {
-  const G = RULES.wall.gateRadius, B = RULES.buildingRadius, K = RULES.keep.radius;
+  const G = RULES.wall.gateRadius, B = RULES.buildingRadius, K = RULES.keep.radius, DRAWN = 55;
   for (const id of MAP_ORDER) {
     const map = MAPS[id];
     const g = createGame({ map, seed: 1, players: map.slots.map(() => ({ faction: 'men', kind: 'human' })) });
@@ -327,7 +328,9 @@ test('every zone can be walled, its wall holds its spots and keep, and no wall g
         assert.deepEqual(g.canWall(z.owner, zi), { ok: true }, where);
       }
       // The ring takes in its own spots' buildings and its keep, whole, and no other keep or seat's gate.
-      for (const s of map.zones[zi].spots) assert.ok(dist(s.x, s.y, plan.x, plan.y) + B <= plan.r, `${where}: a building on a spot sticks out of its wall`);
+      // A building is drawn wider than its radius, about DRAWN out from its spot: on the Pigpen, the
+      // wall ran through the four outer buildings.
+      for (const s of map.zones[zi].spots) assert.ok(dist(s.x, s.y, plan.x, plan.y) + Math.max(B, DRAWN) <= plan.r, `${where}: a building on a spot sticks out of its wall`);
       map.slots.forEach((slot, i) => {
         const d = dist(slot.keep.x, slot.keep.y, plan.x, plan.y), n = map.nodes[slot.node];
         if (z.home === i) {
@@ -486,6 +489,10 @@ test('every map has one to three dungeons, each with its own id and name, far en
     assert.ok(Array.isArray(dungeons) && dungeons.length >= 1 && dungeons.length <= 3, `${id} has ${dungeons && dungeons.length} dungeons`);
     assert.equal(new Set(dungeons.map((d) => d.id)).size, dungeons.length, `${id}: two dungeons with one id`);
     assert.equal(new Set(dungeons.map((d) => d.name)).size, dungeons.length, `${id}: two dungeons with one name`);
+    // Nor one called what a prize at the end is called: a dungeon was the Piggy Bank, and so is the
+    // prize for the most money never spent.
+    const prizes = new Set(AWARDS.map((a) => a.name.replace(/^the /i, '').toLowerCase()));
+    for (const d of dungeons) assert.ok(!prizes.has(d.name.replace(/^the /i, '').toLowerCase()), `${id}: "${d.name}" is a prize's name too`);
     for (const d of dungeons) {
       assert.deepEqual(Object.keys(d).sort(), ['id', 'name', 'x', 'y'], `${id} ${d.id}`);
       assert.ok(typeof d.id === 'string' && d.id.length > 0);

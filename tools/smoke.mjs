@@ -18,12 +18,14 @@
 //            from the maps to the seats, sits down, readies up, waits out the count of three, and
 //            plays. Sound on.
 //   seats    the seats on Mount Kaboom at 720p, three people on one team, every faction trio (729):
-//            every word of every seat shows, and no seat runs under the footer
+//            every word of every seat shows, and no seat runs under the footer. Then at 640 x 360,
+//            nothing runs off the window
 //   keys     ?play=meadow&humans=1&rich=1: the keyboard builds a mine and the second special
 //            building, walls home, recruits two into party B and a Veteran and a Mage into party Y,
 //            marches them, sends everyone somewhere, uses the action and the super (R), and pauses
 //            and carries on. All sixteen cards fit the window. Pointed at the zone it just walled,
-//            the Wall card says to point at another, not "no".
+//            the Wall card says to point at another, not "no". A gate knocked down by the other
+//            side brings the whole wall down, and the news says so.
 //   pad      ?play=meadow&humans=2: a gamepad does most of that as human 2, the super on Back (which
 //            does not pause), then wanders off
 //   four     ?play=volcano&humans=4: four windows, and each one follows its own player, with all
@@ -31,8 +33,8 @@
 //            each child claims their own seat
 //   three    ?play=snow&humans=3: three windows and the whole map in the spare quarter
 //   cards    &round=2: the upgrade cards, and picking one starts the round
-//   super    &round=4: the super is card 1 after round 3, taking it puts its badge on screen, and
-//            R sets it off
+//   super    &round=4: the super is card 1 after round 3, taking it puts its badge on screen, R with
+//            nobody of ours out is refused and not spent, and once one is out R sets it off
 //   couch    Chrome's own sound rule, and only a gamepad (a PlayStation one): the band waits, the
 //            title page says a key or a click lets it in, and it names the pad's own buttons
 //   newest   once for each of the three newest factions (Nutria Tamers, Werewolves, Mythical
@@ -45,9 +47,10 @@
 //            and presses RT, each with eight in party B. Both parties walk there and go in, off the
 //            map, fight the monster, and come out by the door with loot, and a toast says what
 //   land     once for each map in MAP_ORDER, from a few seconds before its terrain effect is due:
-//            it comes on time, a toast says what to do, and it is on screen a moment later
-//   castle   ?play=castle: the castle starts walled, with a gate on each road in, the besiegers
-//            own the flank fields, the band plays its own song, and it plays a minute and a half
+//            it comes on time, a toast says what to do, R3 goes to see it (but the fog's), and it
+//            is on screen a moment later
+//   castle   ?play=castle: the castle starts walled, with a gate on each road in, the camp
+//            owns the flank fields, the band plays its own song, and it plays a minute and a half
 //   piggy    ?play=piggy&humans=3: three windows, each at its own keep, the whole map in the spare
 //            quarter, every card fits, and the band plays its own song
 //   demos   ?demo=<map>&speed=20 on every map in MAP_ORDER, to the ending, and then play again; and one
@@ -58,7 +61,8 @@ import { fileURLToPath } from 'node:url';
 import { openPage } from './browser.mjs';
 import { FACTIONS, FACTION_ORDER, RULES } from '../src/sim/config.js';
 import { MAPS, MAP_ORDER } from '../src/sim/maps.js';
-import { HAZARDS } from '../src/words.js';
+import { HAZARDS, toast } from '../src/words.js';
+import { UI_WORDS } from '../src/ui/controller.js';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -419,6 +423,17 @@ await section('seats', async (open) => {
     await g.page.key('ArrowRight'); await g.page.wait(25);
   }
   check(bad.length === 0 && seen.size === n ** 3, `and for every trio of factions (${seen.size} of ${n ** 3})${bad.length ? `: ${bad.slice(0, 4).join('; ')}` : ''}`);
+  // A very small window (640 x 360) shrinks the page to fit: no seat runs under the footer, and no
+  // seat, button, or footer runs off the window.
+  await g.page.send('Emulation.setDeviceMetricsOverride', { width: 640, height: 360, deviceScaleFactor: 1, mobile: false });
+  await g.frames(3);
+  const small = await g.ev(SEATS);
+  const off = await g.ev(`return [...document.querySelectorAll('.lobby .seat, .lobby button, .who-foot')].filter((e) => e.offsetParent)
+    .map((e) => [e, e.getBoundingClientRect()]).filter(([, r]) => r.width && (r.bottom > innerHeight + 0.5 || r.right > innerWidth + 0.5))
+    .map(([e]) => (e.textContent || e.className).trim().slice(0, 24))`);
+  check(off.length === 0 && small.under === 0, `at 640 x 360 the seats page fits the window (${small.under} under the footer${off.length ? `; ${off.slice(0, 4).join('; ')} off it` : ''})`);
+  await g.shot('03-seats-small');
+  await g.page.send('Emulation.clearDeviceMetricsOverride', {});
   return g;
 });
 
@@ -519,6 +534,23 @@ await section('keys', async (open) => {
   check(await g.ev('const q = app.game.players[0]; return q.stats.supers === 1 && q.super.cooldown > 30 && q.super.active > 0'), 'R sets off the super (Packed Lunch), and it starts to come back');
   await g.page.wait(400);
   await g.shot('14-keys-super');
+  // The other side knocks a gate of the home wall down: the whole wall falls over, and the news
+  // and an alert say so.
+  const fell = await g.ev(`return import('./src/sim/combat.js').then((C) => {
+    const g = app.game, w = g.walls.find((x) => x.zone === ${home.zone});
+    if (!w) return null;
+    const gate = g.buildingById(w.gates[0]), foe = g.players.find((q) => q.team !== g.players[0].team);
+    C.damage(g, gate, 1e9, { from: null, owner: foe.id, team: foe.team, kind: 'rock', via: 'blast', x: gate.x, y: gate.y });
+    app.advance(0.2);
+    return { left: g.walls.filter((x) => x.zone === ${home.zone}).length, zone: g.zones[${home.zone}].wall, name: g.zones[${home.zone}].name };
+  })`);
+  await g.frames(3);
+  const want = fell ? toast('wallDown', { zone: fell.name }) : '';
+  const said = fell ? await g.ev(`const v = app.views[0]; return { toast: v.toasts.some((t) => t.text === ${JSON.stringify(want)}), alert: v.alerts.some((a) => a.kind === 'breach') }`) : {};
+  check(!!fell && fell.left === 0 && fell.zone === null, `a gate knocked down by the other side brings the whole home wall down (${fell ? `${fell.left} left` : 'no wall to knock'})`);
+  check(!!said.toast && !!said.alert, `and the news says "${want}", with an alert where it fell`);
+  await g.page.wait(300);
+  await g.shot('14-keys-wall-down');
   // Pause, and carry on.
   await g.key('Escape');
   check(await g.ev('return app.state === "paused" && app.overlays.active === "pause"'), 'Esc pauses');
@@ -725,6 +757,14 @@ await section('super', async (open) => {
   check(await g.ev('return !!app.hud.layout(app.views[0], app.game).super'), 'with the super\'s badge beside the action');
   await checkCards(g, 'with the badge');
   await g.ev('app.game.players[0].super.cooldown = 0;');
+  // Nobody of ours is out yet, so Moonrise would mend nobody: R is refused, and it is not spent.
+  check(!(await g.ev('return app.game.units.some((u) => u.owner === 0 && !u.dead)')), 'nobody of ours is out yet');
+  await g.key('KeyR');
+  const nobody = UI_WORDS.superNobody(FACTIONS.elves.super.name);
+  check(await g.ev(`const q = app.game.players[0]; return q.stats.supers === 0 && q.super.cooldown === 0 && app.views[0].toasts.some((t) => t.text === ${JSON.stringify(nobody)})`), `so R is refused, not spent ("${nobody}")`);
+  // One Archer out of the gate, and there is somebody for it.
+  await g.ev(`const G = app.game, k = G.buildingById(G.players[0].keep); G.command(0, { type: 'recruit', party: 0, unit: 'archer' }); G.command(0, { type: 'order', party: 0, x: k.x, y: k.y - 250 });`);
+  check(await g.until('return app.game.units.some((u) => u.owner === 0 && !u.dead)', 4000), 'one of ours steps out');
   await g.key('KeyR');
   check(await g.ev('const q = app.game.players[0]; return q.stats.supers === 1 && q.super.cooldown > 30'), 'R sets off Moonrise');
   await g.page.wait(500);
@@ -962,8 +1002,11 @@ for (const map of MAP_ORDER) {
     check(await g.ev('return app.game.effect && app.game.effect.kind') === kind && !(await g.ev(come)), `${M.name} has ${kind}, and none before ${E.first} s`);
     const came = await playUntil(g, come, 8, 0.25);
     const at = await g.ev('return app.game.time');
-    check(came && at >= E.first, `they come at ${at.toFixed(1)} s`);
+    // The rules' own slack (effects.js): steps that add up to `first` can fall a hair short of it.
+    check(came && at >= E.first - 1e-6, `they come at ${at.toFixed(1)} s`);
     check(await g.until(`return app.views[0].toasts.some((t) => t.text === ${JSON.stringify(HAZARDS[kind].first)})`, 1500), `and a toast says what to do ("${HAZARDS[kind].first}")`);
+    // And where: R3 goes to see it, and the minimap blinks there. The fog is everywhere.
+    if (kind !== 'fog') check(await g.ev('return app.views[0].alerts.some((a) => a.kind === "hazard")'), 'and it is trouble R3 goes to see');
     // A little way into it, and the window on it: on the pigs' heads, as they run.
     await g.ev(`app.advance(${L.look})`);
     if (L.area) {
@@ -990,7 +1033,7 @@ await section('castle', async (open) => {
   check(!!wall && wall.owner === 0 && wall.built >= 1 && wall.ok && wall.gates === home.gates && wall.all === 1,
     `${MAPS.castle.name}: the castle starts walled, with a gate on each road in (${wall ? `${wall.gates} gates of ${home.gates}` : 'no wall'})`);
   const fields = await g.ev('return app.game.zones.filter((z) => z.home === null || z.home === undefined).map((z) => z.owner)');
-  check(fields.length > 0 && fields.every((o) => o === 1), `the besiegers start with the flank fields (${fields.join(', ')})`);
+  check(fields.length > 0 && fields.every((o) => o === 1), `the camp starts with the flank fields (${fields.join(', ')})`);
   await g.page.wait(400);
   await g.shot('94-castle-walled');
   await checkLooks(g, 'the castle');

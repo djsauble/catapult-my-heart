@@ -88,6 +88,9 @@ function rankOf(def) {
 // The harm a unit does the monster each second, before its player's cards. A healer, a helper, and a
 // unit with no blow do none.
 const harmOf = (def) => (def.traits.healer || def.tags.includes('support') || !(def.dmg > 0) ? 0 : def.dmg / def.cd);
+// True if a unit can fight a monster, and so open a dungeon. The controller asks, to say why a party
+// of healers stands at a door.
+export const fightsMonsters = (def) => !!def && harmOf(def) > 0;
 
 // The dungeons of a map, as the game keeps them.
 export function makeDungeons(map) {

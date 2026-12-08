@@ -244,8 +244,8 @@ export const TOASTS = {
   lootGold: ({ party, many, amount, faction } = {}) => `${whoWent(party, many)} found ${Number.isFinite(amount) ? amount : 'some'} ${moneyOf(faction)}.`,
   lootArmor: ({ party, many, amount } = {}) => `${whoWent(party, many)} found ${amount === 1 ? 'a suit' : `${Number.isFinite(amount) ? amount : 'some'} suits`} of armor.`,
   lootCard: ({ party, many, card } = {}) => `${whoWent(party, many)} found a card: ${card || 'a surprise'}.`,
-  // Everyone in there went home for a snack. The monster stays as hurt as they left it.
-  delveLost: ({ party, many } = {}) => `${whoWent(party, many)} lost, but the monster is tired now.`,
+  // Everyone in there went home for a snack. The monster is left hurt, and mends slowly.
+  delveLost: ({ party, many } = {}) => `${whoWent(party, many)} lost. The monster is tired now.`,
   // Only healers were left in there, and they walked out: they cannot hurt a monster.
   delveGaveUp: ({ party, many } = {}) => `${whoWent(party, many)} gave up. Healers need a fighter.`,
   // A Phoenix beaten in there is straight back up, in there. unit is its name.
@@ -343,7 +343,7 @@ export const MODE_WORDS = {
 // page shows it on each seat, after where its keep is ('Red, middle'). A slot with null is just its
 // place. On Piggy in the Middle, the one in the middle is the piggy, as in the game.
 export const SEAT_ROLES = {
-  castle: ['The castle', 'The besiegers'],
+  castle: ['The castle', 'The camp'],
   piggy: [null, 'The piggy', null],
 };
 
@@ -380,7 +380,7 @@ export const TIPS = [
   'The little map is top right. Point at it and press [RT], or click it, to jump there.',
   'Up to four people can play at once. Bring snacks for all of them.',
   'Peeking at someone else\'s window is allowed. Everyone does it.',
-  'A wall goes around a zone you own. Enemies have to knock down a gate to get in, and then the whole wall falls over.',
+  'A wall goes around a zone you own. Enemies have to knock down a gate to get in, and then the whole wall falls over. Only a Griffin flies over.',
   'Arrows and rocks fly over walls. Anyone with a sword has to knock on a gate.',
   `After round ${RULES.superRound}, the first card is a super, till you take it. [Back] or [R] sets it off at the cursor. Then it needs a long rest.`,
   'Mages throw hexes. Anyone they hit may burn, slow down, hit softer, or turn into a frog.',
@@ -640,7 +640,9 @@ export const ENDINGS = {
 //   want            'most' or 'fewest': who gets it
 //   when(value)     optional: the winning number must pass this (no prize for the most of nothing)
 // The overlay gives a prize only when one player is clearly best, and tries to give every human one.
-const standing = (p, game) => game.buildings.filter((b) => b.owner === p.id && !b.dead && b.kind !== 'keep').length;
+// A wall counts once, as the ending's Built column counts it, though each of its gates is a building.
+const standing = (p, game) => game.buildings.filter((b) => b.owner === p.id && !b.dead && b.kind !== 'keep' && b.kind !== 'wall').length
+  + (game.walls || []).filter((w) => w.owner === p.id && !w.dead).length;
 export const AWARDS = [
   { id: 'snacks', name: 'The Snack Delivery Service', line: 'Sent the most enemies home for a snack.',
     score: (p) => p.stats.kills, want: 'most', when: (v) => v > 0 },

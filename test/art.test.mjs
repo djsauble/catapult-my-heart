@@ -33,7 +33,9 @@ const isColor = (v) => typeof v === 'string' && (HEX.test(v) || COLOR_FN.test(v)
 const COLOR_PROPS = new Set(['fillStyle', 'strokeStyle', 'shadowColor']);
 
 // A pretend 2D context. It keeps the transform (the kit reads it to keep outlines even), and
-// writes any complaint into `told` with `where` in front. A real canvas would draw.
+// writes any complaint into `told` with `where` in front. A real canvas would draw. It counts the
+// calls that would leave ink (marks), so a picture that quietly draws nothing is caught too.
+const INK = new Set(['fill', 'stroke', 'fillRect', 'strokeRect', 'fillText', 'strokeText', 'drawImage']);
 function pretendCanvas(where, told) {
   const say = (what) => { if (told.length < MAX_TOLD) told.push(`${where}: ${what}`); };
   const finite = (name, args) => {
@@ -88,12 +90,13 @@ function pretendCanvas(where, told) {
     },
     measureText: () => ({ width: 10 }),
     get depth() { return stack.length; },
+    marks: 0,
   };
   return new Proxy(own, {
     get(o, k) {
       if (k in o) return o[k];
       // Every other method: moveTo, lineTo, fill, stroke, fillRect, and so on.
-      return (...args) => finite(String(k), args);
+      return (...args) => { if (INK.has(k)) o.marks++; finite(String(k), args); };
     },
     set(o, k, v) {
       if (typeof v === 'number' && !Number.isFinite(v)) say(`${String(k)} was set to ${v}`);
@@ -104,8 +107,9 @@ function pretendCanvas(where, told) {
   });
 }
 
-// Draws one thing and notes what went wrong. fn(ctx) does the drawing.
-function attempt(where, told, fn) {
+// Draws one thing and notes what went wrong. fn(ctx) does the drawing. With ink, a picture that
+// leaves no mark at all is wrong too: a frog that draws nothing is an invisible frog.
+function attempt(where, told, fn, { ink = false } = {}) {
   const ctx = pretendCanvas(where, told);
   artFrame(ctx);
   try {
@@ -117,6 +121,7 @@ function attempt(where, told, fn) {
   if (ctx.depth !== 0) {
     if (told.length < MAX_TOLD) told.push(`${where}: ${ctx.depth} save() left without a restore()`);
   }
+  if (ink && ctx.marks === 0 && told.length < MAX_TOLD) told.push(`${where}: drew nothing`);
 }
 
 // Each faction file is loaded on its own, so one broken file fails only its own tests.
@@ -139,7 +144,7 @@ for (const f of FACTIONS) {
         for (let i = 0; i < FRAMES; i++) {
           for (const color of COLORS) {
             const p = { anim, t: i / FRAMES, color, time: 0 };
-            attempt(`${key} ${anim} ${i}/${FRAMES}`, told, (ctx) => u.draw(ctx, p));
+            attempt(`${key} ${anim} ${i}/${FRAMES}`, told, (ctx) => u.draw(ctx, p), { ink: true });
             // live() is drawn every frame with the real clock, so give it odd times too.
             if (u.live) for (const time of [0, 1.3, 1000.25]) attempt(`${key} live ${anim} ${i}/${FRAMES} at ${time}`, told, (ctx) => u.live(ctx, { ...p, time }));
             drawn++;
@@ -159,7 +164,7 @@ for (const f of FACTIONS) {
       for (const built of BUILT) for (const hurt of HURT) for (const active of ACTIVE) {
         const p = { built, hurt, active, color: COLORS[(BUILT.indexOf(built) + HURT.indexOf(hurt)) % 2], time: 0 };
         const state = `built ${built}, hurt ${hurt.toFixed(2)}, active ${active}`;
-        attempt(`${kind} ${state}`, told, (ctx) => b.draw(ctx, p));
+        attempt(`${kind} ${state}`, told, (ctx) => b.draw(ctx, p), { ink: true });
         if (b.live) for (const time of [0, 2.7, 1000.25]) attempt(`${kind} live, ${state}, at ${time}`, told, (ctx) => b.live(ctx, { ...p, time }));
       }
     }
@@ -257,7 +262,7 @@ test('the kit: the frog, every anim and frame, in two colors', async () => {
   assert.equal(typeof frogArt.draw, 'function');
   const told = [];
   for (const anim of ANIMS) for (let i = 0; i < FRAMES; i++) for (const color of COLORS) {
-    attempt(`frog ${anim} ${i}/${FRAMES}`, told, (ctx) => frogArt.draw(ctx, { anim, t: i / FRAMES, color, time: 0 }));
+    attempt(`frog ${anim} ${i}/${FRAMES}`, told, (ctx) => frogArt.draw(ctx, { anim, t: i / FRAMES, color, time: 0 }), { ink: true });
   }
   attempt('frog with nothing said', told, (ctx) => frogArt.draw(ctx, {}));
   assert.deepEqual(told, []);

@@ -478,7 +478,7 @@ function piggy() {
   k.node(same, 'g1', { x: cx, y: cy });
   const lanes = ['Muddy Lane', 'Mucky Lane'];
   const yards = ['Oink Yard', 'Snort Yard'];
-  const dens = ['the Piggy Bank', 'the Big Mud Cave'];
+  const dens = ['the Truffle Cellar', 'the Big Mud Cave'];
   // Up out of the bottom yard, then three runs across, a hairpin at each turn, then up into the
   // middle's yard. S is how far out the hairpins swing, and R how far apart the runs are.
   // S was 795, and R 280 (lanes of 4346). With nine factions, and bots that go into dungeons and keep
@@ -529,9 +529,11 @@ function piggy() {
   // and the shorter lanes above, it wins 25% to 38%.
   k.zone(same, { id: 'field0', name: 'the Acorn Patch', x: cx - 650, y: cy, r: 140, owner: 1, spots: around(cx - 650, cy, 110, [70, 180, 290]) });
   k.zone(same, { id: 'field1', name: 'the Truffle Patch', x: cx + 670, y: cy, r: 140, owner: 1, spots: around(cx + 670, cy, 110, [0, 110, 250]) });
+  // The four outer spots were 325 out, at the sides, where the wall's ring (370) runs up and down:
+  // it went straight through the buildings on them. About 290 out, they stand clear of it.
   k.zone(same, {
     id: 'home1', name: 'the Pigpen', x: cx, y: cy, r: 330, home: 1,
-    spots: [...around(cx, cy, 230, [135, 225]), ...around(cx, cy, 325, [160, 200]), { x: cx + 305, y: cy - 110 }, { x: cx + 305, y: cy + 110 }],
+    spots: [...around(cx, cy, 230, [135, 225]), ...around(cx, cy, 290, [158, 202]), { x: cx + 265, y: cy - 125 }, { x: cx + 265, y: cy + 125 }],
   });
   k.map.features.push(
     { type: 'landmark', name: 'pigsty', x: 380, y: 420, rx: 210, ry: 170 },

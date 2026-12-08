@@ -23,8 +23,8 @@
    that is tall enough, though: from a couch, small words are no words. On a 4:3 window that floor
    wins, the pages get a little narrower than planned, and the seats on the title page squeeze up
    to fit (see lobby.js). A short window (under about 640px, like 960 x 540) is a small window on
-   a desk, not a TV: there the page shrinks with it, so nothing has to scroll. */
-html { font-size: clamp(max(10px, min(14px, 2.2vh)), min(2.2vh, 1.24vw), 30px); }
+   a desk, not a TV: there the page shrinks with it, however short, so nothing is cut off. */
+html { font-size: clamp(min(14px, 2.2vh), min(2.2vh, 1.24vw), 30px); }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ink); color: var(--paper); font-family: var(--serif); }
 body { line-height: 1.3; -webkit-font-smoothing: antialiased; }
 

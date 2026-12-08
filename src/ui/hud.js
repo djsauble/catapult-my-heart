@@ -30,8 +30,9 @@
 // row of its own over the cards: a narrow window, or a compact one too small for them side by side); clear,
 // the band of world between the HUD's top and bottom, { x, y, w, h } (the controller frames home
 // and roads in it); news, where the news toasts hang right now ({ x, y, w, h, n }, or null when
-// none show); banner, where a picker's banner hangs; and dock, top, money, hint, info, and blocks
-// (where RT does nothing).
+// none show); banner, where a picker's banner hangs; upgradesOverMinimap (true when the cards
+// between rounds reach under the minimap, which then is not drawn till the fight); and dock, top,
+// money, hint, info, and blocks (where RT does nothing).
 //
 // The look is the menus' look, for the in-game parts: flat off-black panels, off-white text and
 // thick plain borders, and lime for whatever is picked. No gradients, no shadows on panels.
@@ -236,7 +237,7 @@ function layoutFor(view, game) {
   const hintH = (compact ? 30 : 32) * s;
   const hint = { x: m, y: H - m - hintH, w: W - 2 * m, h: hintH };
   const out = {
-    scale: s, compact, narrow, stacked: false, cards: [], parties: [], action: null, super: null, minimap, upgrades: [], panel: null, dock: null,
+    scale: s, compact, narrow, stacked: false, cards: [], parties: [], action: null, super: null, minimap, upgrades: [], upgradesOverMinimap: false, panel: null, dock: null,
     top, money, hint, info: null, blocks: [minimap, top], clear: null, banner: null, news: null,
   };
   if (spectator) {
@@ -307,8 +308,14 @@ function layoutFor(view, game) {
   const ux = (W - (uw * 3 + ug * 2)) / 2;
   const areaTop = top.y + top.h + 8 * s, areaBottom = hint.y - 8 * s;
   const block = 40 * s + uh + 34 * s;
-  const uy = areaTop + Math.max(0, (areaBottom - areaTop - block) / 2) + 40 * s;
+  let uy = areaTop + Math.max(0, (areaBottom - areaTop - block) / 2) + 40 * s;
+  // In a window of about 1280 x 720 or less, the third card reaches under the minimap: the row goes
+  // down below it, as far as there is room over the hint line. Where there is not room enough (a
+  // quarter of a small screen), the minimap waits out the pick (drawAll): nothing moves till then.
+  const below = minimap.y + minimap.h + 8 * s;
+  if (ux + uw * 3 + ug * 2 > minimap.x - 4 * s && uy < below) uy = Math.max(uy, Math.min(below, areaBottom - uh - 34 * s));
   out.upgrades = [0, 1, 2].map((index) => ({ index, x: ux + index * (uw + ug), y: uy, w: uw, h: uh }));
+  out.upgradesOverMinimap = out.upgrades.some((r) => r.x < minimap.x + minimap.w && minimap.x < r.x + r.w && r.y < minimap.y + minimap.h && minimap.y < r.y + r.h);
 
   out.blocks = [panel, dock, minimap, top, money];
   out.news = newsColumn(view, game, out);
@@ -383,6 +390,8 @@ function fit(ctx, str, maxW, f) {
 function wrap(ctx, str, maxW, f, maxLines = 3) {
   ctx.font = f;
   const words = String(str || '').split(/\s+/).filter(Boolean);
+  // One line: all of it, cut short with '...', not the words that fit with nothing to say more.
+  if (maxLines <= 1) return words.length ? [fit(ctx, words.join(' '), maxW, f)] : [];
   const lines = [];
   let line = '';
   for (let i = 0; i < words.length; i++) {
@@ -624,7 +633,7 @@ export function unitNote(def) {
   if (t.net) return 'Its net holds them still.';
   if (t.litter) return 'Little ones hop out.';
   if (t.mendAura) return 'Mends friends near it.';
-  if (t.packAura) return 'Friends near it hit harder.';
+  if (t.packAura) return 'Your units near it hit harder.';
   if (t.sneaky) return 'Unnoticed till it bites.';
   if (t.reborn) return 'Comes back once.';
   if (t.flies) return 'Flies over walls.';
@@ -692,7 +701,8 @@ function drawAll(ctx, view, game, time, opts, L) {
   ctx.fillRect(0, 0, view.rect.w, Math.max(3, 5 * s));
   drawTop(ctx, view, game, L, s);
   drawMoney(ctx, view, game, L, s, p);
-  drawMinimap(ctx, view, game, L, s, opts, time);
+  // Between rounds the cards come first: where they reach under the minimap, it waits.
+  if (!(phase === 'intermission' && p.alive && L.upgradesOverMinimap)) drawMinimap(ctx, view, game, L, s, opts, time);
   if (phase === 'fight' && p.alive) {
     drawInfo(ctx, view, game, L, s, p);
     drawPanel(ctx, view, game, L, s, p);
@@ -1538,9 +1548,13 @@ function drawToasts(ctx, view, game, L, s) {
   let y = col.y;
   const shown = list.slice(-col.n).reverse();
   shown.forEach((t, k) => {
-    const w = Math.min(most, widthOf(ctx, t.text, f) + pad * 2);
+    // A long line (a dungeon's name with PlayStation party names) goes a size or two smaller before
+    // it is cut short.
+    let tf = f;
+    for (let base = 15; base >= 14 && widthOf(ctx, t.text, tf) > most - pad * 2; base--) tf = font(base, s, { bold: true });
+    const w = Math.min(most, widthOf(ctx, t.text, tf) + pad * 2);
     panel(ctx, { x, y, w, h }, s, { border: k === 0 ? PAPER : 'rgba(250,249,246,0.6)', lw: 2 });
-    text(ctx, fit(ctx, t.text, w - pad * 2, f), x + pad, y + h / 2 + 1, f, PAPER);
+    text(ctx, fit(ctx, t.text, w - pad * 2, tf), x + pad, y + h / 2 + 1, tf, PAPER);
     y += h + gap;
   });
 }

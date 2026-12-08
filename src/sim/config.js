@@ -806,7 +806,7 @@ const SPECS = {
       special: { name: 'Nutria Hutch', desc: 'Keeps four nutria on guard round it. A new one hops out 6 seconds after one goes home.',
         flavor: 'Room and board for nutria. Mostly board.',
         cost: 160, hp: 850, traits: { guards: { unit: 'nutria', count: 4, every: 6, range: 200 } } },
-      special2: { name: 'Mud Wallow', desc: 'Enemies near it get stuck in the mud and walk slower.',
+      special2: { name: 'Mud Wallow', desc: 'Enemies near it slog through the mud and walk slower.',
         flavor: 'The finest mud in the swamp. Please wipe your feet.',
         cost: 140, hp: 800, traits: { mire: { range: 280, seconds: 0.6 } } },
     },
@@ -873,7 +873,7 @@ const SPECS = {
         cost: 150, hp: 800, traits: { groom: 0.12 } },
     },
     super: {
-      id: 'moon', name: 'Full Moon', desc: 'For 15 seconds, all your units hit 50% harder, walk 30% faster, and snack twice as much.',
+      id: 'moon', name: 'Full Moon', desc: 'For 15 seconds, all your units hit 50% harder, walk 30% faster, and heal twice as much from bites.',
       flavor: 'Everybody out. Nobody is sleeping tonight.', cooldown: 160, radius: 0,
       duration: 15, dmg: 0.5, speed: 0.3, snack: 2,
     },
@@ -889,7 +889,7 @@ const SPECS = {
       upgrade: { name: 'Even Harder to Believe', desc: '20% of blows and shots go right through your units.', flavor: 'Some people say they saw nothing at all.' },
     },
     action: {
-      id: 'rainbow', name: 'Rainbow', desc: 'For 5 seconds, friends under it mend 14 a second, and enemies under it hit softer.',
+      id: 'rainbow', name: 'Rainbow', desc: 'For 5 seconds, friends under it mend 14 health a second, and enemies under it hit softer.',
       cooldown: 50, radius: 140,
       duration: 5, strongDuration: 8, mend: 14, dazzle: 0.6,   // dazzle: how long enemies stay dazzled (weak) once out from under it
       upgrade: { name: 'Double Rainbow', desc: 'Rainbow lasts 8 seconds.', flavor: 'All the way across the sky. Nobody knows what it means.' },
